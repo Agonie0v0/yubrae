@@ -81,8 +81,6 @@ data class SettingsSnapshotDto(
     val accessibilityOrderDetailEnabled: Boolean = true,
     val hiddenAssetAccountIds: List<Long> = emptyList(),
     val hiddenAssetModules: List<String> = emptyList(),
-    val hideRecentsPreviewEnabled: Boolean = false,
-    val preventScreenshotEnabled: Boolean = false,
     val assetGroupOrder: List<String> = emptyList(),
     val collapsedAssetGroups: List<String> = emptyList()
 )
@@ -324,8 +322,6 @@ internal fun AppSettings.toSnapshotDto(): SettingsSnapshotDto = SettingsSnapshot
     accessibilityOrderDetailEnabled = accessibilityOrderDetailEnabled,
     hiddenAssetAccountIds = hiddenAssetAccountIds.sorted(),
     hiddenAssetModules = hiddenAssetModules.sorted(),
-    hideRecentsPreviewEnabled = hideRecentsPreviewEnabled,
-    preventScreenshotEnabled = preventScreenshotEnabled,
     assetGroupOrder = assetGroupOrder.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
     collapsedAssetGroups = collapsedAssetGroups.map { it.trim() }.filter { it.isNotEmpty() }.sorted()
 )
@@ -356,8 +352,6 @@ internal fun SettingsSnapshotDto.applyOnto(current: AppSettings): AppSettings = 
     accessibilityOrderDetailEnabled = accessibilityOrderDetailEnabled,
     hiddenAssetAccountIds = hiddenAssetAccountIds.toSet(),
     hiddenAssetModules = hiddenAssetModules.map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
-    hideRecentsPreviewEnabled = hideRecentsPreviewEnabled,
-    preventScreenshotEnabled = preventScreenshotEnabled,
     assetGroupOrder = assetGroupOrder.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
     collapsedAssetGroups = collapsedAssetGroups.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
 )

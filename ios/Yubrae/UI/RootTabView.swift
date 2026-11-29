@@ -166,12 +166,6 @@ public struct RootTabView: View {
                     .transition(.opacity)
                     .zIndex(90)
             }
-
-            // 后台切屏隐私防窥模糊遮罩
-            if scenePhase != .active && store.settings.hideRecentsPreviewEnabled {
-                privacyBlurOverlay
-                    .zIndex(100)
-            }
         }
         .fullScreenCover(item: $quickRecordContext) { ctx in
             QuickRecordSheet(store: store, editingTransaction: ctx.editingTransaction)
@@ -432,20 +426,6 @@ public struct RootTabView: View {
                         .background(Capsule().fill(palette.primary))
                 }
                 .padding(.top, 8)
-            }
-        }
-    }
-
-    private var privacyBlurOverlay: some View {
-        ZStack {
-            Rectangle()
-                .fill(.ultraThinMaterial)
-                .ignoresSafeArea()
-            VStack(spacing: 14) {
-                YubraeBrandMark(size: 64, primaryColor: palette.primary)
-                Text("余白 · 隐私保护中")
-                    .font(.headline)
-                    .foregroundColor(palette.textPrimary)
             }
         }
     }

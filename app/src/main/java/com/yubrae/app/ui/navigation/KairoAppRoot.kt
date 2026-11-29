@@ -1,6 +1,5 @@
 package com.yubrae.app.ui.navigation
 
-import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -16,7 +15,6 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -76,11 +74,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -107,7 +102,6 @@ import com.yubrae.app.ui.components.LedgerManageSheet
 import com.yubrae.app.ui.components.LocalPrivacyMasked
 import com.yubrae.app.ui.components.QuickRecordSheet
 import com.yubrae.app.ui.components.SmartInputSheet
-import com.yubrae.app.ui.components.YubraeBrandMark
 import kotlinx.coroutines.delay
 import com.yubrae.app.ui.screens.assets.AccountDetailScreen
 import com.yubrae.app.ui.screens.assets.AssetsScreen
@@ -182,7 +176,6 @@ fun KairoAppRoot(
     initialTab: Int? = null,
     initialOpenSmartInput: Boolean = false,
     initialReceiptImagePath: String? = null,
-    forceBackgroundPrivacyBlur: Boolean = false,
     onConsumeLaunchArgs: () -> Unit = {}
 ) {
     val viewModel: KairoMainViewModel = viewModel(
@@ -237,7 +230,6 @@ fun KairoAppRoot(
     var isAppLocked by rememberSaveable { mutableStateOf(false) }
     var wentBackground by rememberSaveable { mutableStateOf(false) }
     var lockError by remember { mutableStateOf<String?>(null) }
-    var isAppInBackground by remember { mutableStateOf(false) }
     val latestBiometricEnabled by rememberUpdatedState(settings.biometricLockEnabled)
 
     LaunchedEffect(Unit) {
@@ -261,11 +253,7 @@ fun KairoAppRoot(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_PAUSE -> {
-                    isAppInBackground = true
-                }
                 Lifecycle.Event.ON_STOP -> {
-                    isAppInBackground = true
                     if (latestBiometricEnabled) {
                         wentBackground = true
                     }
@@ -276,9 +264,6 @@ fun KairoAppRoot(
                         lockError = null
                     }
                     wentBackground = false
-                }
-                Lifecycle.Event.ON_RESUME -> {
-                    isAppInBackground = false
                 }
                 else -> Unit
             }
@@ -416,25 +401,7 @@ fun KairoAppRoot(
         greenExpenseMode = settings.greenExpenseMode
     ) {
         CompositionLocalProvider(LocalPrivacyMasked provides settings.privacyMaskEnabled) {
-            val showRecentsPrivacyVeil = settings.hideRecentsPreviewEnabled &&
-                (isAppInBackground || forceBackgroundPrivacyBlur) &&
-                !(isAppLocked && settings.biometricLockEnabled)
-
             Box(modifier = Modifier.fillMaxSize()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .then(
-                            if (showRecentsPrivacyVeil && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                Modifier.blur(
-                                    radius = 22.dp,
-                                    edgeTreatment = BlurredEdgeTreatment.Rectangle
-                                )
-                            } else {
-                                Modifier
-                            }
-                        )
-                ) {
                 AnimatedContent(
                     targetState = currentLayer,
                     transitionSpec = {
@@ -890,63 +857,6 @@ fun KairoAppRoot(
                         initialAmountMicros = quickRecordInitialAmountMicros,
                         onDismiss = dismissQuickRecord
                     )
-                }
-                }
-
-                // 后台多任务卡片隐私磨砂遮罩
-                if (showRecentsPrivacyVeil) {
-                    val supportsNativeBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-                    val veilModifier = if (supportsNativeBlur) {
-                        Modifier
-                            .fillMaxSize()
-                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.18f))
-                    } else {
-                        Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(
-                                        MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.94f),
-                                        MaterialTheme.colorScheme.background.copy(alpha = 0.96f),
-                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
-                                    )
-                                )
-                            )
-                    }
-                    Box(
-                        modifier = veilModifier,
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(24.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.72f),
-                            contentColor = MaterialTheme.colorScheme.onSurface,
-                            border = BorderStroke(
-                                width = 1.dp,
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                            )
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 28.dp, vertical = 20.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
-                            ) {
-                                YubraeBrandMark(size = 52.dp)
-                                Spacer(modifier = Modifier.height(12.dp))
-                                Text(
-                                    text = "余白 · Yubrae",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = "隐私保护中",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
                 }
 
                 // 隐私生物识别锁屏遮罩

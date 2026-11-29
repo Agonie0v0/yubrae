@@ -369,7 +369,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var accessibilityOrderDetailEnabled: Bool
     public var hiddenAssetAccountIds: [Int64]
     public var hiddenAssetModules: [String]
-    public var hideRecentsPreviewEnabled: Bool
     public var autoCheckUpdateEnabled: Bool
     public var lastUpdateCheckMillis: Int64
     public var ignoredUpdateTag: String
@@ -410,7 +409,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
         accessibilityOrderDetailEnabled: Bool = true,
         hiddenAssetAccountIds: [Int64] = [],
         hiddenAssetModules: [String] = [],
-        hideRecentsPreviewEnabled: Bool = false,
         autoCheckUpdateEnabled: Bool = true,
         lastUpdateCheckMillis: Int64 = 0,
         ignoredUpdateTag: String = "",
@@ -450,7 +448,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.accessibilityOrderDetailEnabled = accessibilityOrderDetailEnabled
         self.hiddenAssetAccountIds = hiddenAssetAccountIds
         self.hiddenAssetModules = hiddenAssetModules
-        self.hideRecentsPreviewEnabled = hideRecentsPreviewEnabled
         self.autoCheckUpdateEnabled = autoCheckUpdateEnabled
         self.lastUpdateCheckMillis = lastUpdateCheckMillis
         self.ignoredUpdateTag = ignoredUpdateTag
@@ -460,7 +457,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case baseCurrency, pinnedCurrencies, themeMode, dynamicColor, themeStyle, activeLedgerId, privacyMaskEnabled, biometricLockEnabled, floatingRichEditorEnabled, notificationCaptureEnabled, smsCaptureEnabled, autoAccountingBridgeEnabled, floatingConfirmEnabled, floatingAutoConfirmSeconds, defaultPendingWhenUncertain, llmEnabled, llmBaseUrl, llmApiKey, llmModel, webDavUrl, webDavUsername, webDavPassword, webDavRemoteDir, backupPassphrase, autoBackupEnabled, lastRateSyncMillis, lastBackupSyncMillis, oledPureBlack, greenExpenseMode, accessibilityOrderDetailEnabled, hiddenAssetAccountIds, hiddenAssetModules, hideRecentsPreviewEnabled, autoCheckUpdateEnabled, lastUpdateCheckMillis, ignoredUpdateTag, updateMirrorPrefix, assetGroupOrder, collapsedAssetGroups
+        case baseCurrency, pinnedCurrencies, themeMode, dynamicColor, themeStyle, activeLedgerId, privacyMaskEnabled, biometricLockEnabled, floatingRichEditorEnabled, notificationCaptureEnabled, smsCaptureEnabled, autoAccountingBridgeEnabled, floatingConfirmEnabled, floatingAutoConfirmSeconds, defaultPendingWhenUncertain, llmEnabled, llmBaseUrl, llmApiKey, llmModel, webDavUrl, webDavUsername, webDavPassword, webDavRemoteDir, backupPassphrase, autoBackupEnabled, lastRateSyncMillis, lastBackupSyncMillis, oledPureBlack, greenExpenseMode, accessibilityOrderDetailEnabled, hiddenAssetAccountIds, hiddenAssetModules, autoCheckUpdateEnabled, lastUpdateCheckMillis, ignoredUpdateTag, updateMirrorPrefix, assetGroupOrder, collapsedAssetGroups
     }
 
     public init(from decoder: Decoder) throws {
@@ -503,7 +500,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.accessibilityOrderDetailEnabled = try c.decodeIfPresent(Bool.self, forKey: .accessibilityOrderDetailEnabled) ?? d.accessibilityOrderDetailEnabled
         self.hiddenAssetAccountIds = try c.decodeIfPresent([Int64].self, forKey: .hiddenAssetAccountIds) ?? d.hiddenAssetAccountIds
         self.hiddenAssetModules = try c.decodeIfPresent([String].self, forKey: .hiddenAssetModules) ?? d.hiddenAssetModules
-        self.hideRecentsPreviewEnabled = try c.decodeIfPresent(Bool.self, forKey: .hideRecentsPreviewEnabled) ?? d.hideRecentsPreviewEnabled
         self.autoCheckUpdateEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdateEnabled) ?? d.autoCheckUpdateEnabled
         self.lastUpdateCheckMillis = try c.decodeIfPresent(Int64.self, forKey: .lastUpdateCheckMillis) ?? d.lastUpdateCheckMillis
         self.ignoredUpdateTag = try c.decodeIfPresent(String.self, forKey: .ignoredUpdateTag) ?? d.ignoredUpdateTag
@@ -551,7 +547,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
             accessibilityOrderDetailEnabled: accessibilityOrderDetailEnabled,
             hiddenAssetAccountIds: Array(Set(hiddenAssetAccountIds)).sorted(),
             hiddenAssetModules: Array(Set(hiddenAssetModules.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })).sorted(),
-            hideRecentsPreviewEnabled: hideRecentsPreviewEnabled,
             assetGroupOrder: Self.normalizedOrderedUniqueStrings(assetGroupOrder),
             collapsedAssetGroups: Array(Set(collapsedAssetGroups.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })).sorted()
         )
@@ -594,7 +589,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
         copy.accessibilityOrderDetailEnabled = dto.accessibilityOrderDetailEnabled
         copy.hiddenAssetAccountIds = Array(Set(dto.hiddenAssetAccountIds)).sorted()
         copy.hiddenAssetModules = Array(Set(dto.hiddenAssetModules.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })).sorted()
-        copy.hideRecentsPreviewEnabled = dto.hideRecentsPreviewEnabled
         copy.assetGroupOrder = Self.normalizedOrderedUniqueStrings(dto.assetGroupOrder)
         copy.collapsedAssetGroups = Array(Set(dto.collapsedAssetGroups.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })).sorted()
         return copy
@@ -716,7 +710,6 @@ public struct SettingsSnapshotDto: Codable, Equatable, Sendable {
     public var accessibilityOrderDetailEnabled: Bool
     public var hiddenAssetAccountIds: [Int64]
     public var hiddenAssetModules: [String]
-    public var hideRecentsPreviewEnabled: Bool
     public var assetGroupOrder: [String]
     public var collapsedAssetGroups: [String]
 
@@ -746,7 +739,6 @@ public struct SettingsSnapshotDto: Codable, Equatable, Sendable {
         accessibilityOrderDetailEnabled: Bool = true,
         hiddenAssetAccountIds: [Int64] = [],
         hiddenAssetModules: [String] = [],
-        hideRecentsPreviewEnabled: Bool = false,
         assetGroupOrder: [String] = [],
         collapsedAssetGroups: [String] = []
     ) {
@@ -775,13 +767,12 @@ public struct SettingsSnapshotDto: Codable, Equatable, Sendable {
         self.accessibilityOrderDetailEnabled = accessibilityOrderDetailEnabled
         self.hiddenAssetAccountIds = hiddenAssetAccountIds
         self.hiddenAssetModules = hiddenAssetModules
-        self.hideRecentsPreviewEnabled = hideRecentsPreviewEnabled
         self.assetGroupOrder = assetGroupOrder
         self.collapsedAssetGroups = collapsedAssetGroups
     }
 
     enum CodingKeys: String, CodingKey {
-        case baseCurrency, pinnedCurrencies, themeMode, dynamicColor, themeStyle, activeLedgerId, privacyMaskEnabled, biometricLockEnabled, floatingRichEditorEnabled, notificationCaptureEnabled, smsCaptureEnabled, autoAccountingBridgeEnabled, floatingConfirmEnabled, floatingAutoConfirmSeconds, defaultPendingWhenUncertain, llmEnabled, llmBaseUrl, llmModel, webDavRemoteDir, autoBackupEnabled, oledPureBlack, greenExpenseMode, accessibilityOrderDetailEnabled, hiddenAssetAccountIds, hiddenAssetModules, hideRecentsPreviewEnabled, assetGroupOrder, collapsedAssetGroups
+        case baseCurrency, pinnedCurrencies, themeMode, dynamicColor, themeStyle, activeLedgerId, privacyMaskEnabled, biometricLockEnabled, floatingRichEditorEnabled, notificationCaptureEnabled, smsCaptureEnabled, autoAccountingBridgeEnabled, floatingConfirmEnabled, floatingAutoConfirmSeconds, defaultPendingWhenUncertain, llmEnabled, llmBaseUrl, llmModel, webDavRemoteDir, autoBackupEnabled, oledPureBlack, greenExpenseMode, accessibilityOrderDetailEnabled, hiddenAssetAccountIds, hiddenAssetModules, assetGroupOrder, collapsedAssetGroups
     }
 
     public init(from decoder: Decoder) throws {
@@ -812,7 +803,6 @@ public struct SettingsSnapshotDto: Codable, Equatable, Sendable {
         self.accessibilityOrderDetailEnabled = try c.decodeIfPresent(Bool.self, forKey: .accessibilityOrderDetailEnabled) ?? d.accessibilityOrderDetailEnabled
         self.hiddenAssetAccountIds = try c.decodeIfPresent([Int64].self, forKey: .hiddenAssetAccountIds) ?? d.hiddenAssetAccountIds
         self.hiddenAssetModules = try c.decodeIfPresent([String].self, forKey: .hiddenAssetModules) ?? d.hiddenAssetModules
-        self.hideRecentsPreviewEnabled = try c.decodeIfPresent(Bool.self, forKey: .hideRecentsPreviewEnabled) ?? d.hideRecentsPreviewEnabled
         self.assetGroupOrder = try c.decodeIfPresent([String].self, forKey: .assetGroupOrder) ?? d.assetGroupOrder
         self.collapsedAssetGroups = try c.decodeIfPresent([String].self, forKey: .collapsedAssetGroups) ?? d.collapsedAssetGroups
     }

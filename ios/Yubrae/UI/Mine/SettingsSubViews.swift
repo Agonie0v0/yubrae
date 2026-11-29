@@ -1664,11 +1664,6 @@ public struct AppearanceAndPrivacyView: View {
                     get: { store.settings.privacyMaskEnabled },
                     set: { val in store.updateSettings { $0.privacyMaskEnabled = val } }
                 ))
-
-                Toggle("切换后台多任务时模糊隐藏页面", isOn: Binding(
-                    get: { store.settings.hideRecentsPreviewEnabled },
-                    set: { val in store.updateSettings { $0.hideRecentsPreviewEnabled = val } }
-                ))
             }
         }
         .scrollContentBackground(.hidden)
