@@ -3661,4 +3661,195 @@ class ScreenBillParserTest {
         val launcherWindow = chattingWindow.copy(className = "com.tencent.mm.ui.LauncherUI")
         assertFalse(parser.shouldRecordDiagnosticLog(launcherWindow))
     }
+
+    @Test
+    fun parsesWeChat80xGroupRedPacketsWithMultipleClaimerDividersAndSplitDigits() = runTest {
+        val fullAccDao = FakeAccountDao()
+        val fullAliasDao = FakeAccountAliasDao()
+        val fullCatDao = FakeCategoryDao()
+        DefaultSeedData.ensureAccountsAndTransitCard(fullAccDao, fullAliasDao)
+        DefaultSeedData.ensurePresetCategories(fullCatDao)
+        val fullAccounts = fullAccDao.getAll()
+        val fullAliases = fullAliasDao.getEnabled()
+        val fullCategories = fullCatDao.getAll()
+
+        val captureToday2000 = LocalDateTime.of(2026, 11, 29, 20, 0, 0)
+            .atZone(testZone)
+            .toInstant()
+            .toEpochMilli()
+        val expectedToday1941 = LocalDateTime.of(2026, 11, 29, 19, 41, 0)
+            .atZone(testZone)
+            .toInstant()
+            .toEpochMilli()
+
+        // 1. 微信 8.0.x LuckyMoneyNewDetailUI 抢到的群红包（4 个领取人各带独立 HH:mm、无「共XX元」摘要）
+        val receivedGroup80x = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyNewDetailUI",
+            texts = listOf(
+                "红包记录",
+                "张三的拼手气红包",
+                "恭喜发财，大吉大利",
+                "8.88",
+                "元",
+                "已存入零钱，可直接消费",
+                "5个红包，10秒被抢光",
+                "李四", "19:40", "18.00元", "手气最佳",
+                "王五", "19:40", "12.00元",
+                "赵六", "19:41", "6.00元",
+                "我", "19:41", "8.88元"
+            ),
+            capturedAtMillis = captureToday2000
+        )
+        val receivedOutcome = parser.parse(receivedGroup80x, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.BILL_DETAIL, receivedOutcome.pageKind)
+        val receivedDraft = receivedOutcome.draft
+        assertNotNull(receivedDraft)
+        assertEquals(TransactionType.INCOME, receivedDraft!!.type)
+        assertEquals(MoneyAmount.parseToMicros("8.88"), receivedDraft.origAmountMicros)
+        assertEquals("微信零钱", fullAccounts.first { it.id == receivedDraft.accountId }.name)
+        assertEquals("微信红包", receivedDraft.merchant)
+        assertTrue("Expected note to contain 来自张三的红包, got: ${receivedDraft.note}", receivedDraft.note.contains("来自张三的红包"))
+        assertEquals(expectedToday1941, receivedDraft.timestamp)
+        assertTrue(parser.shouldRecordDiagnosticLog(receivedGroup80x))
+
+        // 2. 退化空 className 与 MMFlutterViewActivity 抢到的群红包（4 个领取人 + 拆分数字节点 ["1", "2", ".", "3", "4", "元"]）
+        val splitDigitTexts = listOf(
+            "红包记录",
+            "张三的红包 拼",
+            "恭喜发财，大吉大利",
+            "1", "2", ".", "3", "4", "元",
+            "已存入零钱，可直接用于消费",
+            "5个红包，10秒被抢光",
+            "李四", "19:40", "18.00元", "手气最佳",
+            "王五", "19:40", "10.00元",
+            "赵六", "19:41", "6.00元",
+            "我", "19:41", "12.34元"
+        )
+        for (cls in listOf("", "com.tencent.mm.plugin.flutter.ui.MMFlutterViewActivity")) {
+            val splitSnapshot = ScreenSnapshot(
+                packageName = "com.tencent.mm",
+                className = cls,
+                texts = splitDigitTexts,
+                capturedAtMillis = captureToday2000
+            )
+            val splitOutcome = parser.parse(splitSnapshot, fullAliases, fullAccounts, fullCategories)
+            assertEquals("Failed for className=$cls", ScreenPageKind.BILL_DETAIL, splitOutcome.pageKind)
+            val splitDraft = splitOutcome.draft
+            assertNotNull("Draft was null for className=$cls", splitDraft)
+            assertEquals(TransactionType.INCOME, splitDraft!!.type)
+            assertEquals(MoneyAmount.parseToMicros("12.34"), splitDraft.origAmountMicros)
+            assertEquals("微信零钱", fullAccounts.first { it.id == splitDraft.accountId }.name)
+            assertEquals("微信红包", splitDraft.merchant)
+            assertTrue(splitDraft.note.contains("来自张三的红包"))
+            assertEquals(expectedToday1941, splitDraft.timestamp)
+            assertTrue(parser.shouldRecordDiagnosticLog(splitSnapshot))
+        }
+
+        // 3. LuckyMoneyNewDetailUI 本人发出的群红包（3 个领取人 + 已领取3/5个，共50.00元 + 未领取的红包，将于24小时后发起退款）
+        val sentGroup80x = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyNewDetailUI",
+            texts = listOf(
+                "红包记录",
+                "恭喜发财，大吉大利",
+                "已领取3/5个，共50.00元",
+                "李四", "19:35", "18.00元",
+                "王五", "19:36", "12.00元",
+                "赵六", "19:37", "8.00元",
+                "未领取的红包，将于24小时后发起退款"
+            ),
+            capturedAtMillis = captureToday2000
+        )
+        val sentOutcome = parser.parse(sentGroup80x, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.BILL_DETAIL, sentOutcome.pageKind)
+        val sentDraft = sentOutcome.draft
+        assertNotNull(sentDraft)
+        assertEquals(TransactionType.EXPENSE, sentDraft!!.type)
+        assertEquals(MoneyAmount.parseToMicros("50.00"), sentDraft.origAmountMicros)
+        assertEquals("微信红包", sentDraft.merchant)
+        assertEquals("红包礼金", sentDraft.categoryName)
+
+        // 4. LuckyMoneyNewDetailUI / LuckyMoneyBusiDetailUI / LuckyMoneyNewYearDetailUI 及退化空类名下别人群里抢完后点「查看领取详情」
+        val othersFinishedTexts = listOf(
+            "王五的拼手气红包",
+            "恭喜发财，大吉大利",
+            "5个红包，10秒被抢光",
+            "张三", "19:40", "18.00元", "手气最佳",
+            "李四", "19:40", "12.00元",
+            "赵六", "19:41", "11.00元",
+            "钱七", "19:41", "9.00元"
+        )
+        for (cls in listOf(
+            "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyNewDetailUI",
+            "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyBusiDetailUI",
+            "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyNewYearDetailUI",
+            ""
+        )) {
+            val othersGroup = ScreenSnapshot(
+                packageName = "com.tencent.mm",
+                className = cls,
+                texts = othersFinishedTexts,
+                capturedAtMillis = captureToday2000
+            )
+            val othersOutcome = parser.parse(othersGroup, fullAliases, fullAccounts, fullCategories)
+            assertNull("Expected null draft for className=$cls", othersOutcome.draft)
+            assertFalse("Expected no LLM fallback for className=$cls", othersOutcome.shouldFallbackToLlm)
+            assertTrue("Expected non-blank ignoredReason for className=$cls", othersOutcome.ignoredReason.isNotBlank())
+            assertTrue(
+                "Expected diagnostic log enabled for className=$cls",
+                parser.shouldRecordDiagnosticLog(othersGroup, othersOutcome.ignoredReason)
+            )
+        }
+
+        // 5. 未拆开封面与退化空类名聊天多气泡流 -> UNKNOWN、draft == null、shouldRecordDiagnosticLog == false
+        val unopenedCovers = listOf(
+            ScreenSnapshot(
+                packageName = "com.tencent.mm",
+                className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyNewReceiveUI",
+                texts = listOf("张三发出的红包", "恭喜发财，大吉大利", "開")
+            ),
+            ScreenSnapshot(
+                packageName = "com.tencent.mm",
+                className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyNotHookReceiveUI",
+                texts = listOf("张三的拼手气红包", "恭喜发财，大吉大利", "開")
+            ),
+            ScreenSnapshot(
+                packageName = "com.tencent.mm",
+                className = "",
+                texts = listOf("张三的红包", "恭喜发财，大吉大利", "開")
+            )
+        )
+        for (cover in unopenedCovers) {
+            val coverOutcome = parser.parse(cover, fullAliases, fullAccounts, fullCategories)
+            assertEquals(ScreenPageKind.UNKNOWN, coverOutcome.pageKind)
+            assertNull(coverOutcome.draft)
+            assertFalse(coverOutcome.shouldFallbackToLlm)
+            assertFalse(parser.shouldRecordDiagnosticLog(cover, coverOutcome.ignoredReason))
+            assertFalse(parser.shouldRecordDiagnosticLog(cover))
+        }
+
+        val degradedChatStream = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "",
+            texts = listOf(
+                "返回",
+                "家庭群(12)",
+                "14:20",
+                "微信红包",
+                "恭喜发财，大吉大利",
+                "已被领完",
+                "14:25",
+                "微信红包",
+                "恭喜发财，大吉大利",
+                "领取红包"
+            )
+        )
+        val degradedChatOutcome = parser.parse(degradedChatStream, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.UNKNOWN, degradedChatOutcome.pageKind)
+        assertNull(degradedChatOutcome.draft)
+        assertFalse(degradedChatOutcome.shouldFallbackToLlm)
+        assertFalse(parser.shouldRecordDiagnosticLog(degradedChatStream, degradedChatOutcome.ignoredReason))
+        assertFalse(parser.shouldRecordDiagnosticLog(degradedChatStream))
+    }
 }

@@ -549,7 +549,7 @@ class ScreenBillParser(
         if (lowerCls.isEmpty()) return false
         if (WECHAT_RED_PACKET_UNOPENED_CLASSES.any { lowerCls.contains(it) }) return false
         return WECHAT_TRANSFER_DETAIL_CLASSES.any { lowerCls.contains(it) } ||
-            WECHAT_RED_PACKET_DETAIL_CLASSES.any { lowerCls.contains(it) }
+            isWeChatRedPacketDetailClass(lowerCls)
     }
 
     /**
@@ -572,6 +572,9 @@ class ScreenBillParser(
         val effectiveLines = selectVisibleLinesForState(snapshot, rawNormalizedLines)
         val lines = effectiveLines.map { it.text }
         val lowerLines = lines.map { it.lowercase(Locale.ROOT) }
+        if (isUnopenedWeChatRedPacketWindow(snapshot.packageName, snapshot.className, lines, lowerLines)) {
+            return false
+        }
         val fieldResult = extractFields(lines)
         val fields = fieldResult.fields
 
@@ -1218,6 +1221,18 @@ class ScreenBillParser(
         return null
     }
 
+    private fun isWeChatRedPacketDetailClass(lowerCls: String): Boolean {
+        if (lowerCls.isEmpty()) return false
+        if (WECHAT_RED_PACKET_UNOPENED_CLASSES.any { lowerCls.contains(it) }) return false
+        return WECHAT_RED_PACKET_DETAIL_CLASSES.any { lowerCls.contains(it) } ||
+            (lowerCls.contains("luckymoney") && lowerCls.contains("detail"))
+    }
+
+    private fun isWeChatRedPacketDepositLine(lowerLine: String): Boolean {
+        if (lowerLine.contains("收款后存入零钱")) return false
+        return WECHAT_RED_PACKET_DEPOSIT_CUES.any { lowerLine.contains(it) }
+    }
+
     private fun isWeChatRedPacketDetail(
         packageName: String,
         className: String,
@@ -1235,7 +1250,7 @@ class ScreenBillParser(
         if (lowerLines.contains("表情") && lowerLines.contains("发送")) return false
         if (lowerLines.contains("通讯录") && lowerLines.contains("发现")) return false
 
-        if (WECHAT_RED_PACKET_DETAIL_CLASSES.any { lowerCls.contains(it) }) {
+        if (isWeChatRedPacketDetailClass(lowerCls)) {
             return true
         }
 
@@ -1253,21 +1268,25 @@ class ScreenBillParser(
         if (lowerLines.any { it.contains("微信转账") }) return false
         if (CARD_JUMP_DETAIL_BUTTONS.any { btn -> lowerLines.any { it == btn || it.contains(btn) } }) return false
 
-        val timeFieldValueLines = fields.asSequence().filter { it.key == FieldKey.TIME }.map { it.lineIndex }.toSet()
-        val chatTimeDividerCount = lowerLines.withIndex().count { (idx, line) ->
-            idx !in timeFieldValueLines && CHAT_TIME_DIVIDER_REGEX.matches(line)
-        }
-        if (chatTimeDividerCount >= 2) return false
-
-        val hasDepositedWithRedPacketCue = lowerLines.any { it.contains("已存入零钱") } &&
+        val hasDepositLine = lowerLines.any { isWeChatRedPacketDepositLine(it) }
+        val hasDepositedWithRedPacketCue = hasDepositLine &&
             lowerLines.any { line ->
-                line.contains("红包") || line.contains("恭喜发财") || line.contains("大吉大利")
+                line.contains("红包") || line.contains("恭喜发财") || line.contains("大吉大利") ||
+                    line.contains("手气最佳") || line.contains("拼手气") || line.contains("已领取") ||
+                    line.contains("被抢光") || line.contains("被领完")
             }
-        return hasDepositedWithRedPacketCue || lines.any { line ->
-            RED_PACKET_PROGRESS_REGEX.containsMatchIn(line) ||
-                RED_PACKET_COUNT_TOTAL_REGEX.containsMatchIn(line) ||
-                line.contains("未领取的红包")
+        val hasRedPacketExclusiveCue = lowerLines.any { line ->
+            RED_PACKET_DETAIL_EXCLUSIVE_CUES.any { line.contains(it) }
         }
+        return hasDepositedWithRedPacketCue ||
+            lines.any { line ->
+                RED_PACKET_PROGRESS_REGEX.containsMatchIn(line) ||
+                    RED_PACKET_COUNT_TOTAL_REGEX.containsMatchIn(line) ||
+                    RED_PACKET_GROUP_SUMMARY_REGEX.containsMatchIn(line) ||
+                    line.contains("未领取的红包")
+            } ||
+            (lines.any { RED_PACKET_TOTAL_COUNT_REGEX.containsMatchIn(it) } &&
+                (hasRedPacketExclusiveCue || hasDepositLine))
     }
 
     private fun hasSubstantiveWeChatRedPacketDetailContent(
@@ -1276,10 +1295,16 @@ class ScreenBillParser(
         fields: List<ExtractedField>,
         ignoredLineIndices: Set<Int>
     ): Boolean {
-        if (lowerLines.any { it.contains("已存入零钱") }) return true
+        if (lowerLines.any { isWeChatRedPacketDepositLine(it) }) return true
         if (lowerLines.any { line -> WECHAT_RED_PACKET_EXPIRED_OR_MISSED_MARKERS.any { line.contains(it) } }) return true
         if (lowerLines.any { line -> WECHAT_RED_PACKET_SELF_SENT_CUES.any { line.contains(it) } }) return true
-        if (lines.any { RED_PACKET_PROGRESS_REGEX.containsMatchIn(it) || RED_PACKET_COUNT_TOTAL_REGEX.containsMatchIn(it) }) {
+        if (lowerLines.any { it.contains("手气最佳") }) return true
+        if (lines.any {
+                RED_PACKET_PROGRESS_REGEX.containsMatchIn(it) ||
+                    RED_PACKET_COUNT_TOTAL_REGEX.containsMatchIn(it) ||
+                    RED_PACKET_GROUP_SUMMARY_REGEX.containsMatchIn(it)
+            }
+        ) {
             return true
         }
         return hasAnyPositiveAmountLine(lines, fields, ignoredLineIndices)
@@ -1310,7 +1335,7 @@ class ScreenBillParser(
             )
         }
 
-        val hasDepositedToChange = lowerLines.any { it.contains("已存入零钱") }
+        val hasDepositedToChange = lowerLines.any { isWeChatRedPacketDepositLine(it) }
         val packetCount = extractWeChatRedPacketCount(lines, fields)
         val isSingleRedPacket = packetCount == 1
         val hasSelfSentCue = lowerLines.any { line ->
@@ -1486,14 +1511,18 @@ class ScreenBillParser(
         lowerLines: List<String>,
         normalizedLines: List<NormalizedLine>
     ): Long? {
-        val depositIdx = lowerLines.indexOfFirst { it.contains("已存入零钱") }
+        val depositIdx = lowerLines.indexOfFirst { isWeChatRedPacketDepositLine(it) }
         if (depositIdx < 0) return null
+
+        val splitResult = extractSplitRedPacketAmountRun(lines, depositIdx)
+        val splitRange = splitResult?.first
 
         val standaloneCandidates = mutableListOf<AmountCandidate>()
         val bareIntCandidates = mutableListOf<AmountCandidate>()
         val inlineCandidates = mutableListOf<AmountCandidate>()
 
         for (idx in 0 until depositIdx) {
+            if (splitRange != null && idx in splitRange) continue
             val line = lines[idx].trim()
             if (line.isEmpty()) continue
             if (FULL_DATETIME_REGEX.containsMatchIn(line) ||
@@ -1564,7 +1593,15 @@ class ScreenBillParser(
             return bestInline.amountMicros
         }
 
-        val beforeDepositOnSameLine = lines[depositIdx].substringBefore("已存入零钱").trim()
+        val depositLine = lines[depositIdx]
+        val matchedCueIdx = WECHAT_RED_PACKET_DEPOSIT_CUES
+            .mapNotNull { cue -> depositLine.indexOf(cue, ignoreCase = true).takeIf { it >= 0 } }
+            .minOrNull()
+        val beforeDepositOnSameLine = if (matchedCueIdx != null && matchedCueIdx > 0) {
+            depositLine.substring(0, matchedCueIdx).trim()
+        } else {
+            ""
+        }
         if (beforeDepositOnSameLine.isNotEmpty()) {
             val sameLineFound = extractCandidatesFromText(
                 text = beforeDepositOnSameLine,
@@ -1574,6 +1611,57 @@ class ScreenBillParser(
                 allowBareInteger = false
             )
             sameLineFound.lastOrNull { it.amountMicros > 0L }?.let { return it.amountMicros }
+        }
+
+        // 兜底：识别 LuckyMoneyAutoScrollView 将金额拆成多个独立短文本节点（如 ["1","2",".","3","4","元"]）
+        splitResult?.second?.takeIf { it > 0L }?.let { return it }
+        return null
+    }
+
+    private fun extractSplitRedPacketAmountRun(
+        lines: List<String>,
+        depositIdx: Int
+    ): Pair<IntRange, Long>? {
+        if (depositIdx <= 1) return null
+        val windowStart = (depositIdx - 10).coerceAtLeast(0)
+        var endIdx = depositIdx - 1
+        while (endIdx > windowStart) {
+            val parts = mutableListOf<String>()
+            var cursor = endIdx
+            while (cursor >= windowStart) {
+                val stripped = lines[cursor].replace(WHITESPACE_RUN_REGEX, "")
+                if (stripped.isEmpty() ||
+                    stripped.length > 8 ||
+                    !SPLIT_RED_PACKET_NODE_REGEX.matches(stripped) ||
+                    SPLIT_ALREADY_DECIMAL_REGEX.containsMatchIn(stripped)
+                ) {
+                    break
+                }
+                parts.add(stripped)
+                cursor--
+            }
+            val startIdx = cursor + 1
+            if (parts.size >= 2) {
+                val ordered = parts.asReversed()
+                val hasDotOrSingleChar = ordered.any { it == "." || it.length == 1 }
+                val joined = ordered.joinToString("")
+                if (hasDotOrSingleChar && joined.length <= 16 && isStandaloneAmountLine(joined)) {
+                    val found = extractCandidatesFromText(
+                        text = joined,
+                        role = AmountRole.HERO,
+                        lineIndex = startIdx,
+                        allowBareDecimal = true,
+                        allowBareInteger = true
+                    )
+                    val micros = found.firstOrNull { it.amountMicros > 0L }?.amountMicros
+                    if (micros != null) {
+                        return (startIdx..endIdx) to micros
+                    }
+                }
+                endIdx = cursor - 1
+            } else {
+                endIdx--
+            }
         }
         return null
     }
@@ -1662,9 +1750,11 @@ class ScreenBillParser(
         }
 
         val summaryIdx = lines.indexOfFirst { line ->
-            line.contains("已存入零钱") ||
+            isWeChatRedPacketDepositLine(line.lowercase(Locale.ROOT)) ||
                 RED_PACKET_PROGRESS_REGEX.containsMatchIn(line) ||
-                RED_PACKET_COUNT_TOTAL_REGEX.containsMatchIn(line)
+                RED_PACKET_COUNT_TOTAL_REGEX.containsMatchIn(line) ||
+                RED_PACKET_GROUP_SUMMARY_REGEX.containsMatchIn(line) ||
+                RED_PACKET_TOTAL_COUNT_REGEX.containsMatchIn(line)
         }
         val listStartIdx = if (summaryIdx >= 0 && summaryIdx + 1 < lines.size) summaryIdx + 1 else 0
 
@@ -4850,14 +4940,28 @@ class ScreenBillParser(
 
         private val WECHAT_RED_PACKET_DETAIL_CLASSES = listOf(
             "luckymoneydetailui",
-            "luckymoneybeforedetailui"
+            "luckymoneynewdetailui",
+            "luckymoneybeforedetailui",
+            "luckymoneybusidetailui"
         )
 
         private val WECHAT_RED_PACKET_UNOPENED_CLASSES = listOf(
             "luckymoneynothookreceiveui",
+            "luckymoneynewreceiveui",
             "luckymoneyreceiveui",
             "luckymoneyprepareui",
-            "luckymoneynewyear"
+            "luckymoneynewyearreceiveui",
+            "luckymoneynewyearsendui",
+            "luckymoneypickui",
+            "luckymoneysendui",
+            "luckymoneymyrecordui"
+        )
+
+        private val WECHAT_RED_PACKET_DEPOSIT_CUES = listOf(
+            "已存入零钱",
+            "存入零钱",
+            "已存至零钱",
+            "已入账零钱"
         )
 
         private val WECHAT_TRANSFER_STATUS_CUES = listOf(
@@ -4887,12 +4991,24 @@ class ScreenBillParser(
         private val RED_PACKET_PROGRESS_REGEX = Regex("(?:已?领取\\s*\\d+\\s*/\\s*\\d+\\s*个|\\b\\d+\\s*/\\s*\\d+\\s*个)")
         private val RED_PACKET_PROGRESS_COUNT_REGEX = Regex("(?:已?领取\\s*)?\\d+\\s*/\\s*(\\d+)\\s*个")
         private val RED_PACKET_COUNT_TOTAL_REGEX = Regex("\\d+\\s*个红包[,，\\s]*共")
+        private val RED_PACKET_GROUP_SUMMARY_REGEX = Regex(
+            "\\d+\\s*个红包(?:[,，\\s]*(?:共|\\d+\\s*(?:秒|分钟?|小时).*被(?:抢光|领完)|已(?:领完|抢光|领取)|被(?:抢光|领完)))"
+        )
         private val RED_PACKET_TOTAL_COUNT_REGEX = Regex("(\\d+)\\s*个红包")
         private val RED_PACKET_TOTAL_AMOUNT_REGEX = Regex(
             "共\\s*(?:[¥￥]\\s*)?(?:[0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?\\s*/\\s*(?:[¥￥]\\s*)?)?([0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?)\\s*元?"
         )
-        private val RED_PACKET_OWNER_TITLE_REGEX = Regex("^(.{1,24}?)的红包(?:\\s*[拼专])?$")
+        private val RED_PACKET_DETAIL_EXCLUSIVE_CUES = listOf(
+            "手气最佳",
+            "查看我的红包记录",
+            "红包记录"
+        )
+        private val RED_PACKET_OWNER_TITLE_REGEX = Regex(
+            "^(.{1,24}?)(?:发出的|的(?:拼手气|普通|专属|拜年|群)?)红包(?:[,，\\s]*(?:拼手气红包|拼手气|专属红包|拼|专))?$"
+        )
         private val RED_PACKET_FROM_SENDER_REGEX = Regex("^来自(.{1,24}?)的红包$")
+        private val SPLIT_RED_PACKET_NODE_REGEX = Regex("^[¥￥0-9.,元]+$")
+        private val SPLIT_ALREADY_DECIMAL_REGEX = Regex("\\d+\\.\\d+")
         private val INVALID_RED_PACKET_SENDER_NAMES = setOf(
             "我", "本人", "未领取", "已领取", "收到", "发出", "我发出",
             "微信", "支付宝", "qq", "拼手气", "普通", "专属", "拜年", "群"
