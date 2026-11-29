@@ -3192,4 +3192,473 @@ class ScreenBillParserTest {
         assertFalse(parser.shouldRecordDiagnosticLog(taobaoHome))
         assertFalse(parser.shouldRecordDiagnosticLog(alipayFlashFrame, parseIgnoredReason = "聊天或服务号对话框不触发"))
     }
+
+    @Test
+    fun parsesRealWeChatRemittanceDetailCounterpartyReceivedCommercialMerchantAsExpense() = runTest {
+        val fullAccDao = FakeAccountDao()
+        val fullAliasDao = FakeAccountAliasDao()
+        val fullCatDao = FakeCategoryDao()
+        DefaultSeedData.ensureAccountsAndTransitCard(fullAccDao, fullAliasDao)
+        DefaultSeedData.ensurePresetCategories(fullCatDao)
+        val fullAccounts = fullAccDao.getAll()
+        val fullAliases = fullAliasDao.getEnabled()
+        val fullCategories = fullCatDao.getAll()
+
+        // 原样复现真实用户报文：逸民超市（两江名居桶装水）已收款 ¥16.00
+        val snapshot = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.remittance.ui.RemittanceDetailUI",
+            texts = listOf(
+                "更多信息",
+                "逸民超市（两江名居桶装水）已收款¥16.00",
+                "逸民超市（两江名居桶装水）已收款",
+                "¥16.00",
+                "转账时间",
+                "2026年11月02日 19:40:27",
+                "转账时间, 2026年11月02日 19:40:27",
+                "收款时间",
+                "2026年11月02日 20:41:39",
+                "收款时间, 2026年11月02日 20:41:39",
+                "账单详情"
+            ),
+            capturedAtMillis = 1_795_900_000_000L
+        )
+
+        val fullOutcome = parser.parse(snapshot, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.BILL_DETAIL, fullOutcome.pageKind)
+        assertFalse(fullOutcome.shouldFallbackToLlm)
+        assertEquals("", fullOutcome.ignoredReason)
+        assertTrue(fullOutcome.summaryText.contains("转账时间"))
+        assertTrue(fullOutcome.summaryText.contains("2026年11月02日 19:40:27"))
+        assertTrue(fullOutcome.summaryText.contains("收款时间"))
+        assertTrue(fullOutcome.summaryText.contains("2026年11月02日 20:41:39"))
+
+        val draft = fullOutcome.draft
+        assertNotNull(draft)
+        assertEquals(TransactionType.EXPENSE, draft!!.type)
+        assertEquals(160_000L, draft.origAmountMicros)
+        assertEquals("CNY", draft.origCurrency)
+        assertEquals("逸民超市（两江名居桶装水）", draft.merchant)
+        assertEquals("超市便利", draft.categoryName)
+        assertFalse("Category must never be 门店营收", draft.categoryName == "门店营收")
+
+        val expectedTransferMillis = LocalDateTime.of(2026, 11, 2, 19, 40, 27)
+            .atZone(testZone)
+            .toInstant()
+            .toEpochMilli()
+        assertEquals(expectedTransferMillis, draft.timestamp)
+
+        // 基础分类集合同样命中支出消费类（日用购物），绝不是门店营收
+        val basicOutcome = parser.parse(snapshot, aliases, accounts, categories)
+        assertEquals(ScreenPageKind.BILL_DETAIL, basicOutcome.pageKind)
+        assertEquals(TransactionType.EXPENSE, basicOutcome.draft!!.type)
+        assertEquals(160_000L, basicOutcome.draft!!.origAmountMicros)
+        assertEquals("逸民超市（两江名居桶装水）", basicOutcome.draft!!.merchant)
+        assertEquals("日用购物", basicOutcome.draft!!.categoryName)
+    }
+
+    @Test
+    fun parsesWeChatTransferPendingCounterpartyReceivedSelfReceivedAndBlocksPendingReceiverOrReturned() = runTest {
+        val fullAccDao = FakeAccountDao()
+        val fullAliasDao = FakeAccountAliasDao()
+        val fullCatDao = FakeCategoryDao()
+        DefaultSeedData.ensureAccountsAndTransitCard(fullAccDao, fullAliasDao)
+        DefaultSeedData.ensurePresetCategories(fullCatDao)
+        val fullAccounts = fullAccDao.getAll()
+        val fullAliases = fullAliasDao.getEnabled()
+        val fullCategories = fullCatDao.getAll()
+
+        val expectedTransferMillis = LocalDateTime.of(2026, 11, 28, 12, 30, 15)
+            .atZone(testZone)
+            .toInstant()
+            .toEpochMilli()
+
+        // 1. 我发出、待具名对方确认收款（无「账单详情」，仅 1 个转账时间字段）-> EXPENSE + timestamp 取转账时间
+        val pendingNamed = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.remittance.ui.RemittanceDetailUI",
+            texts = listOf(
+                "更多信息",
+                "待张三确认收款",
+                "¥200.00",
+                "1天内朋友未确认，将退还给你",
+                "重发转账消息",
+                "转账时间",
+                "2026年11月28日 12:30:15"
+            )
+        )
+        val pendingNamedOutcome = parser.parse(pendingNamed, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.BILL_DETAIL, pendingNamedOutcome.pageKind)
+        val pendingNamedDraft = pendingNamedOutcome.draft
+        assertNotNull(pendingNamedDraft)
+        assertEquals(TransactionType.EXPENSE, pendingNamedDraft!!.type)
+        assertEquals(MoneyAmount.parseToMicros("200.00"), pendingNamedDraft.origAmountMicros)
+        assertEquals("", pendingNamedDraft.merchant)
+        assertEquals(expectedTransferMillis, pendingNamedDraft.timestamp)
+
+        // 对方收款后再次打开同一笔转账，时间戳与指纹完全一致以便自动去重不记重
+        val acceptedNamed = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.remittance.ui.RemittanceDetailUI",
+            texts = listOf(
+                "更多信息",
+                "张三已收款",
+                "¥200.00",
+                "转账时间",
+                "2026年11月28日 12:30:15",
+                "收款时间",
+                "2026年11月28日 13:15:00"
+            )
+        )
+        val acceptedNamedOutcome = parser.parse(acceptedNamed, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.BILL_DETAIL, acceptedNamedOutcome.pageKind)
+        assertEquals(TransactionType.EXPENSE, acceptedNamedOutcome.draft!!.type)
+        assertEquals(expectedTransferMillis, acceptedNamedOutcome.draft!!.timestamp)
+        assertEquals(pendingNamedOutcome.dedupFingerprint, acceptedNamedOutcome.dedupFingerprint)
+
+        // 2. 类名退化为空的我方发出「待确认收款」（无确认收款按钮、无待你收款）-> 不被 CHAT_BUBBLE_MARKERS 误杀
+        val pendingGenericDegraded = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "",
+            texts = listOf(
+                "更多信息",
+                "待确认收款",
+                "¥50.00",
+                "重发转账消息",
+                "转账时间",
+                "2026年11月28日 12:30:15"
+            )
+        )
+        val pendingGenericOutcome = parser.parse(pendingGenericDegraded, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.BILL_DETAIL, pendingGenericOutcome.pageKind)
+        assertNotNull(pendingGenericOutcome.draft)
+        assertEquals(TransactionType.EXPENSE, pendingGenericOutcome.draft!!.type)
+        assertEquals(MoneyAmount.parseToMicros("50.00"), pendingGenericOutcome.draft!!.origAmountMicros)
+        assertEquals(expectedTransferMillis, pendingGenericOutcome.draft!!.timestamp)
+
+        // 3. 对方发给我、我已收款（你已收款 + 已存入零钱 + 转账时间 + 收款时间）-> INCOME + 微信零钱
+        val selfReceived = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.remittance.ui.RemittanceDetailUI",
+            texts = listOf(
+                "更多信息",
+                "你已收款",
+                "¥88.00",
+                "已存入零钱，可直接消费",
+                "查看零钱明细",
+                "转账时间",
+                "2026年11月28日 12:30:15",
+                "收款时间",
+                "2026年11月28日 12:35:00"
+            )
+        )
+        val selfReceivedOutcome = parser.parse(selfReceived, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.BILL_DETAIL, selfReceivedOutcome.pageKind)
+        assertTrue(selfReceivedOutcome.summaryText.contains("转账时间"))
+        assertTrue(selfReceivedOutcome.summaryText.contains("收款时间"))
+        val selfReceivedDraft = selfReceivedOutcome.draft
+        assertNotNull(selfReceivedDraft)
+        assertEquals(TransactionType.INCOME, selfReceivedDraft!!.type)
+        assertEquals(MoneyAmount.parseToMicros("88.00"), selfReceivedDraft.origAmountMicros)
+        assertEquals("", selfReceivedDraft.merchant)
+        assertEquals("微信零钱", fullAccounts.first { it.id == selfReceivedDraft.accountId }.name)
+
+        // 4. 严防误触：对方发给我但我尚未点「确认收款」的待收款页 -> IGNORED（待确认收款，尚未入账）
+        val receiverPending = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.remittance.ui.RemittanceDetailUI",
+            texts = listOf(
+                "更多信息",
+                "待你收款",
+                "¥168.00",
+                "确认收款",
+                "1天内未确认，将退还给对方",
+                "立即退还",
+                "转账时间",
+                "2026年11月28日 14:00:00"
+            )
+        )
+        val receiverPendingOutcome = parser.parse(receiverPending, fullAliases, fullAccounts, fullCategories)
+        assertNull(receiverPendingOutcome.draft)
+        assertFalse(receiverPendingOutcome.shouldFallbackToLlm)
+        assertEquals("待确认收款，尚未入账", receiverPendingOutcome.ignoredReason)
+        assertTrue(parser.shouldRecordDiagnosticLog(receiverPending, receiverPendingOutcome.ignoredReason))
+
+        // 5. 严防误触：已退还 / 已过期转账页 -> IGNORED，不误记为新支出
+        val returnedTransfer = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.remittance.ui.RemittanceDetailUI",
+            texts = listOf(
+                "更多信息",
+                "已退还",
+                "¥100.00",
+                "转账时间",
+                "2026年11月27日 10:00:00",
+                "退还时间",
+                "2026年11月28日 10:00:00"
+            )
+        )
+        val returnedOutcome = parser.parse(returnedTransfer, fullAliases, fullAccounts, fullCategories)
+        assertNull(returnedOutcome.draft)
+        assertFalse(returnedOutcome.shouldFallbackToLlm)
+        assertTrue(returnedOutcome.ignoredReason.isNotBlank())
+        assertTrue(parser.shouldRecordDiagnosticLog(returnedTransfer, returnedOutcome.ignoredReason))
+    }
+
+    @Test
+    fun parsesWeChatRedPacketReceivedSentTimestampsAndBlocksUnopenedOrOthersGroupDetails() = runTest {
+        val fullAccDao = FakeAccountDao()
+        val fullAliasDao = FakeAccountAliasDao()
+        val fullCatDao = FakeCategoryDao()
+        DefaultSeedData.ensureAccountsAndTransitCard(fullAccDao, fullAliasDao)
+        DefaultSeedData.ensurePresetCategories(fullCatDao)
+        val fullAccounts = fullAccDao.getAll()
+        val fullAliases = fullAliasDao.getEnabled()
+        val fullCategories = fullCatDao.getAll()
+
+        val captureToday1900 = LocalDateTime.of(2026, 11, 29, 19, 0, 0)
+            .atZone(testZone)
+            .toInstant()
+            .toEpochMilli()
+
+        // 1. 收到的单聊红包（含独立 HH:mm 时间、无 yyyy-MM-dd）-> INCOME、8.88、微信零钱、微信红包、来自张三的红包
+        val receivedSingle = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyDetailUI",
+            texts = listOf(
+                "红包记录",
+                "张三的红包",
+                "恭喜发财，大吉大利",
+                "8.88",
+                "元",
+                "已存入零钱，可直接消费",
+                "1个红包共8.88元",
+                "我",
+                "18:20",
+                "8.88元"
+            ),
+            capturedAtMillis = captureToday1900
+        )
+        val singleInOutcome = parser.parse(receivedSingle, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.BILL_DETAIL, singleInOutcome.pageKind)
+        val singleInDraft = singleInOutcome.draft
+        assertNotNull(singleInDraft)
+        assertEquals(TransactionType.INCOME, singleInDraft!!.type)
+        assertEquals(MoneyAmount.parseToMicros("8.88"), singleInDraft.origAmountMicros)
+        assertEquals("微信红包", singleInDraft.merchant)
+        assertEquals("微信红包", singleInDraft.categoryName)
+        assertEquals("微信零钱", fullAccounts.first { it.id == singleInDraft.accountId }.name)
+        assertTrue("Expected note to contain 来自张三的红包, got: ${singleInDraft.note}", singleInDraft.note.contains("来自张三的红包"))
+        val expectedToday1820 = LocalDateTime.of(2026, 11, 29, 18, 20, 0)
+            .atZone(testZone)
+            .toInstant()
+            .toEpochMilli()
+        assertEquals(expectedToday1820, singleInDraft.timestamp)
+
+        // 2. 收到的群聊红包（含总额 50.00 与他人领取 22.00）-> 精准抓取 8.88，绝不误抓 50.00 / 22.00；跨午夜 HH:mm 自动回退昨天
+        val captureMidnight0005 = LocalDateTime.of(2026, 11, 29, 0, 5, 0)
+            .atZone(testZone)
+            .toInstant()
+            .toEpochMilli()
+        val receivedGroup = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyDetailUI",
+            texts = listOf(
+                "红包记录",
+                "王五的红包",
+                "恭喜发财，大吉大利",
+                "8.88元",
+                "已存入零钱，可直接消费",
+                "已领取3/5个，共50.00元",
+                "张三 22.00元",
+                "23:50",
+                "手气最佳",
+                "我",
+                "23:52",
+                "8.88元"
+            ),
+            capturedAtMillis = captureMidnight0005
+        )
+        val groupInOutcome = parser.parse(receivedGroup, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.BILL_DETAIL, groupInOutcome.pageKind)
+        val groupInDraft = groupInOutcome.draft
+        assertNotNull(groupInDraft)
+        assertEquals(TransactionType.INCOME, groupInDraft!!.type)
+        assertEquals(MoneyAmount.parseToMicros("8.88"), groupInDraft.origAmountMicros)
+        assertEquals("微信红包", groupInDraft.merchant)
+        assertEquals("微信红包", groupInDraft.categoryName)
+        assertEquals("微信零钱", fullAccounts.first { it.id == groupInDraft.accountId }.name)
+        assertTrue(groupInDraft.note.contains("来自王五的红包"))
+        val expectedYesterday2352 = LocalDateTime.of(2026, 11, 28, 23, 52, 0)
+            .atZone(testZone)
+            .toInstant()
+            .toEpochMilli()
+        assertEquals(expectedYesterday2352, groupInDraft.timestamp)
+
+        // 2b. 无任何时间线索的历史收到红包 -> 回退 capturedAtMillis，并保留 merchant="微信红包" 与 note 含 "来自赵六的红包"
+        val receivedNoTime = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyBeforeDetailUI",
+            texts = listOf(
+                "赵六的红包",
+                "恭喜发财，大吉大利",
+                "6.66元",
+                "已存入零钱，可直接用于消费"
+            ),
+            capturedAtMillis = captureToday1900
+        )
+        val noTimeOutcome = parser.parse(receivedNoTime, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.BILL_DETAIL, noTimeOutcome.pageKind)
+        val noTimeDraft = noTimeOutcome.draft!!
+        assertEquals(TransactionType.INCOME, noTimeDraft.type)
+        assertEquals(MoneyAmount.parseToMicros("6.66"), noTimeDraft.origAmountMicros)
+        assertEquals("微信红包", noTimeDraft.merchant)
+        assertTrue(noTimeDraft.note.contains("来自赵六的红包"))
+        assertEquals(captureToday1900, noTimeDraft.timestamp)
+
+        // 3. 发出的单聊红包（1个红包共20.00元 / 已领取1/1个，共20.00元）-> EXPENSE、20.00、微信红包、红包礼金
+        val sentSingle = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyDetailUI",
+            texts = listOf(
+                "红包记录",
+                "恭喜发财，大吉大利",
+                "1个红包共20.00元",
+                "张三",
+                "18:10",
+                "20.00元"
+            ),
+            capturedAtMillis = captureToday1900
+        )
+        val sentSingleOutcome = parser.parse(sentSingle, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.BILL_DETAIL, sentSingleOutcome.pageKind)
+        val sentSingleDraft = sentSingleOutcome.draft!!
+        assertEquals(TransactionType.EXPENSE, sentSingleDraft.type)
+        assertEquals(MoneyAmount.parseToMicros("20.00"), sentSingleDraft.origAmountMicros)
+        assertEquals("微信红包", sentSingleDraft.merchant)
+        assertEquals("红包礼金", sentSingleDraft.categoryName)
+
+        val sentSingleFraction = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "",
+            texts = listOf(
+                "恭喜发财，大吉大利",
+                "已领取1/1个，共20.00元",
+                "张三",
+                "20.00元"
+            ),
+            capturedAtMillis = captureToday1900
+        )
+        val sentSingleFracOutcome = parser.parse(sentSingleFraction, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.BILL_DETAIL, sentSingleFracOutcome.pageKind)
+        assertEquals(TransactionType.EXPENSE, sentSingleFracOutcome.draft!!.type)
+        assertEquals(MoneyAmount.parseToMicros("20.00"), sentSingleFracOutcome.draft!!.origAmountMicros)
+
+        // 4. 本人发出的群红包（含「未领取的红包，将于24小时后发起退款」+ 总额 50.00 + 部分领取 18.50/50.00）-> EXPENSE 50.00
+        val sentGroup = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyDetailUI",
+            texts = listOf(
+                "红包记录",
+                "恭喜发财，大吉大利",
+                "已领取2/5个，共50.00元",
+                "张三", "18:20", "12.00元",
+                "李四", "18:21", "6.50元",
+                "未领取的红包，将于24小时后发起退款"
+            ),
+            capturedAtMillis = captureToday1900
+        )
+        val sentGroupOutcome = parser.parse(sentGroup, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.BILL_DETAIL, sentGroupOutcome.pageKind)
+        assertEquals(TransactionType.EXPENSE, sentGroupOutcome.draft!!.type)
+        assertEquals(MoneyAmount.parseToMicros("50.00"), sentGroupOutcome.draft!!.origAmountMicros)
+        assertEquals("微信红包", sentGroupOutcome.draft!!.merchant)
+        assertEquals("红包礼金", sentGroupOutcome.draft!!.categoryName)
+
+        val sentGroupPartialRatio = sentGroup.copy(
+            texts = listOf(
+                "红包记录",
+                "恭喜发财，大吉大利",
+                "已领取2/5个，共18.50/50.00元",
+                "张三", "18:20", "12.00元",
+                "未领取的红包，将于24小时后发起退款"
+            )
+        )
+        val sentGroupRatioOutcome = parser.parse(sentGroupPartialRatio, fullAliases, fullAccounts, fullCategories)
+        assertEquals(TransactionType.EXPENSE, sentGroupRatioOutcome.draft!!.type)
+        assertEquals(MoneyAmount.parseToMicros("50.00"), sentGroupRatioOutcome.draft!!.origAmountMicros)
+
+        // 5. 严防误触：未拆开的红包封面（LuckyMoneyNotHookReceiveUI / 独立「開」按钮）-> 0 误触，不写诊断日志
+        val unopenedCover = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyNotHookReceiveUI",
+            texts = listOf("张三的红包", "恭喜发财，大吉大利", "開")
+        )
+        val unopenedOutcome = parser.parse(unopenedCover, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.UNKNOWN, unopenedOutcome.pageKind)
+        assertNull(unopenedOutcome.draft)
+        assertFalse(unopenedOutcome.shouldFallbackToLlm)
+        assertFalse(parser.shouldRecordDiagnosticLog(unopenedCover))
+
+        // 6. 严防误触：别人群里抢完后点「查看领取详情」（5个红包共50.00元，无已存入零钱，无本人发出线索）-> IGNORED + 允许诊断日志
+        val othersGroupDetail = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyDetailUI",
+            texts = listOf(
+                "红包记录",
+                "王五的红包",
+                "恭喜发财，大吉大利",
+                "5个红包共50.00元，12秒被抢光",
+                "张三", "18:20", "22.00元", "手气最佳",
+                "李四", "18:20", "15.00元"
+            )
+        )
+        val othersGroupOutcome = parser.parse(othersGroupDetail, fullAliases, fullAccounts, fullCategories)
+        assertNull(othersGroupOutcome.draft)
+        assertFalse(othersGroupOutcome.shouldFallbackToLlm)
+        assertEquals("群红包未领取且无法确认是否为本人发出，不自动记账", othersGroupOutcome.ignoredReason)
+        assertTrue(parser.shouldRecordDiagnosticLog(othersGroupDetail, othersGroupOutcome.ignoredReason))
+
+        // 7. 严防误触：手慢了红包派完了 / 已失效（含 1 个红包已超过24小时与 1 个红包手慢了）-> IGNORED
+        val missedRedPacket = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyDetailUI",
+            texts = listOf("王五的红包", "手慢了，红包派完了", "查看领取详情")
+        )
+        val missedOutcome = parser.parse(missedRedPacket, fullAliases, fullAccounts, fullCategories)
+        assertNull(missedOutcome.draft)
+        assertFalse(missedOutcome.shouldFallbackToLlm)
+        assertTrue(missedOutcome.ignoredReason.isNotBlank())
+        assertTrue(parser.shouldRecordDiagnosticLog(missedRedPacket, missedOutcome.ignoredReason))
+
+        val expiredSingleRedPacket = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyDetailUI",
+            texts = listOf("红包记录", "恭喜发财，大吉大利", "1个红包共20.00元", "该红包已超过24小时")
+        )
+        val expiredSingleOutcome = parser.parse(expiredSingleRedPacket, fullAliases, fullAccounts, fullCategories)
+        assertNull(expiredSingleOutcome.draft)
+        assertFalse(expiredSingleOutcome.shouldFallbackToLlm)
+        assertEquals("红包已领完或已失效，不触发记账", expiredSingleOutcome.ignoredReason)
+
+        val missedSingleRedPacket = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyDetailUI",
+            texts = listOf("王五的红包", "手慢了，红包派完了", "1个红包共20.00元", "张三", "18:20", "20.00元")
+        )
+        val missedSingleOutcome = parser.parse(missedSingleRedPacket, fullAliases, fullAccounts, fullCategories)
+        assertNull(missedSingleOutcome.draft)
+        assertFalse(missedSingleOutcome.shouldFallbackToLlm)
+        assertEquals("红包已领完或已失效，不触发记账", missedSingleOutcome.ignoredReason)
+
+        // 8. 诊断日志边界：微信转账/红包详情页放行，聊天窗口绝不记录
+        val chattingWindow = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.ui.chatting.ChattingUI",
+            texts = listOf("张三", "微信红包", "恭喜发财，大吉大利", "微信转账", "¥200.00")
+        )
+        assertFalse(parser.shouldRecordDiagnosticLog(chattingWindow))
+        val launcherWindow = chattingWindow.copy(className = "com.tencent.mm.ui.LauncherUI")
+        assertFalse(parser.shouldRecordDiagnosticLog(launcherWindow))
+    }
 }

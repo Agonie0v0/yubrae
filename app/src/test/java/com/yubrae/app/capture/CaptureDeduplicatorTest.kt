@@ -641,4 +641,254 @@ class CaptureDeduplicatorTest {
         )
         assertNull(matchFromNote)
     }
+
+    @Test
+    fun mergesSamePackageWeChatBillDetailUpgradeFromPendingTransferToConfirmedAndOfficialOrderNo() = runTest {
+        DefaultSeedData.ensurePresetCategories(categoryDao)
+        val categoriesById = categoryDao.getAll().associateBy { it.id }
+        val accountsById = accountDao.getAll().associateBy { it.id }
+        val wechatWallet = accountDao.getByName("微信零钱")!!
+        val dailyShopping = categoryDao.findByNameAndType("日用购物", TransactionType.EXPENSE)!!
+        val deduplicator = CaptureDeduplicator()
+        val baseTime = 1_732_500_300_000L
+        val amount16 = MoneyAmount.parseToMicros("16.00")!!
+
+        val pendingTransferTx = TransactionEntity(
+            id = 401L,
+            type = TransactionType.EXPENSE,
+            timestamp = baseTime,
+            origAmountMicros = amount16,
+            origCurrency = "CNY",
+            accountId = wechatWallet.id,
+            accountAmountMicros = amount16,
+            accountCurrency = "CNY",
+            categoryId = dailyShopping.id,
+            merchant = "微信转账",
+            note = "待对方确认收款",
+            sourceType = CaptureChannel.SCREEN,
+            status = TransactionStatus.PENDING
+        )
+        val pendingLog = RawCaptureLogEntity(
+            id = 41L,
+            channel = CaptureChannel.SCREEN,
+            sourcePackage = "com.tencent.mm",
+            title = "微信账单详情页",
+            content = "待逸民超市（两江名居桶装水）确认收款\n¥16.00\n转账时间 2026年11月02日 19:40:27",
+            capturedAt = baseTime + 5_000L,
+            parseStatus = ParseStatus.MATCHED_LOCAL,
+            parserUsed = "SCREEN_BILL_DETAIL",
+            linkedTransactionId = pendingTransferTx.id
+        )
+
+        val confirmedOrderNo = "100005000120261102667788"
+        val confirmedDraft = ParsedBillDraft(
+            type = TransactionType.EXPENSE,
+            origAmountMicros = amount16,
+            origCurrency = "CNY",
+            accountId = wechatWallet.id,
+            categoryId = dailyShopping.id,
+            categoryName = dailyShopping.name,
+            merchant = "逸民超市（两江名居桶装水）",
+            note = "对方已收款 · 单号:$confirmedOrderNo",
+            timestamp = baseTime,
+            parserUsed = "SCREEN_BILL_DETAIL",
+            externalOrderNo = confirmedOrderNo
+        )
+
+        val match = deduplicator.findMatchAndMerge(
+            incomingDraft = confirmedDraft,
+            incomingChannel = CaptureChannel.SCREEN,
+            incomingSourcePackage = "com.tencent.mm",
+            incomingRawText = "微信账单详情页\n逸民超市（两江名居桶装水）已收款\n¥16.00\n转账单号 $confirmedOrderNo",
+            recentTransactions = listOf(pendingTransferTx),
+            recentLogsByTxId = mapOf(pendingTransferTx.id to pendingLog),
+            accountsById = accountsById,
+            categoriesById = categoriesById,
+            customWindowMillis = 180_000L,
+            allowPlatformShellMerge = true
+        )
+
+        assertNotNull(match)
+        assertEquals(pendingTransferTx.id, match!!.existingTransaction.id)
+        assertEquals("逸民超市（两江名居桶装水）", match.mergedRequest.merchant)
+        assertTrue(match.mergedRequest.note.contains(confirmedOrderNo))
+    }
+
+    @Test
+    fun supportsGenericP2pMerchantCompatibilityAndBlocksDistinctCommercialMerchantsOrRedPacketSenders() = runTest {
+        DefaultSeedData.ensurePresetCategories(categoryDao)
+        val categoriesById = categoryDao.getAll().associateBy { it.id }
+        val accountsById = accountDao.getAll().associateBy { it.id }
+        val wechatWallet = accountDao.getByName("微信零钱")!!
+        val dailyShopping = categoryDao.findByNameAndType("日用购物", TransactionType.EXPENSE)!!
+        val otherIncome = categoryDao.findByNameAndType("其他收入", TransactionType.INCOME)!!
+        val deduplicator = CaptureDeduplicator()
+        val baseTime = 1_732_500_400_000L
+        val amount16 = MoneyAmount.parseToMicros("16.00")!!
+        val amount888 = MoneyAmount.parseToMicros("8.88")!!
+
+        // 1. 泛化商户（"" / "微信转账" / "转账" / "微信红包" / "红包"）与具体商户融合成功
+        for (genericLabel in listOf("", "微信转账", "转账", "微信红包", "红包")) {
+            val genericTx = TransactionEntity(
+                id = 500L + genericLabel.length,
+                type = TransactionType.EXPENSE,
+                timestamp = baseTime,
+                origAmountMicros = amount16,
+                origCurrency = "CNY",
+                accountId = wechatWallet.id,
+                accountAmountMicros = amount16,
+                accountCurrency = "CNY",
+                categoryId = dailyShopping.id,
+                merchant = genericLabel,
+                sourceType = CaptureChannel.MANUAL,
+                status = TransactionStatus.CONFIRMED
+            )
+            val detailDraft = ParsedBillDraft(
+                type = TransactionType.EXPENSE,
+                origAmountMicros = amount16,
+                origCurrency = "CNY",
+                accountId = wechatWallet.id,
+                categoryId = dailyShopping.id,
+                categoryName = dailyShopping.name,
+                merchant = "逸民超市（两江名居桶装水）",
+                timestamp = baseTime + 60_000L,
+                parserUsed = "SCREEN_BILL_DETAIL"
+            )
+            val matched = deduplicator.findMatchAndMerge(
+                incomingDraft = detailDraft,
+                incomingChannel = CaptureChannel.SCREEN,
+                incomingSourcePackage = "com.tencent.mm",
+                incomingRawText = "微信账单详情页\n逸民超市（两江名居桶装水）已收款\n¥16.00",
+                recentTransactions = listOf(genericTx),
+                accountsById = accountsById,
+                categoriesById = categoriesById,
+                customWindowMillis = 180_000L,
+                allowPlatformShellMerge = true
+            )
+            assertNotNull("Expected generic label '$genericLabel' to merge", matched)
+            assertEquals("逸民超市（两江名居桶装水）", matched!!.mergedRequest.merchant)
+        }
+
+        // 2. 3 分钟内同金额但不同真实商业商户（星巴克 vs 瑞幸咖啡）绝不误合并
+        val starbucksTx = TransactionEntity(
+            id = 520L,
+            type = TransactionType.EXPENSE,
+            timestamp = baseTime,
+            origAmountMicros = amount16,
+            origCurrency = "CNY",
+            accountId = wechatWallet.id,
+            accountAmountMicros = amount16,
+            accountCurrency = "CNY",
+            categoryId = dailyShopping.id,
+            merchant = "星巴克",
+            sourceType = CaptureChannel.SCREEN,
+            status = TransactionStatus.CONFIRMED
+        )
+        val starbucksLog = RawCaptureLogEntity(
+            id = 52L,
+            channel = CaptureChannel.SCREEN,
+            sourcePackage = "com.tencent.mm",
+            title = "微信账单详情页",
+            content = "账单详情\n星巴克\n-16.00",
+            capturedAt = baseTime,
+            parseStatus = ParseStatus.MATCHED_LOCAL,
+            parserUsed = "SCREEN_BILL_DETAIL",
+            linkedTransactionId = starbucksTx.id
+        )
+        val luckinDraft = ParsedBillDraft(
+            type = TransactionType.EXPENSE,
+            origAmountMicros = amount16,
+            origCurrency = "CNY",
+            accountId = wechatWallet.id,
+            categoryId = dailyShopping.id,
+            categoryName = dailyShopping.name,
+            merchant = "瑞幸咖啡",
+            timestamp = baseTime + 45_000L,
+            parserUsed = "SCREEN_BILL_DETAIL"
+        )
+        assertNull(
+            deduplicator.findMatchAndMerge(
+                incomingDraft = luckinDraft,
+                incomingChannel = CaptureChannel.SCREEN,
+                incomingSourcePackage = "com.tencent.mm",
+                incomingRawText = "微信账单详情页\n瑞幸咖啡\n-16.00",
+                recentTransactions = listOf(starbucksTx),
+                recentLogsByTxId = mapOf(starbucksTx.id to starbucksLog),
+                accountsById = accountsById,
+                categoriesById = categoriesById,
+                customWindowMillis = 180_000L,
+                allowPlatformShellMerge = true
+            )
+        )
+
+        // 3. 3 分钟内同金额微信红包：不同发送者（张三 vs 李四）绝不误合并，同发送者正常合并
+        val zhangSanRedPacketTx = TransactionEntity(
+            id = 530L,
+            type = TransactionType.INCOME,
+            timestamp = baseTime,
+            origAmountMicros = amount888,
+            origCurrency = "CNY",
+            accountId = wechatWallet.id,
+            accountAmountMicros = amount888,
+            accountCurrency = "CNY",
+            categoryId = otherIncome.id,
+            merchant = "微信红包",
+            note = "来自张三的红包",
+            sourceType = CaptureChannel.SCREEN,
+            status = TransactionStatus.CONFIRMED
+        )
+        val zhangSanLog = RawCaptureLogEntity(
+            id = 53L,
+            channel = CaptureChannel.SCREEN,
+            sourcePackage = "com.tencent.mm",
+            title = "微信账单详情页",
+            content = "张三的红包\n8.88元\n已存入零钱",
+            capturedAt = baseTime,
+            parseStatus = ParseStatus.MATCHED_LOCAL,
+            parserUsed = "SCREEN_BILL_DETAIL",
+            linkedTransactionId = zhangSanRedPacketTx.id
+        )
+        val liSiDraft = ParsedBillDraft(
+            type = TransactionType.INCOME,
+            origAmountMicros = amount888,
+            origCurrency = "CNY",
+            accountId = wechatWallet.id,
+            categoryId = otherIncome.id,
+            categoryName = "微信红包",
+            merchant = "微信红包",
+            note = "来自李四的红包",
+            timestamp = baseTime + 30_000L,
+            parserUsed = "SCREEN_BILL_DETAIL"
+        )
+        assertNull(
+            deduplicator.findMatchAndMerge(
+                incomingDraft = liSiDraft,
+                incomingChannel = CaptureChannel.SCREEN,
+                incomingSourcePackage = "com.tencent.mm",
+                incomingRawText = "微信账单详情页\n李四的红包\n8.88元\n已存入零钱",
+                recentTransactions = listOf(zhangSanRedPacketTx),
+                recentLogsByTxId = mapOf(zhangSanRedPacketTx.id to zhangSanLog),
+                accountsById = accountsById,
+                categoriesById = categoriesById,
+                customWindowMillis = 180_000L,
+                allowPlatformShellMerge = true
+            )
+        )
+
+        val sameZhangSanDraft = liSiDraft.copy(note = "来自张三的红包")
+        val sameSenderMatch = deduplicator.findMatchAndMerge(
+            incomingDraft = sameZhangSanDraft,
+            incomingChannel = CaptureChannel.SCREEN,
+            incomingSourcePackage = "com.tencent.mm",
+            incomingRawText = "微信账单详情页\n张三的红包\n8.88元\n已存入零钱，可直接消费",
+            recentTransactions = listOf(zhangSanRedPacketTx),
+            recentLogsByTxId = mapOf(zhangSanRedPacketTx.id to zhangSanLog),
+            accountsById = accountsById,
+            categoriesById = categoriesById,
+            customWindowMillis = 180_000L,
+            allowPlatformShellMerge = true
+        )
+        assertNotNull(sameSenderMatch)
+        assertEquals(zhangSanRedPacketTx.id, sameSenderMatch!!.existingTransaction.id)
+    }
 }

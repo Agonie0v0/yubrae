@@ -596,9 +596,16 @@ class KairoAccessibilityService : AccessibilityService() {
         if (baseReason == "聊天或服务号对话框不触发") return
 
         val debugCaptureEnabled = settings?.accessibilityDiagnosticCaptureEnabled == true
+        val isExplicitWeChatP2pDetail = screenBillParser.isExplicitWeChatTransferOrRedPacketDetailWindow(
+            snapshot.packageName,
+            snapshot.className
+        )
+        val shouldProbeDiagnosticReason = debugCaptureEnabled ||
+            isExplicitWeChatP2pDetail ||
+            screenBillParser.shouldRecordDiagnosticLog(snapshot, baseReason)
         val probeReason = if (baseReason.isNotBlank()) {
             baseReason
-        } else if (debugCaptureEnabled) {
+        } else if (shouldProbeDiagnosticReason) {
             runCatching { screenBillParser.parse(snapshot).ignoredReason.trim() }.getOrDefault("")
         } else {
             ""
@@ -615,6 +622,8 @@ class KairoAccessibilityService : AccessibilityService() {
             probeReason.isNotBlank() -> probeReason
             outcome != null && outcome.pageKind == ScreenPageKind.BILL_DETAIL && outcome.draft == null ->
                 "账单详情未提取到有效金额且无法兜底"
+            isExplicitWeChatP2pDetail ->
+                "微信转账或红包详情页未识别出有效状态或金额"
             screenBillParser.hasStrongBillDetailAnchors(snapshot) ->
                 "含账单详情锚点但未识别出有效状态或金额"
             else -> "未命中支付或订单识别规则"
@@ -631,6 +640,7 @@ class KairoAccessibilityService : AccessibilityService() {
 
         if (screenBillParser.shouldRecordDiagnosticLog(snapshot, probeReason)) {
             val diagPageKind = if ((outcome?.pageKind == ScreenPageKind.BILL_DETAIL ||
+                    isExplicitWeChatP2pDetail ||
                     screenBillParser.hasStrongBillDetailAnchors(snapshot)) &&
                 settings?.accessibilityBillDetailEnabled != false
             ) {
@@ -660,7 +670,8 @@ class KairoAccessibilityService : AccessibilityService() {
             )
             return
         }
-        val shouldRecordBill = outcome.pageKind == ScreenPageKind.BILL_DETAIL &&
+        val shouldRecordBill = (outcome.pageKind == ScreenPageKind.BILL_DETAIL ||
+            screenBillParser.isExplicitWeChatTransferOrRedPacketDetailWindow(snapshot.packageName, snapshot.className)) &&
             settings?.accessibilityBillDetailEnabled != false
         if (shouldRecordBill || screenBillParser.shouldRecordDiagnosticLog(snapshot, outcome.ignoredReason)) {
             val diagPageKind = if (shouldRecordBill) ScreenPageKind.BILL_DETAIL else ScreenPageKind.UNKNOWN

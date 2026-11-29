@@ -63,7 +63,7 @@ class CaptureOrchestratorPaySuccessTest {
         DefaultSeedData.ensurePresetCategories(categoryDao)
     }
 
-    private fun buildOrchestrator(): CaptureOrchestrator {
+    private fun buildOrchestrator(zoneId: ZoneId = ZoneId.systemDefault()): CaptureOrchestrator {
         return CaptureOrchestrator(
             rawCaptureLogDao = rawLogDao,
             accountAliasDao = aliasDao,
@@ -79,7 +79,8 @@ class CaptureOrchestratorPaySuccessTest {
             floatingPromptLauncher = { _, draft, _, _ ->
                 promptTriggerCount++
                 lastPromptDraft = draft
-            }
+            },
+            zoneId = zoneId
         )
     }
 
@@ -1027,5 +1028,849 @@ class CaptureOrchestratorPaySuccessTest {
         assertNull(diagResult.transactionId)
         assertEquals(0, transactionDao.getAll().size)
         assertEquals(0, promptTriggerCount)
+    }
+
+    @Test
+    fun deduplicatesHistoricalWeChatTransferByTransferTimeAgainstExistingManualImportAndNotificationBills() = runTest {
+        val testZone = ZoneId.of("Asia/Shanghai")
+        val orchestrator = buildOrchestrator(zoneId = testZone)
+        val wechatWallet = accountDao.getByName("微信零钱")!!
+        val dailyShopping = categoryDao.findByNameAndType("日用购物", TransactionType.EXPENSE)!!
+
+        val transferTimeMillis = LocalDateTime.of(2026, 11, 2, 19, 40, 27)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val capturedNowMillis = LocalDateTime.of(2026, 11, 29, 19, 0, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val amount16 = MoneyAmount.parseToMicros("16.00")!!
+
+        // 1. 已有手工记账历史记录（11 月 2 日 19:40:00，与转账时间相差 27 秒，商户仅写“微信转账”）
+        val existingManualId = transactionDao.insert(
+            TransactionEntity(
+                type = TransactionType.EXPENSE,
+                timestamp = transferTimeMillis - 27_000L,
+                origAmountMicros = amount16,
+                origCurrency = "CNY",
+                accountId = wechatWallet.id,
+                accountAmountMicros = amount16,
+                accountCurrency = "CNY",
+                categoryId = dailyShopping.id,
+                merchant = "微信转账",
+                note = "买桶装水",
+                sourceType = CaptureChannel.MANUAL,
+                status = TransactionStatus.CONFIRMED
+            )
+        )
+
+        val remittanceTexts = listOf(
+            "更多信息",
+            "逸民超市（两江名居桶装水）已收款¥16.00",
+            "逸民超市（两江名居桶装水）已收款",
+            "¥16.00",
+            "转账时间",
+            "2026年11月02日 19:40:27",
+            "收款时间",
+            "2026年11月02日 20:41:39",
+            "账单详情"
+        )
+        val snapshot = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.remittance.ui.RemittanceDetailUI",
+            texts = remittanceTexts,
+            capturedAtMillis = capturedNowMillis
+        )
+        val outcome = ScreenParseOutcome(
+            pageKind = ScreenPageKind.BILL_DETAIL,
+            draft = ParsedBillDraft(
+                type = TransactionType.EXPENSE,
+                origAmountMicros = amount16,
+                origCurrency = "CNY",
+                accountId = wechatWallet.id,
+                categoryId = dailyShopping.id,
+                categoryName = dailyShopping.name,
+                merchant = "逸民超市（两江名居桶装水）",
+                note = "零钱",
+                timestamp = transferTimeMillis,
+                confidence = 0.94f,
+                parserUsed = "SCREEN_BILL_DETAIL"
+            ),
+            summaryText = remittanceTexts.joinToString("\n")
+        )
+
+        val r1 = orchestrator.handleScreenCapture(snapshot, outcome)
+        assertEquals(ParseStatus.MERGED_DEDUP, r1.status)
+        assertTrue(r1.mergedIntoExisting)
+        assertEquals(existingManualId, r1.transactionId)
+        assertEquals(1, transactionDao.getAll().size)
+        assertEquals(0, promptTriggerCount)
+        assertEquals("逸民超市（两江名居桶装水）", transactionDao.getById(existingManualId)!!.merchant)
+
+        // 2. 已有 CSV 导入 / 通知记账历史记录（距转账时间 +150 秒，仍在 ±3 分钟窗口内）同样精准防重
+        val amount28 = MoneyAmount.parseToMicros("28.00")!!
+        val importTransferMillis = LocalDateTime.of(2026, 11, 5, 10, 15, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val existingImportId = transactionDao.insert(
+            TransactionEntity(
+                type = TransactionType.EXPENSE,
+                timestamp = importTransferMillis + 150_000L,
+                origAmountMicros = amount28,
+                origCurrency = "CNY",
+                accountId = wechatWallet.id,
+                accountAmountMicros = amount28,
+                accountCurrency = "CNY",
+                categoryId = dailyShopping.id,
+                merchant = "",
+                note = "CSV导入微信账单",
+                sourceType = CaptureChannel.IMPORT,
+                status = TransactionStatus.CONFIRMED
+            )
+        )
+        val importSnap = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.remittance.ui.RemittanceDetailUI",
+            texts = listOf("楼下水果店已收款", "¥28.00", "转账时间", "2026年11月05日 10:15:00"),
+            capturedAtMillis = capturedNowMillis
+        )
+        val importOutcome = ScreenParseOutcome(
+            pageKind = ScreenPageKind.BILL_DETAIL,
+            draft = ParsedBillDraft(
+                type = TransactionType.EXPENSE,
+                origAmountMicros = amount28,
+                origCurrency = "CNY",
+                accountId = wechatWallet.id,
+                categoryId = dailyShopping.id,
+                categoryName = dailyShopping.name,
+                merchant = "楼下水果店",
+                timestamp = importTransferMillis,
+                parserUsed = "SCREEN_BILL_DETAIL"
+            ),
+            summaryText = importSnap.texts.joinToString("\n")
+        )
+        val r2 = orchestrator.handleScreenCapture(importSnap, importOutcome)
+        assertEquals(ParseStatus.MERGED_DEDUP, r2.status)
+        assertTrue(r2.mergedIntoExisting)
+        assertEquals(existingImportId, r2.transactionId)
+        assertEquals(2, transactionDao.getAll().size)
+        assertEquals(0, promptTriggerCount)
+        assertEquals("楼下水果店", transactionDao.getById(existingImportId)!!.merchant)
+    }
+
+    @Test
+    fun deduplicatesHistoricalWeChatTransferByReceiptTimeDualTimestampAnchor() = runTest {
+        val testZone = ZoneId.of("Asia/Shanghai")
+        val orchestrator = buildOrchestrator(zoneId = testZone)
+        val wechatWallet = accountDao.getByName("微信零钱")!!
+        val dailyShopping = categoryDao.findByNameAndType("日用购物", TransactionType.EXPENSE)!!
+
+        val transferTimeMillis = LocalDateTime.of(2026, 11, 2, 19, 40, 27)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val receiptTimeMillis = LocalDateTime.of(2026, 11, 2, 20, 41, 39)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val capturedNowMillis = LocalDateTime.of(2026, 11, 29, 19, 5, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val amount16 = MoneyAmount.parseToMicros("16.00")!!
+
+        // 历史账单记录在“收款时间” 20:41:39（与主提取时间“转账时间” 19:40:27 相差 1 小时 1 分 12 秒）
+        val existingReceiptTxId = transactionDao.insert(
+            TransactionEntity(
+                type = TransactionType.EXPENSE,
+                timestamp = receiptTimeMillis,
+                origAmountMicros = amount16,
+                origCurrency = "CNY",
+                accountId = wechatWallet.id,
+                accountAmountMicros = amount16,
+                accountCurrency = "CNY",
+                categoryId = dailyShopping.id,
+                merchant = "微信转账",
+                note = "微信收款通知补记",
+                sourceType = CaptureChannel.NOTIFICATION,
+                status = TransactionStatus.CONFIRMED
+            )
+        )
+
+        val texts = listOf(
+            "更多信息",
+            "逸民超市（两江名居桶装水）已收款¥16.00",
+            "逸民超市（两江名居桶装水）已收款",
+            "¥16.00",
+            "转账时间",
+            "2026年11月02日 19:40:27",
+            "收款时间",
+            "2026年11月02日 20:41:39",
+            "账单详情"
+        )
+        val snapshot = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.remittance.ui.RemittanceDetailUI",
+            texts = texts,
+            capturedAtMillis = capturedNowMillis
+        )
+        val outcome = ScreenParseOutcome(
+            pageKind = ScreenPageKind.BILL_DETAIL,
+            draft = ParsedBillDraft(
+                type = TransactionType.EXPENSE,
+                origAmountMicros = amount16,
+                origCurrency = "CNY",
+                accountId = wechatWallet.id,
+                categoryId = dailyShopping.id,
+                categoryName = dailyShopping.name,
+                merchant = "逸民超市（两江名居桶装水）",
+                timestamp = transferTimeMillis,
+                parserUsed = "SCREEN_BILL_DETAIL"
+            ),
+            summaryText = texts.joinToString("\n")
+        )
+
+        val result = orchestrator.handleScreenCapture(snapshot, outcome)
+        assertEquals(ParseStatus.MERGED_DEDUP, result.status)
+        assertTrue(result.mergedIntoExisting)
+        assertEquals(existingReceiptTxId, result.transactionId)
+        assertEquals(1, transactionDao.getAll().size)
+        assertEquals(0, promptTriggerCount)
+
+        val merged = transactionDao.getById(existingReceiptTxId)!!
+        assertEquals("逸民超市（两江名居桶装水）", merged.merchant)
+        assertEquals(receiptTimeMillis, merged.timestamp)
+    }
+
+    @Test
+    fun mergesSamePackageWeChatTransferPendingReceiptIntoConfirmedReceiptAndOfficialBillDetail() = runTest {
+        val testZone = ZoneId.of("Asia/Shanghai")
+        val orchestrator = buildOrchestrator(zoneId = testZone)
+        val wechatWallet = accountDao.getByName("微信零钱")!!
+        val dailyShopping = categoryDao.findByNameAndType("日用购物", TransactionType.EXPENSE)!!
+
+        val transferTimeMillis = LocalDateTime.of(2026, 11, 29, 19, 40, 27)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val amount16 = MoneyAmount.parseToMicros("16.00")!!
+
+        // 1. 发出后 10 秒点开“待逸民超市确认收款”（无单号）-> 正常落账
+        val pendingTexts = listOf(
+            "待逸民超市（两江名居桶装水）确认收款",
+            "¥16.00",
+            "转账时间",
+            "2026年11月29日 19:40:27"
+        )
+        val pendingSnapshot = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.remittance.ui.RemittanceDetailUI",
+            texts = pendingTexts,
+            capturedAtMillis = transferTimeMillis + 10_000L
+        )
+        val pendingOutcome = ScreenParseOutcome(
+            pageKind = ScreenPageKind.BILL_DETAIL,
+            draft = ParsedBillDraft(
+                type = TransactionType.EXPENSE,
+                origAmountMicros = amount16,
+                origCurrency = "CNY",
+                accountId = wechatWallet.id,
+                categoryId = dailyShopping.id,
+                categoryName = dailyShopping.name,
+                merchant = "逸民超市（两江名居桶装水）",
+                note = "待对方确认收款",
+                timestamp = transferTimeMillis,
+                parserUsed = "SCREEN_BILL_DETAIL"
+            ),
+            summaryText = pendingTexts.joinToString("\n")
+        )
+        val r1 = orchestrator.handleScreenCapture(pendingSnapshot, pendingOutcome)
+        assertEquals(ParseStatus.MATCHED_LOCAL, r1.status)
+        assertFalse(r1.mergedIntoExisting)
+        assertNotNull(r1.transactionId)
+        assertEquals(1, transactionDao.getAll().size)
+        assertEquals(1, promptTriggerCount)
+
+        // 2. 50 秒后（< 2 分钟内！）对方收款，再次点开 RemittanceDetailUI（文案变为“已收款”且新增收款时间）-> 融合不记重
+        val confirmedTexts = listOf(
+            "更多信息",
+            "逸民超市（两江名居桶装水）已收款",
+            "¥16.00",
+            "转账时间",
+            "2026年11月29日 19:40:27",
+            "收款时间",
+            "2026年11月29日 19:41:12",
+            "账单详情"
+        )
+        val confirmedSnapshot = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.remittance.ui.RemittanceDetailUI",
+            texts = confirmedTexts,
+            capturedAtMillis = transferTimeMillis + 60_000L
+        )
+        val confirmedOutcome = ScreenParseOutcome(
+            pageKind = ScreenPageKind.BILL_DETAIL,
+            draft = ParsedBillDraft(
+                type = TransactionType.EXPENSE,
+                origAmountMicros = amount16,
+                origCurrency = "CNY",
+                accountId = wechatWallet.id,
+                categoryId = dailyShopping.id,
+                categoryName = dailyShopping.name,
+                merchant = "逸民超市（两江名居桶装水）",
+                note = "对方已收款",
+                timestamp = transferTimeMillis,
+                parserUsed = "SCREEN_BILL_DETAIL"
+            ),
+            summaryText = confirmedTexts.joinToString("\n")
+        )
+        val r2 = orchestrator.handleScreenCapture(confirmedSnapshot, confirmedOutcome)
+        assertEquals(ParseStatus.MERGED_DEDUP, r2.status)
+        assertTrue(r2.mergedIntoExisting)
+        assertEquals(r1.transactionId, r2.transactionId)
+        assertEquals(1, transactionDao.getAll().size)
+        assertEquals(1, promptTriggerCount)
+
+        // 3. 接着点击底部“账单详情”进入带转账单号的完整详情页 -> 合并补齐单号，仍仅 1 笔交易且不重复弹窗
+        val transferOrderNo = "100005000120261129889900"
+        val officialDetailTexts = listOf(
+            "账单详情",
+            "逸民超市（两江名居桶装水）",
+            "-16.00",
+            "当前状态", "对方已收钱",
+            "转账时间", "2026-11-29 19:40:27",
+            "支付方式", "零钱",
+            "转账单号", transferOrderNo
+        )
+        val officialSnapshot = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.webview.ui.tools.MMWebViewUI",
+            texts = officialDetailTexts,
+            capturedAtMillis = transferTimeMillis + 80_000L
+        )
+        val officialOutcome = ScreenParseOutcome(
+            pageKind = ScreenPageKind.BILL_DETAIL,
+            orderNo = transferOrderNo,
+            draft = ParsedBillDraft(
+                type = TransactionType.EXPENSE,
+                origAmountMicros = amount16,
+                origCurrency = "CNY",
+                accountId = wechatWallet.id,
+                categoryId = dailyShopping.id,
+                categoryName = dailyShopping.name,
+                merchant = "逸民超市（两江名居桶装水）",
+                note = "零钱 · 单号:$transferOrderNo",
+                timestamp = transferTimeMillis,
+                parserUsed = "SCREEN_BILL_DETAIL",
+                externalOrderNo = transferOrderNo
+            ),
+            summaryText = officialDetailTexts.joinToString("\n")
+        )
+        val r3 = orchestrator.handleScreenCapture(officialSnapshot, officialOutcome)
+        assertEquals(ParseStatus.MERGED_DEDUP, r3.status)
+        assertTrue(r3.mergedIntoExisting)
+        assertEquals(r1.transactionId, r3.transactionId)
+        assertEquals(1, transactionDao.getAll().size)
+        assertEquals(1, promptTriggerCount)
+        assertTrue(transactionDao.getById(r1.transactionId!!)!!.note.contains("单号:$transferOrderNo"))
+    }
+
+    @Test
+    fun deduplicatesHistoricalWeChatRedPacketsWithAndWithoutDateTimeAndDistinguishesDifferentSenders() = runTest {
+        val testZone = ZoneId.of("Asia/Shanghai")
+        val orchestrator = buildOrchestrator(zoneId = testZone)
+        val wechatWallet = accountDao.getByName("微信零钱")!!
+        val otherIncome = categoryDao.findByNameAndType("其他收入", TransactionType.INCOME)!!
+
+        val nowMillis = LocalDateTime.of(2026, 11, 29, 19, 0, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val amount888 = MoneyAmount.parseToMicros("8.88")!!
+        val amount1888 = MoneyAmount.parseToMicros("18.88")!!
+        val amount666 = MoneyAmount.parseToMicros("6.66")!!
+
+        // 1. 有完整日期时间的历史红包 -> 按时间戳精确命中历史账单防重
+        val datedRedPacketMillis = LocalDateTime.of(2026, 11, 15, 12, 30, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val existingDatedId = transactionDao.insert(
+            TransactionEntity(
+                type = TransactionType.INCOME,
+                timestamp = datedRedPacketMillis,
+                origAmountMicros = amount888,
+                origCurrency = "CNY",
+                accountId = wechatWallet.id,
+                accountAmountMicros = amount888,
+                accountCurrency = "CNY",
+                categoryId = otherIncome.id,
+                merchant = "微信红包",
+                note = "来自张三的红包",
+                sourceType = CaptureChannel.MANUAL,
+                status = TransactionStatus.CONFIRMED
+            )
+        )
+        val datedSnap = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyDetailUI",
+            texts = listOf("张三的红包", "8.88元", "已存入零钱，可直接消费", "2026年11月15日 12:30:15"),
+            capturedAtMillis = nowMillis
+        )
+        val datedOutcome = ScreenParseOutcome(
+            pageKind = ScreenPageKind.BILL_DETAIL,
+            draft = ParsedBillDraft(
+                type = TransactionType.INCOME,
+                origAmountMicros = amount888,
+                origCurrency = "CNY",
+                accountId = wechatWallet.id,
+                categoryId = otherIncome.id,
+                categoryName = "微信红包",
+                merchant = "微信红包",
+                note = "来自张三的红包",
+                timestamp = datedRedPacketMillis + 15_000L,
+                parserUsed = "SCREEN_BILL_DETAIL"
+            ),
+            summaryText = datedSnap.texts.joinToString("\n")
+        )
+        val rDated = orchestrator.handleScreenCapture(datedSnap, datedOutcome)
+        assertEquals(ParseStatus.MERGED_DEDUP, rDated.status)
+        assertTrue(rDated.mergedIntoExisting)
+        assertEquals(existingDatedId, rDated.transactionId)
+        assertEquals(1, transactionDao.getAll().size)
+        assertEquals(0, promptTriggerCount)
+
+        // 2. 无日期时间但含明确发送者“来自张三的红包”（历史记录在 9 天前）-> 30 天窗口内精准防重
+        val nineDaysAgoMillis = LocalDateTime.of(2026, 11, 20, 10, 0, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val existingZhangSanId = transactionDao.insert(
+            TransactionEntity(
+                type = TransactionType.INCOME,
+                timestamp = nineDaysAgoMillis,
+                origAmountMicros = amount1888,
+                origCurrency = "CNY",
+                accountId = wechatWallet.id,
+                accountAmountMicros = amount1888,
+                accountCurrency = "CNY",
+                categoryId = otherIncome.id,
+                merchant = "微信红包",
+                note = "来自张三的红包",
+                sourceType = CaptureChannel.MANUAL,
+                status = TransactionStatus.CONFIRMED
+            )
+        )
+        val zhangSanNoDateSnap = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyDetailUI",
+            texts = listOf("张三的红包", "恭喜发财，大吉大利", "18.88元", "已存入零钱，可直接消费"),
+            capturedAtMillis = nowMillis
+        )
+        val zhangSanNoDateOutcome = ScreenParseOutcome(
+            pageKind = ScreenPageKind.BILL_DETAIL,
+            draft = ParsedBillDraft(
+                type = TransactionType.INCOME,
+                origAmountMicros = amount1888,
+                origCurrency = "CNY",
+                accountId = wechatWallet.id,
+                categoryId = otherIncome.id,
+                categoryName = "微信红包",
+                merchant = "微信红包",
+                note = "来自张三的红包",
+                timestamp = nowMillis,
+                parserUsed = "SCREEN_BILL_DETAIL"
+            ),
+            summaryText = zhangSanNoDateSnap.texts.joinToString("\n")
+        )
+        val rZhangSan = orchestrator.handleScreenCapture(zhangSanNoDateSnap, zhangSanNoDateOutcome)
+        assertEquals(ParseStatus.MERGED_DEDUP, rZhangSan.status)
+        assertTrue(rZhangSan.mergedIntoExisting)
+        assertEquals(existingZhangSanId, rZhangSan.transactionId)
+        assertEquals(2, transactionDao.getAll().size)
+        assertEquals(0, promptTriggerCount)
+        // 原 9 天前的历史时间戳不被覆盖成今天
+        assertEquals(nineDaysAgoMillis, transactionDao.getById(existingZhangSanId)!!.timestamp)
+
+        // 2b. 仅含 HH:mm（无完整日期，如解析器映射为今天 10:00）的历史红包 -> 同发送者且同 HH:mm 精准防重
+        val today10AmMillis = LocalDateTime.of(2026, 11, 29, 10, 0, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val timeOnlySnap = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyDetailUI",
+            texts = listOf("张三的红包", "恭喜发财，大吉大利", "18.88元", "已存入零钱，可直接消费", "10:00"),
+            capturedAtMillis = nowMillis
+        )
+        val timeOnlyOutcome = ScreenParseOutcome(
+            pageKind = ScreenPageKind.BILL_DETAIL,
+            draft = ParsedBillDraft(
+                type = TransactionType.INCOME,
+                origAmountMicros = amount1888,
+                origCurrency = "CNY",
+                accountId = wechatWallet.id,
+                categoryId = otherIncome.id,
+                categoryName = "微信红包",
+                merchant = "微信红包",
+                note = "来自张三的红包",
+                timestamp = today10AmMillis,
+                parserUsed = "SCREEN_BILL_DETAIL"
+            ),
+            summaryText = timeOnlySnap.texts.joinToString("\n")
+        )
+        val rTimeOnly = orchestrator.handleScreenCapture(timeOnlySnap, timeOnlyOutcome)
+        assertEquals(ParseStatus.MERGED_DEDUP, rTimeOnly.status)
+        assertTrue(rTimeOnly.mergedIntoExisting)
+        assertEquals(existingZhangSanId, rTimeOnly.transactionId)
+        assertEquals(2, transactionDao.getAll().size)
+        assertEquals(0, promptTriggerCount)
+
+        // 3. 紧接着点开不同发送者“来自李四的红包”同金额 ¥18.88 -> 绝不误杀，正常记为新账单
+        val liSiSnap = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyDetailUI",
+            texts = listOf("李四的红包", "恭喜发财，大吉大利", "18.88元", "已存入零钱，可直接消费"),
+            capturedAtMillis = nowMillis + 20_000L
+        )
+        val liSiOutcome = ScreenParseOutcome(
+            pageKind = ScreenPageKind.BILL_DETAIL,
+            draft = ParsedBillDraft(
+                type = TransactionType.INCOME,
+                origAmountMicros = amount1888,
+                origCurrency = "CNY",
+                accountId = wechatWallet.id,
+                categoryId = otherIncome.id,
+                categoryName = "微信红包",
+                merchant = "微信红包",
+                note = "来自李四的红包",
+                timestamp = nowMillis + 20_000L,
+                parserUsed = "SCREEN_BILL_DETAIL"
+            ),
+            summaryText = liSiSnap.texts.joinToString("\n")
+        )
+        val rLiSi = orchestrator.handleScreenCapture(liSiSnap, liSiOutcome)
+        assertEquals(ParseStatus.MATCHED_LOCAL, rLiSi.status)
+        assertFalse(rLiSi.mergedIntoExisting)
+        assertNotEquals(existingZhangSanId, rLiSi.transactionId)
+        assertEquals(3, transactionDao.getAll().size)
+        assertEquals(1, promptTriggerCount)
+
+        // 4. 无发送者且无日期的匿名红包：昨天的不误并，当天的不重复
+        val yesterdayMillis = LocalDateTime.of(2026, 11, 28, 21, 0, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+        transactionDao.insert(
+            TransactionEntity(
+                type = TransactionType.INCOME,
+                timestamp = yesterdayMillis,
+                origAmountMicros = amount666,
+                origCurrency = "CNY",
+                accountId = wechatWallet.id,
+                accountAmountMicros = amount666,
+                accountCurrency = "CNY",
+                categoryId = otherIncome.id,
+                merchant = "微信红包",
+                note = "群红包",
+                sourceType = CaptureChannel.MANUAL,
+                status = TransactionStatus.CONFIRMED
+            )
+        )
+        val todayMorningMillis = LocalDateTime.of(2026, 11, 29, 9, 0, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val anonSnap1 = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyDetailUI",
+            texts = listOf("恭喜发财，大吉大利", "6.66元", "已存入零钱，可直接消费"),
+            capturedAtMillis = todayMorningMillis
+        )
+        val anonOutcome1 = ScreenParseOutcome(
+            pageKind = ScreenPageKind.BILL_DETAIL,
+            draft = ParsedBillDraft(
+                type = TransactionType.INCOME,
+                origAmountMicros = amount666,
+                origCurrency = "CNY",
+                accountId = wechatWallet.id,
+                categoryId = otherIncome.id,
+                categoryName = "微信红包",
+                merchant = "微信红包",
+                note = "",
+                timestamp = todayMorningMillis,
+                parserUsed = "SCREEN_BILL_DETAIL"
+            ),
+            summaryText = anonSnap1.texts.joinToString("\n")
+        )
+        val rAnonToday = orchestrator.handleScreenCapture(anonSnap1, anonOutcome1)
+        assertEquals(ParseStatus.MATCHED_LOCAL, rAnonToday.status)
+        assertFalse(rAnonToday.mergedIntoExisting)
+        assertEquals(5, transactionDao.getAll().size)
+        assertEquals(2, promptTriggerCount)
+
+        // 当天下午再次点开同一无日期无发送者红包 -> 命中当天防重
+        val todayAfternoonMillis = LocalDateTime.of(2026, 11, 29, 15, 0, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val rAnonAgain = orchestrator.handleScreenCapture(
+            anonSnap1.copy(capturedAtMillis = todayAfternoonMillis),
+            anonOutcome1.copy(draft = anonOutcome1.draft!!.copy(timestamp = todayAfternoonMillis))
+        )
+        assertEquals(ParseStatus.MERGED_DEDUP, rAnonAgain.status)
+        assertTrue(rAnonAgain.mergedIntoExisting)
+        assertEquals(rAnonToday.transactionId, rAnonAgain.transactionId)
+        assertEquals(5, transactionDao.getAll().size)
+        assertEquals(2, promptTriggerCount)
+    }
+
+    @Test
+    fun allowsReRecordingHistoricalTransferAndRedPacketAfterUserDeletesExistingTransaction() = runTest {
+        val testZone = ZoneId.of("Asia/Shanghai")
+        val orchestrator = buildOrchestrator(zoneId = testZone)
+        val wechatWallet = accountDao.getByName("微信零钱")!!
+        val dailyShopping = categoryDao.findByNameAndType("日用购物", TransactionType.EXPENSE)!!
+
+        val transferTimeMillis = LocalDateTime.of(2026, 11, 2, 19, 40, 27)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val capturedNowMillis = LocalDateTime.of(2026, 11, 29, 19, 10, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val amount16 = MoneyAmount.parseToMicros("16.00")!!
+        val orderNo = "100005000120261102776655"
+
+        val snapshot = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.remittance.ui.RemittanceDetailUI",
+            texts = listOf("逸民超市（两江名居桶装水）已收款", "¥16.00", "转账时间", "2026年11月02日 19:40:27", "转账单号", orderNo),
+            capturedAtMillis = capturedNowMillis
+        )
+        val outcome = ScreenParseOutcome(
+            pageKind = ScreenPageKind.BILL_DETAIL,
+            orderNo = orderNo,
+            draft = ParsedBillDraft(
+                type = TransactionType.EXPENSE,
+                origAmountMicros = amount16,
+                origCurrency = "CNY",
+                accountId = wechatWallet.id,
+                categoryId = dailyShopping.id,
+                categoryName = dailyShopping.name,
+                merchant = "逸民超市（两江名居桶装水）",
+                timestamp = transferTimeMillis,
+                parserUsed = "SCREEN_BILL_DETAIL",
+                externalOrderNo = orderNo
+            ),
+            summaryText = snapshot.texts.joinToString("\n")
+        )
+
+        // 1. 首次补记成功
+        val r1 = orchestrator.handleScreenCapture(snapshot, outcome)
+        assertEquals(ParseStatus.MATCHED_LOCAL, r1.status)
+        assertNotNull(r1.transactionId)
+        assertEquals(1, transactionDao.getAll().size)
+        assertEquals(1, promptTriggerCount)
+
+        // 2. 未删除前再次点开 -> 防重拦截
+        val r2 = orchestrator.handleScreenCapture(snapshot.copy(capturedAtMillis = capturedNowMillis + 5_000L), outcome)
+        assertEquals(ParseStatus.MERGED_DEDUP, r2.status)
+        assertEquals(r1.transactionId, r2.transactionId)
+        assertEquals(1, transactionDao.getAll().size)
+        assertEquals(1, promptTriggerCount)
+
+        // 3. 用户手动删除该笔账单后重新点开 -> 允许重新补记
+        ledgerService.deleteTransaction(r1.transactionId!!)
+        assertEquals(0, transactionDao.getAll().size)
+
+        val r3 = orchestrator.handleScreenCapture(snapshot.copy(capturedAtMillis = capturedNowMillis + 15_000L), outcome)
+        assertEquals(ParseStatus.MATCHED_LOCAL, r3.status)
+        assertFalse(r3.mergedIntoExisting)
+        assertNotNull(r3.transactionId)
+        assertNotEquals(r1.transactionId, r3.transactionId)
+        assertEquals(1, transactionDao.getAll().size)
+        assertEquals(2, promptTriggerCount)
+    }
+
+    @Test
+    fun doesNotMergeTwoDistinctCommercialMerchantsWithSameAmountWithinSameMinute() = runTest {
+        val testZone = ZoneId.of("Asia/Shanghai")
+        val orchestrator = buildOrchestrator(zoneId = testZone)
+        val wechatWallet = accountDao.getByName("微信零钱")!!
+        val diningCategory = categoryDao.findByNameAndType("餐饮美食", TransactionType.EXPENSE)!!
+
+        val baseMillis = LocalDateTime.of(2026, 11, 29, 19, 40, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val amount16 = MoneyAmount.parseToMicros("16.00")!!
+
+        // 1. 19:40:00 星巴克 ¥16.00（微信账单详情，无单号）
+        val starbucksSnap = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.webview.ui.tools.MMWebViewUI",
+            texts = listOf("账单详情", "星巴克", "-16.00", "支付时间", "2026-11-29 19:40:00", "支付方式", "零钱"),
+            capturedAtMillis = baseMillis + 5_000L
+        )
+        val starbucksOutcome = ScreenParseOutcome(
+            pageKind = ScreenPageKind.BILL_DETAIL,
+            draft = ParsedBillDraft(
+                type = TransactionType.EXPENSE,
+                origAmountMicros = amount16,
+                origCurrency = "CNY",
+                accountId = wechatWallet.id,
+                categoryId = diningCategory.id,
+                categoryName = diningCategory.name,
+                merchant = "星巴克",
+                note = "零钱",
+                timestamp = baseMillis,
+                parserUsed = "SCREEN_BILL_DETAIL"
+            ),
+            summaryText = starbucksSnap.texts.joinToString("\n")
+        )
+        val r1 = orchestrator.handleScreenCapture(starbucksSnap, starbucksOutcome)
+        assertEquals(ParseStatus.MATCHED_LOCAL, r1.status)
+        assertFalse(r1.mergedIntoExisting)
+
+        // 2. 30 秒后（同分钟内）瑞幸咖啡 ¥16.00（不同真实商业商户）-> 绝不误合并
+        val luckinSnap = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.webview.ui.tools.MMWebViewUI",
+            texts = listOf("账单详情", "瑞幸咖啡", "-16.00", "支付时间", "2026-11-29 19:40:30", "支付方式", "零钱"),
+            capturedAtMillis = baseMillis + 35_000L
+        )
+        val luckinOutcome = ScreenParseOutcome(
+            pageKind = ScreenPageKind.BILL_DETAIL,
+            draft = ParsedBillDraft(
+                type = TransactionType.EXPENSE,
+                origAmountMicros = amount16,
+                origCurrency = "CNY",
+                accountId = wechatWallet.id,
+                categoryId = diningCategory.id,
+                categoryName = diningCategory.name,
+                merchant = "瑞幸咖啡",
+                note = "零钱",
+                timestamp = baseMillis + 30_000L,
+                parserUsed = "SCREEN_BILL_DETAIL"
+            ),
+            summaryText = luckinSnap.texts.joinToString("\n")
+        )
+        val r2 = orchestrator.handleScreenCapture(luckinSnap, luckinOutcome)
+        assertEquals(ParseStatus.MATCHED_LOCAL, r2.status)
+        assertFalse(r2.mergedIntoExisting)
+        assertNotEquals(r1.transactionId, r2.transactionId)
+        assertEquals(2, transactionDao.getAll().size)
+        assertEquals(2, promptTriggerCount)
+    }
+
+    @Test
+    fun doesNotSwallowNewRedPacketOpenedWithinTwoMinutesWhenStandaloneTimeOfDayLineDiffersFromHistory() = runTest {
+        val testZone = ZoneId.of("Asia/Shanghai")
+        val orchestrator = buildOrchestrator(zoneId = testZone)
+        val wechatWallet = accountDao.getByName("微信零钱")!!
+        val otherIncome = categoryDao.findByNameAndType("其他收入", TransactionType.INCOME)!!
+        val amount888 = MoneyAmount.parseToMicros("8.88")!!
+
+        // 历史记录：9 天前 10:00 收到过张三 ¥8.88 红包
+        val nineDaysAgo10Am = LocalDateTime.of(2026, 11, 20, 10, 0, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val existingHistoricalId = transactionDao.insert(
+            TransactionEntity(
+                type = TransactionType.INCOME,
+                timestamp = nineDaysAgo10Am,
+                origAmountMicros = amount888,
+                origCurrency = "CNY",
+                accountId = wechatWallet.id,
+                accountAmountMicros = amount888,
+                accountCurrency = "CNY",
+                categoryId = otherIncome.id,
+                merchant = "微信红包",
+                note = "来自张三的红包",
+                sourceType = CaptureChannel.MANUAL,
+                status = TransactionStatus.CONFIRMED
+            )
+        )
+
+        // 今天 18:20 收到张三的新 ¥8.88 红包，并在 1 分钟后（18:21，delta <= 2min）即时点开，页面含独立时间行 "18:20"
+        val today1820 = LocalDateTime.of(2026, 11, 29, 18, 20, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val today1821 = LocalDateTime.of(2026, 11, 29, 18, 21, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val newNamedSnap = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyDetailUI",
+            texts = listOf("张三的红包", "恭喜发财，大吉大利", "8.88元", "已存入零钱，可直接消费", "18:20"),
+            capturedAtMillis = today1821
+        )
+        val newNamedOutcome = ScreenParseOutcome(
+            pageKind = ScreenPageKind.BILL_DETAIL,
+            draft = ParsedBillDraft(
+                type = TransactionType.INCOME,
+                origAmountMicros = amount888,
+                origCurrency = "CNY",
+                accountId = wechatWallet.id,
+                categoryId = otherIncome.id,
+                categoryName = "微信红包",
+                merchant = "微信红包",
+                note = "来自张三的红包",
+                timestamp = today1820,
+                parserUsed = "SCREEN_BILL_DETAIL"
+            ),
+            summaryText = newNamedSnap.texts.joinToString("\n")
+        )
+
+        val rNamed = orchestrator.handleScreenCapture(newNamedSnap, newNamedOutcome)
+        assertEquals(ParseStatus.MATCHED_LOCAL, rNamed.status)
+        assertFalse(rNamed.mergedIntoExisting)
+        assertNotEquals(existingHistoricalId, rNamed.transactionId)
+        assertEquals(2, transactionDao.getAll().size)
+        assertEquals(1, promptTriggerCount)
+    }
+
+    @Test
+    fun doesNotSwallowSecondSameDayAnonymousRedPacketWithDistinctStandaloneTimeOfDayLine() = runTest {
+        val testZone = ZoneId.of("Asia/Shanghai")
+        val orchestrator = buildOrchestrator(zoneId = testZone)
+        val wechatWallet = accountDao.getByName("微信零钱")!!
+        val otherExpense = categoryDao.findByNameAndType("其他支出", TransactionType.EXPENSE)!!
+        val amount20 = MoneyAmount.parseToMicros("20.00")!!
+
+        // 今天 09:00 已有一笔匿名微信红包支出 ¥20.00
+        val today0900 = LocalDateTime.of(2026, 11, 29, 9, 0, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val morningRedPacketId = transactionDao.insert(
+            TransactionEntity(
+                type = TransactionType.EXPENSE,
+                timestamp = today0900,
+                origAmountMicros = amount20,
+                origCurrency = "CNY",
+                accountId = wechatWallet.id,
+                accountAmountMicros = amount20,
+                accountCurrency = "CNY",
+                categoryId = otherExpense.id,
+                merchant = "微信红包",
+                note = "1个红包共20.00元",
+                sourceType = CaptureChannel.SCREEN,
+                status = TransactionStatus.CONFIRMED
+            )
+        )
+
+        // 今天 18:20 又发一笔 ¥20.00 匿名红包，并在 1 分钟后（18:21）点开查看，页面含独立时间行 "18:20" -> 绝不误并到 09:00
+        val today1820 = LocalDateTime.of(2026, 11, 29, 18, 20, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val today1821 = LocalDateTime.of(2026, 11, 29, 18, 21, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val eveningSnap = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyDetailUI",
+            texts = listOf("恭喜发财，大吉大利", "已领取1/1个，共20.00元", "18:20"),
+            capturedAtMillis = today1821
+        )
+        val eveningOutcome = ScreenParseOutcome(
+            pageKind = ScreenPageKind.BILL_DETAIL,
+            draft = ParsedBillDraft(
+                type = TransactionType.EXPENSE,
+                origAmountMicros = amount20,
+                origCurrency = "CNY",
+                accountId = wechatWallet.id,
+                categoryId = otherExpense.id,
+                categoryName = "红包礼金",
+                merchant = "微信红包",
+                note = "1个红包共20.00元",
+                timestamp = today1820,
+                parserUsed = "SCREEN_BILL_DETAIL"
+            ),
+            summaryText = eveningSnap.texts.joinToString("\n")
+        )
+
+        val rEvening = orchestrator.handleScreenCapture(eveningSnap, eveningOutcome)
+        assertEquals(ParseStatus.MATCHED_LOCAL, rEvening.status)
+        assertFalse(rEvening.mergedIntoExisting)
+        assertNotEquals(morningRedPacketId, rEvening.transactionId)
+        assertEquals(2, transactionDao.getAll().size)
+        assertEquals(1, promptTriggerCount)
+
+        // 随后再次查看这笔 18:20 红包（即使 2 小时后查看，页面仍含 18:20）-> 步骤 a 的 ±3min 精准防重
+        val today2020 = LocalDateTime.of(2026, 11, 29, 20, 20, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val rEveningAgain = orchestrator.handleScreenCapture(
+            eveningSnap.copy(capturedAtMillis = today2020),
+            eveningOutcome
+        )
+        assertEquals(ParseStatus.MERGED_DEDUP, rEveningAgain.status)
+        assertTrue(rEveningAgain.mergedIntoExisting)
+        assertEquals(rEvening.transactionId, rEveningAgain.transactionId)
+        assertEquals(2, transactionDao.getAll().size)
+        assertEquals(1, promptTriggerCount)
     }
 }
