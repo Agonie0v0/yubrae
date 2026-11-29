@@ -41,6 +41,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneId
 import java.util.Locale
 import kotlin.math.abs
 
@@ -80,7 +83,8 @@ class CaptureOrchestrator(
         sourceBadge: String,
         settings: AppSettings
     ) -> Unit)? = null,
-    private val jsRuleEngine: SandboxedJsRuleEngine? = null
+    private val jsRuleEngine: SandboxedJsRuleEngine? = null,
+    private val zoneId: ZoneId = ZoneId.systemDefault()
 ) : CaptureEngine {
 
     constructor(
@@ -628,26 +632,24 @@ class CaptureOrchestrator(
                 }
             }
 
-            // 2. 历史账单详情页（距当前捕获超过 2 分钟）：检查前后 120s 内同金额/币种交易防重（若来自电商/外卖订单页则优先跨应用融合补全账户与单号）
+            // 2. 账单详情页全量历史账单匹配（不再受 >2min 限制，覆盖多时间锚点如转账时间+收款时间、全来源历史账单与无日期微信红包防重）
             val isHistoricalBillDetail = screenPageKind == ScreenPageKind.BILL_DETAIL &&
                 abs(capturedAtMillis - finalDraft.timestamp) > HISTORICAL_BILL_THRESHOLD_MILLIS
-            if (isHistoricalBillDetail) {
-                val historicalWindowTxs = transactionDao.getBetween(
-                    finalDraft.timestamp - HISTORICAL_DEDUP_WINDOW_MILLIS,
-                    finalDraft.timestamp + HISTORICAL_DEDUP_WINDOW_MILLIS
+            if (screenPageKind == ScreenPageKind.BILL_DETAIL) {
+                val historicalMatch = findHistoricalBillDetailMatch(
+                    finalDraft = finalDraft,
+                    sourcePackage = sourcePackage,
+                    rawText = rawText,
+                    capturedAtMillis = capturedAtMillis,
+                    excludeLogId = logId,
+                    categoriesById = categoriesById
                 )
-                val existingHistoricalTx = historicalWindowTxs.firstOrNull { tx ->
-                    tx.type == finalDraft.type &&
-                        tx.origCurrency.equals(finalDraft.origCurrency, ignoreCase = true) &&
-                        tx.origAmountMicros == finalDraft.origAmountMicros
-                }
-                if (existingHistoricalTx != null) {
-                    val histLogs = rawCaptureLogDao.getSince(finalDraft.timestamp - HISTORICAL_DEDUP_WINDOW_MILLIS - 60_000L)
-                    val histLogsByTxId = histLogs
-                        .filter { it.linkedTransactionId != null && it.id != logId }
-                        .associateBy { it.linkedTransactionId!! }
+                if (historicalMatch != null) {
+                    val existingHistoricalTx = historicalMatch.existingTx
+                    val histLogsByTxId = historicalMatch.logsByTxId
+                    val dedupIncomingDraft = finalDraft.copy(timestamp = historicalMatch.anchorTimestamp)
                     val histDedupMatch = deduplicator.findMatchAndMerge(
-                        incomingDraft = finalDraft,
+                        incomingDraft = dedupIncomingDraft,
                         incomingChannel = channel,
                         incomingSourcePackage = sourcePackage,
                         incomingRawText = rawText,
@@ -661,7 +663,7 @@ class CaptureOrchestrator(
                     if (histDedupMatch != null) {
                         val enrichedRequest = enrichMergedRequest(
                             base = histDedupMatch.mergedRequest,
-                            incomingDraft = finalDraft,
+                            incomingDraft = dedupIncomingDraft,
                             orderNo = effectiveOrderNo,
                             accountsById = accountsById
                         )
@@ -688,7 +690,11 @@ class CaptureOrchestrator(
                             )
                         }
                     }
-                    val dedupMsg = "历史账单已存在相同金额/币种记录（交易 #${existingHistoricalTx.id}），跳过重复补记"
+                    val dedupMsg = if (historicalMatch.matchedByTimelessRedPacket) {
+                        "历史微信红包已存在相同记录（交易 #${existingHistoricalTx.id}），跳过重复补记"
+                    } else {
+                        "历史账单已存在相同金额/币种记录（交易 #${existingHistoricalTx.id}），跳过重复补记"
+                    }
                     rawCaptureLogDao.update(
                         initialLog.copy(
                             id = logId,
@@ -1494,6 +1500,17 @@ class CaptureOrchestrator(
                 }
 
                 val existingNormMerchant = normalizeMerchantForMatch(tx.merchant)
+                val primaryLog = txLogs.firstOrNull()
+                if (!deduplicator.isMerchantCompatible(
+                        existing = tx,
+                        incomingDraft = finalDraft,
+                        allowPlatformShellMerge = screenPageKind == ScreenPageKind.BILL_DETAIL,
+                        existingLog = primaryLog,
+                        incomingRawText = ""
+                    )
+                ) {
+                    return@filter false
+                }
                 existingNormMerchant.isBlank() ||
                     incomingNormMerchant.isBlank() ||
                     existingNormMerchant == incomingNormMerchant ||
@@ -1503,6 +1520,294 @@ class CaptureOrchestrator(
                     CaptureDeduplicator.isGenericPlatformMerchant(incomingNormMerchant)
             }
             .minByOrNull { abs(it.timestamp - finalDraft.timestamp) }
+    }
+
+    private data class CandidateTimestampExtraction(
+        val candidateTimestamps: List<Long>,
+        val explicitTextTimestamps: List<Long>
+    )
+
+    private data class HistoricalBillMatch(
+        val existingTx: TransactionEntity,
+        val anchorTimestamp: Long,
+        val logsByTxId: Map<Long, RawCaptureLogEntity>,
+        val matchedByTimelessRedPacket: Boolean = false
+    )
+
+    private fun extractCandidateTimestamps(
+        primaryTimestamp: Long,
+        rawText: String,
+        fallbackMillis: Long
+    ): CandidateTimestampExtraction {
+        val explicitTimestamps = LinkedHashSet<Long>()
+        if (rawText.isNotBlank()) {
+            for (m in FULL_DATETIME_REGEX.findAll(rawText)) {
+                val year = m.groupValues[1].toIntOrNull() ?: continue
+                val month = m.groupValues[2].toIntOrNull() ?: continue
+                val day = m.groupValues[3].toIntOrNull() ?: continue
+                val hour = m.groupValues[4].toIntOrNull() ?: continue
+                val minute = m.groupValues[5].toIntOrNull() ?: continue
+                val second = m.groupValues[6].toIntOrNull() ?: 0
+                toEpochMillis(year, month, day, hour, minute, second)?.let { explicitTimestamps.add(it) }
+            }
+
+            // 剥离完整日期时间后再匹配 MM月dd日 HH:mm，避免将非当年的完整日期误提取为当年日期
+            val withoutFullDates = FULL_DATETIME_REGEX.replace(rawText, " ")
+            val fallbackDate = Instant.ofEpochMilli(fallbackMillis).atZone(zoneId).toLocalDateTime()
+            for (m in MONTH_DAY_TIME_REGEX.findAll(withoutFullDates)) {
+                val month = m.groupValues[1].toIntOrNull() ?: continue
+                val day = m.groupValues[2].toIntOrNull() ?: continue
+                val hour = m.groupValues[3].toIntOrNull() ?: continue
+                val minute = m.groupValues[4].toIntOrNull() ?: continue
+                val second = m.groupValues[5].toIntOrNull() ?: 0
+                var millis = toEpochMillis(fallbackDate.year, month, day, hour, minute, second) ?: continue
+                if (millis - fallbackMillis > 2L * 86_400_000L) {
+                    millis = toEpochMillis(fallbackDate.year - 1, month, day, hour, minute, second) ?: millis
+                }
+                explicitTimestamps.add(millis)
+            }
+        }
+
+        val allCandidates = LinkedHashSet<Long>()
+        allCandidates.add(primaryTimestamp)
+        allCandidates.addAll(explicitTimestamps)
+        return CandidateTimestampExtraction(
+            candidateTimestamps = allCandidates.toList(),
+            explicitTextTimestamps = explicitTimestamps.toList()
+        )
+    }
+
+    private fun toEpochMillis(
+        year: Int,
+        month: Int,
+        day: Int,
+        hour: Int,
+        minute: Int,
+        second: Int
+    ): Long? {
+        if (year !in 2000..2100) return null
+        return runCatching {
+            LocalDateTime.of(year, month, day, hour, minute, second)
+                .atZone(zoneId)
+                .toInstant()
+                .toEpochMilli()
+        }.getOrNull()
+    }
+
+    private suspend fun findHistoricalBillDetailMatch(
+        finalDraft: ParsedBillDraft,
+        sourcePackage: String,
+        rawText: String,
+        capturedAtMillis: Long,
+        excludeLogId: Long,
+        categoriesById: Map<Long, CategoryEntity>
+    ): HistoricalBillMatch? {
+        val timestampInfo = extractCandidateTimestamps(
+            primaryTimestamp = finalDraft.timestamp,
+            rawText = rawText,
+            fallbackMillis = capturedAtMillis
+        )
+
+        // a) 多时间锚点精确匹配（如微信转账同时覆盖 转账时间 与 收款时间，±3 分钟窗口）
+        val bestAnchorByTxId = LinkedHashMap<Long, Pair<TransactionEntity, Long>>()
+        for (anchorTs in timestampInfo.candidateTimestamps) {
+            val windowTxs = transactionDao.getBetween(
+                anchorTs - HISTORICAL_DEDUP_WINDOW_MILLIS,
+                anchorTs + HISTORICAL_DEDUP_WINDOW_MILLIS
+            )
+            for (tx in windowTxs) {
+                if (tx.type != finalDraft.type) continue
+                if (!tx.origCurrency.equals(finalDraft.origCurrency, ignoreCase = true)) continue
+                if (tx.origAmountMicros != finalDraft.origAmountMicros) continue
+                val existingPair = bestAnchorByTxId[tx.id]
+                if (existingPair == null ||
+                    abs(tx.timestamp - anchorTs) < abs(tx.timestamp - existingPair.second)
+                ) {
+                    bestAnchorByTxId[tx.id] = tx to anchorTs
+                }
+            }
+        }
+        val anchorCandidates = bestAnchorByTxId.values.toList()
+
+        if (anchorCandidates.isNotEmpty()) {
+            val minAnchor = timestampInfo.candidateTimestamps.minOrNull() ?: finalDraft.timestamp
+            val logsByTxId = loadLogsByTxIdForCandidates(
+                candidates = anchorCandidates.map { it.first },
+                sinceMillis = minAnchor - HISTORICAL_DEDUP_WINDOW_MILLIS - 60_000L,
+                excludeLogId = excludeLogId
+            )
+            val bestAnchorMatch = anchorCandidates
+                .asSequence()
+                .filter { (tx, _) ->
+                    val existingLog = logsByTxId[tx.id]
+                    if (deduplicator.hasConflictingOrderNo(tx, existingLog, finalDraft, sourcePackage)) {
+                        return@filter false
+                    }
+                    deduplicator.isMerchantCompatible(
+                        existing = tx,
+                        incomingDraft = finalDraft,
+                        allowPlatformShellMerge = true,
+                        existingLog = existingLog,
+                        incomingRawText = rawText
+                    )
+                }
+                .minByOrNull { (tx, anchorTs) -> abs(tx.timestamp - anchorTs) }
+
+            if (bestAnchorMatch != null) {
+                return HistoricalBillMatch(
+                    existingTx = bestAnchorMatch.first,
+                    anchorTimestamp = bestAnchorMatch.second,
+                    logsByTxId = logsByTxId,
+                    matchedByTimelessRedPacket = false
+                )
+            }
+        }
+
+        // d) 无明确日期线索的历史微信红包防重匹配（覆盖无时间回退与仅含 HH:mm 领取时间的历史红包）
+        val isWeChatRedPacket = sourcePackage.equals("com.tencent.mm", ignoreCase = true) && (
+            finalDraft.merchant.contains("红包") ||
+                finalDraft.categoryName.contains("红包") ||
+                finalDraft.note.contains("红包") ||
+                rawText.contains("红包")
+            )
+        val deltaFromCapture = abs(capturedAtMillis - finalDraft.timestamp)
+        val hasTimeOnlyLine = hasStandaloneTimeOfDayLine(rawText)
+        val hasOnlyTimeOfDayHint = timestampInfo.explicitTextTimestamps.isEmpty() && (
+            hasTimeOnlyLine ||
+                (deltaFromCapture > HISTORICAL_BILL_THRESHOLD_MILLIS &&
+                    deltaFromCapture <= RED_PACKET_TIME_ONLY_MAX_DELTA_MILLIS)
+            )
+        val hasNoExplicitDateTime = timestampInfo.explicitTextTimestamps.isEmpty() &&
+            !hasTimeOnlyLine &&
+            deltaFromCapture <= HISTORICAL_BILL_THRESHOLD_MILLIS
+        if (!isWeChatRedPacket || (!hasNoExplicitDateTime && !hasOnlyTimeOfDayHint)) {
+            return null
+        }
+
+        val incomingSender = extractRedPacketSender(finalDraft.note, rawText)
+        if (hasOnlyTimeOfDayHint && incomingSender.isBlank()) {
+            return null
+        }
+        val lookbackStart = if (incomingSender.isNotBlank()) {
+            capturedAtMillis - RED_PACKET_NAMED_LOOKBACK_MILLIS
+        } else {
+            Instant.ofEpochMilli(capturedAtMillis)
+                .atZone(zoneId)
+                .toLocalDate()
+                .atStartOfDay(zoneId)
+                .toInstant()
+                .toEpochMilli()
+        }
+        val redPacketWindowTxs = transactionDao.getBetween(
+            lookbackStart,
+            capturedAtMillis + HISTORICAL_DEDUP_WINDOW_MILLIS
+        ).filter { tx ->
+            tx.type == finalDraft.type &&
+                tx.origCurrency.equals(finalDraft.origCurrency, ignoreCase = true) &&
+                tx.origAmountMicros == finalDraft.origAmountMicros
+        }
+        if (redPacketWindowTxs.isEmpty()) return null
+
+        val redPacketLogsByTxId = loadLogsByTxIdForCandidates(
+            candidates = redPacketWindowTxs,
+            sinceMillis = lookbackStart - 60_000L,
+            excludeLogId = excludeLogId
+        )
+
+        val matchedRedPacketTx = redPacketWindowTxs.firstOrNull { tx ->
+            val existingLog = redPacketLogsByTxId[tx.id]
+            if (deduplicator.hasConflictingOrderNo(tx, existingLog, finalDraft, sourcePackage)) {
+                return@firstOrNull false
+            }
+            if (hasOnlyTimeOfDayHint &&
+                !isSameLocalTimeOfDayWithin(tx.timestamp, finalDraft.timestamp, HISTORICAL_DEDUP_WINDOW_MILLIS)
+            ) {
+                return@firstOrNull false
+            }
+            if (incomingSender.isNotBlank()) {
+                val normIncoming = incomingSender.lowercase(Locale.ROOT)
+                val existingSender = extractRedPacketSender(tx.note, existingLog?.content.orEmpty())
+                if (existingSender.isNotBlank()) {
+                    val normExisting = existingSender.lowercase(Locale.ROOT)
+                    normExisting == normIncoming ||
+                        normExisting.contains(normIncoming) ||
+                        normIncoming.contains(normExisting)
+                } else {
+                    isRedPacketTransaction(tx, categoriesById) && (
+                        tx.merchant.contains(incomingSender, ignoreCase = true) ||
+                            tx.note.contains(incomingSender, ignoreCase = true)
+                        )
+                }
+            } else {
+                isRedPacketTransaction(tx, categoriesById)
+            }
+        } ?: return null
+
+        return HistoricalBillMatch(
+            existingTx = matchedRedPacketTx,
+            anchorTimestamp = matchedRedPacketTx.timestamp,
+            logsByTxId = redPacketLogsByTxId,
+            matchedByTimelessRedPacket = true
+        )
+    }
+
+    private fun hasStandaloneTimeOfDayLine(rawText: String): Boolean {
+        if (rawText.isBlank()) return false
+        return rawText.lineSequence().any { line ->
+            val trimmed = line.trim()
+            if (trimmed.isEmpty()) return@any false
+            val match = TIME_ONLY_LINE_REGEX.matchEntire(trimmed) ?: return@any false
+            val hour = match.groupValues[1].toIntOrNull() ?: return@any false
+            val minute = match.groupValues[2].toIntOrNull() ?: return@any false
+            val second = match.groupValues[3].toIntOrNull() ?: 0
+            hour in 0..23 && minute in 0..59 && second in 0..59
+        }
+    }
+
+    private fun isSameLocalTimeOfDayWithin(
+        aMillis: Long,
+        bMillis: Long,
+        toleranceMillis: Long
+    ): Boolean {
+        val aSec = Instant.ofEpochMilli(aMillis).atZone(zoneId).toLocalTime().toSecondOfDay()
+        val bSec = Instant.ofEpochMilli(bMillis).atZone(zoneId).toLocalTime().toSecondOfDay()
+        val rawDiffSec = abs(aSec - bSec)
+        val wrapDiffSec = minOf(rawDiffSec, 86_400 - rawDiffSec)
+        return wrapDiffSec * 1_000L <= toleranceMillis
+    }
+
+    private suspend fun loadLogsByTxIdForCandidates(
+        candidates: List<TransactionEntity>,
+        sinceMillis: Long,
+        excludeLogId: Long
+    ): Map<Long, RawCaptureLogEntity> {
+        val candidateIds = candidates.mapTo(HashSet()) { it.id }
+        val result = LinkedHashMap<Long, RawCaptureLogEntity>()
+        val recentLogs = rawCaptureLogDao.getSince(sinceMillis)
+        for (log in recentLogs) {
+            val linkedId = log.linkedTransactionId ?: continue
+            if (log.id == excludeLogId || linkedId !in candidateIds) continue
+            result.putIfAbsent(linkedId, log)
+        }
+        for (tx in candidates) {
+            if (tx.id !in result) {
+                val rawEventId = tx.rawEventId ?: continue
+                if (rawEventId != excludeLogId) {
+                    rawCaptureLogDao.getById(rawEventId)?.let { result[tx.id] = it }
+                }
+            }
+        }
+        return result
+    }
+
+    private fun isRedPacketTransaction(
+        tx: TransactionEntity,
+        categoriesById: Map<Long, CategoryEntity>
+    ): Boolean {
+        if (tx.merchant.contains("红包", ignoreCase = true)) return true
+        if (tx.note.contains("红包", ignoreCase = true)) return true
+        val categoryName = tx.categoryId?.let { categoriesById[it]?.name }.orEmpty()
+        return categoryName.contains("红包", ignoreCase = true)
     }
 
     private suspend fun maybeEnrichPaySuccessTx(
@@ -1739,8 +2044,20 @@ class CaptureOrchestrator(
         private const val ORDER_DEDUP_SCAN_LIMIT = 500
         private const val HISTORY_CATEGORY_SCAN_LIMIT = 500
         private const val HISTORICAL_BILL_THRESHOLD_MILLIS = 120_000L
-        private const val HISTORICAL_DEDUP_WINDOW_MILLIS = 120_000L
+        private const val HISTORICAL_DEDUP_WINDOW_MILLIS = 180_000L
+        private const val RED_PACKET_NAMED_LOOKBACK_MILLIS = 30L * 86_400_000L
+        private const val RED_PACKET_TIME_ONLY_MAX_DELTA_MILLIS = 86_400_000L + 300_000L
         private const val PAY_SUCCESS_DEDUP_WINDOW_MILLIS = 120_000L
+
+        private val FULL_DATETIME_REGEX = Regex(
+            "(\\d{4})[-/.年](\\d{1,2})[-/.月](\\d{1,2})日?\\s*(\\d{1,2}):(\\d{2})(?::(\\d{2}))?"
+        )
+        private val MONTH_DAY_TIME_REGEX = Regex(
+            "(?<!\\d)(\\d{1,2})[-/.月](\\d{1,2})日?\\s*(\\d{1,2}):(\\d{2})(?::(\\d{2}))?"
+        )
+        private val TIME_ONLY_LINE_REGEX = Regex(
+            "^(?:(?:昨天|今天)\\s*)?(\\d{1,2}):(\\d{2})(?::(\\d{2}))?$"
+        )
 
         private val FALLBACK_CATEGORY_NAMES = setOf("其他支出", "其他收入")
 
