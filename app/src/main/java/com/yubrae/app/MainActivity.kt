@@ -24,6 +24,7 @@ class MainActivity : FragmentActivity() {
     private var launchInitialTab by mutableStateOf<Int?>(null)
     private var launchOpenSmartInput by mutableStateOf(false)
     private var launchReceiptImagePath by mutableStateOf<String?>(null)
+    private var isLeavingAppForRecents by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -33,10 +34,10 @@ class MainActivity : FragmentActivity() {
         val container = (applicationContext as KairoApplication).container
         lifecycleScope.launch {
             container.settingsStore.settingsFlow
-                .map { it.hideRecentsPreviewEnabled }
+                .map { it.preventScreenshotEnabled }
                 .distinctUntilChanged()
                 .collect { enabled ->
-                    applyRecentsPrivacyProtection(enabled)
+                    applyScreenshotProtection(enabled)
                 }
         }
         setContent {
@@ -47,6 +48,7 @@ class MainActivity : FragmentActivity() {
                 initialTab = launchInitialTab,
                 initialOpenSmartInput = launchOpenSmartInput,
                 initialReceiptImagePath = launchReceiptImagePath,
+                forceBackgroundPrivacyBlur = isLeavingAppForRecents,
                 onConsumeLaunchArgs = {
                     launchOpenQuickRecord = false
                     launchEditTransactionId = null
@@ -56,6 +58,16 @@ class MainActivity : FragmentActivity() {
                 }
             )
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        isLeavingAppForRecents = false
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        isLeavingAppForRecents = true
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -87,7 +99,7 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    private fun applyRecentsPrivacyProtection(enabled: Boolean) {
+    private fun applyScreenshotProtection(enabled: Boolean) {
         if (enabled) {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         } else {

@@ -591,10 +591,39 @@ class CaptureOrchestrator(
             aliases = effectiveAliases
         )
         val resolvedFromAccountId = transferResolution.fromAccountId
+        val recoveredCategory = if (
+            transferResolution.type != TransactionType.TRANSFER &&
+            (draft.categoryId == null || draft.categoryId !in categoriesById) &&
+            categories.isNotEmpty()
+        ) {
+            val typedCategories = categories.filter { it.type.equals(transferResolution.type, ignoreCase = true) }
+                .ifEmpty { categories }
+            val explicitTarget = draft.categoryName.trim()
+            val matchedByName = if (explicitTarget.isNotBlank() && explicitTarget !in FALLBACK_CATEGORY_NAMES) {
+                typedCategories.firstOrNull { it.name.equals(explicitTarget, ignoreCase = true) }
+            } else {
+                null
+            }
+            matchedByName ?: localRuleParser.resolveCategory(
+                type = transferResolution.type,
+                merchant = draft.merchant,
+                fullText = listOf(draft.categoryName, draft.merchant, draft.note, rawText)
+                    .filter { it.isNotBlank() }
+                    .joinToString(" "),
+                ruleDefaultCategoryName = explicitTarget.ifBlank {
+                    if (transferResolution.type == TransactionType.INCOME) "其他收入" else "其他支出"
+                },
+                categories = categories
+            )
+        } else {
+            null
+        }
         val finalDraft = draft.copy(
             type = transferResolution.type,
             accountId = resolvedFromAccountId,
             toAccountId = transferResolution.toAccountId,
+            categoryId = recoveredCategory?.id ?: draft.categoryId,
+            categoryName = recoveredCategory?.name ?: draft.categoryName,
             externalOrderNo = effectiveOrderNo
         )
         val draftJson = draftToJson(finalDraft, effectiveOrderNo, screenDedupFingerprint, screenPageKind)

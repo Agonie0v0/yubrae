@@ -326,15 +326,19 @@ class SandboxedJsRuleEngine(
             )
         }
 
+        val ruleLabel = raw.matchedRuleChineseName.ifBlank { raw.matchedRuleName }.ifBlank { "JS_RULE" }
+        val isWeChatRedPacketRule = input.sourcePackage.equals("com.tencent.mm", ignoreCase = true) &&
+            (raw.channel.contains("红包") || ruleLabel.contains("红包"))
         val merchant = raw.shopName.trim().ifBlank { raw.shopItem.trim().take(40) }
-        val categoryHaystack = listOf(raw.shopName, raw.shopItem, input.title, input.content)
+        val categoryHaystack = listOf(raw.channel, ruleLabel, raw.shopName, raw.shopItem, input.title, input.content)
             .filter { it.isNotBlank() }
             .joinToString(" ")
+        val defaultRedPacketCat = if (mappedType == TransactionType.INCOME) "微信红包" else "红包礼金"
         var resolvedCategory = localRuleParser.resolveCategory(
             type = mappedType,
-            merchant = merchant,
+            merchant = if (isWeChatRedPacketRule) "微信红包" else merchant,
             fullText = categoryHaystack,
-            ruleDefaultCategoryName = "",
+            ruleDefaultCategoryName = if (isWeChatRedPacketRule) defaultRedPacketCat else "",
             categories = categories
         )
 
@@ -367,7 +371,6 @@ class SandboxedJsRuleEngine(
             currency = currency
         )
 
-        val ruleLabel = raw.matchedRuleChineseName.ifBlank { raw.matchedRuleName }.ifBlank { "JS_RULE" }
         return ParsedBillDraft(
             type = mappedType,
             origAmountMicros = origAmountMicros,

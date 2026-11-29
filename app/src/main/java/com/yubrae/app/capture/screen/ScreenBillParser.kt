@@ -596,6 +596,12 @@ class ScreenBillParser(
             return true
         }
 
+        if (!isChatOrServiceFeedContext(snapshot.packageName, lowerLines, fields) &&
+            isWeChatThirdPartyGroupTransfer(lines, lowerLines, fields)
+        ) {
+            return true
+        }
+
         if (isChatOrServiceFeedContext(snapshot.packageName, lowerLines, fields)) return false
 
         return lowerLines.any { line ->
@@ -847,7 +853,10 @@ class ScreenBillParser(
             fields = fields,
             ignoredLineIndices = fieldResult.ignoredLineIndices
         )
-        if (isWeChatTransfer && pageKind == ScreenPageKind.BILL_DETAIL) {
+        if (snapshot.packageName.equals(PKG_WECHAT, ignoreCase = true) &&
+            pageKind == ScreenPageKind.BILL_DETAIL &&
+            (isWeChatTransfer || isWeChatThirdPartyGroupTransfer(lines, lowerLines, fields))
+        ) {
             val transferIgnoredReason = detectWeChatTransferIgnoredReason(lines, lowerLines, fields)
             if (transferIgnoredReason != null) {
                 return ScreenParseOutcome(
@@ -1001,17 +1010,38 @@ class ScreenBillParser(
             }
         }
         val cleanSummary = buildCleanClassificationSummary(lines, pageKind, snapshot.packageName)
-        val categoryContext = listOf(merchant, goodsDesc, rawGoodsForTags, cleanSummary, extraCategoryHints.joinToString(" "))
-            .filter { it.isNotBlank() }
-            .joinToString(" ")
-        val resolvedCategory = localRuleParser.resolveCategory(
-            type = txType,
-            merchant = merchant,
-            fullText = categoryContext,
-            ruleDefaultCategoryName = defaultCat,
-            categories = categories
-        )
-        val resolvedCategoryName = resolvedCategory?.name ?: defaultCat
+        val isWeChatRedPacketBill = pkgLower == PKG_WECHAT &&
+            (merchant.contains("红包") ||
+                goodsDesc.contains("红包") ||
+                rawGoodsForTags.contains("红包") ||
+                lines.take(8).any { it.contains("微信红包") || it.contains("群红包") }) &&
+            !FULL_REFUND_STATUS_KEYWORDS.any { cleanSummary.contains(it, ignoreCase = true) }
+        val resolvedCategory = if (isWeChatRedPacketBill) {
+            val redPacketDefaultCat = if (txType == TransactionType.INCOME) "微信红包" else "红包礼金"
+            localRuleParser.resolveCategory(
+                type = txType,
+                merchant = "微信红包",
+                fullText = "微信红包 $goodsDesc".trim(),
+                ruleDefaultCategoryName = redPacketDefaultCat,
+                categories = categories
+            )
+        } else {
+            val categoryContext = listOf(merchant, goodsDesc, rawGoodsForTags, cleanSummary, extraCategoryHints.joinToString(" "))
+                .filter { it.isNotBlank() }
+                .joinToString(" ")
+            localRuleParser.resolveCategory(
+                type = txType,
+                merchant = merchant,
+                fullText = categoryContext,
+                ruleDefaultCategoryName = defaultCat,
+                categories = categories
+            )
+        }
+        val resolvedCategoryName = resolvedCategory?.name ?: if (isWeChatRedPacketBill) {
+            if (txType == TransactionType.INCOME) "微信红包" else "红包礼金"
+        } else {
+            defaultCat
+        }
 
         val autoTags = localRuleParser.inferAutoTags(
             sourcePackage = snapshot.packageName,
@@ -1176,11 +1206,48 @@ class ScreenBillParser(
                 line.contains("已存入零钱")
         }
 
+    private fun isWeChatThirdPartyGroupTransfer(
+        lines: List<String>,
+        lowerLines: List<String>,
+        fields: List<ExtractedField>
+    ): Boolean {
+        if (hasWeChatTransferSelfReceivedCue(lowerLines)) return false
+
+        for (rawLine in lines.take(12)) {
+            val line = rawLine.trim()
+            if (line.isEmpty()) continue
+            val match = WECHAT_THIRD_PARTY_INITIATED_TRANSFER_REGEX.matchEntire(line) ?: continue
+            val sender = match.groupValues.getOrNull(1)?.trim().orEmpty()
+            val receiver = match.groupValues.getOrNull(2)?.trim().orEmpty()
+            if (sender.isNotEmpty() &&
+                receiver.isNotEmpty() &&
+                sender !in WECHAT_TRANSFER_SELF_SUBJECTS &&
+                receiver !in WECHAT_TRANSFER_SELF_SUBJECTS
+            ) {
+                return true
+            }
+        }
+
+        val statusVal = extractFirstFieldValue(fields, FieldKey.STATUS).lowercase(Locale.ROOT)
+        val hasThirdPartyStatusCue = WECHAT_THIRD_PARTY_TRANSFER_STATUS_CUES.any { cue ->
+            statusVal.contains(cue) || lowerLines.take(14).any { it.contains(cue) }
+        }
+        if (!hasThirdPartyStatusCue) return false
+
+        val hasSelfOutgoingAnchor = WECHAT_TRANSFER_SELF_OUTGOING_ANCHORS.any { anchor ->
+            lowerLines.any { it.contains(anchor) }
+        }
+        return !hasSelfOutgoingAnchor
+    }
+
     private fun detectWeChatTransferIgnoredReason(
         lines: List<String>,
         lowerLines: List<String>,
         fields: List<ExtractedField>
     ): String? {
+        if (isWeChatThirdPartyGroupTransfer(lines, lowerLines, fields)) {
+            return "非本人收付款的微信群转账，不触发记账"
+        }
         val statusVal = extractFirstFieldValue(fields, FieldKey.STATUS).lowercase(Locale.ROOT)
         val hasExpiredOrReturned = WECHAT_TRANSFER_EXPIRED_OR_RETURNED_MARKERS.any { kw ->
             statusVal.contains(kw)
@@ -1420,19 +1487,19 @@ class ScreenBillParser(
             accounts = activeAccounts
         )
 
-        val defaultCat = if (txType == TransactionType.INCOME) "其他收入" else "其他支出"
+        val preferredDefaultCat = if (txType == TransactionType.INCOME) "微信红包" else "红包礼金"
         val cleanSummary = buildCleanClassificationSummary(lines, ScreenPageKind.BILL_DETAIL, snapshot.packageName)
-        val categoryContext = listOf(merchant, goodsDesc, cleanSummary)
+        val categoryContext = listOf(merchant, goodsDesc)
             .filter { it.isNotBlank() }
             .joinToString(" ")
         val resolvedCategory = localRuleParser.resolveCategory(
             type = txType,
             merchant = merchant,
             fullText = categoryContext,
-            ruleDefaultCategoryName = defaultCat,
+            ruleDefaultCategoryName = preferredDefaultCat,
             categories = categories
         )
-        val resolvedCategoryName = resolvedCategory?.name ?: defaultCat
+        val resolvedCategoryName = resolvedCategory?.name ?: preferredDefaultCat
 
         val autoTags = localRuleParser.inferAutoTags(
             sourcePackage = snapshot.packageName,
@@ -4968,10 +5035,30 @@ class ScreenBillParser(
             "对方已收款", "对方已收钱", "朋友已确认收钱", "朋友已确认收款",
             "待确认收款", "待确认收钱", "待对方确认收款", "待对方确认收钱",
             "等待对方收款", "等待对方收钱", "等待对方确认收款", "等待对方确认收钱",
+            "收款方已收款", "收款方已收钱", "待收款方收款", "待收款方确认收款",
             "你已收款", "你已收钱", "您已收款", "您已收钱", "已存入零钱",
             "待你收款", "待你确认收款", "待你收钱", "待你确认收钱",
             "待您收款", "待您确认收款", "确认收款", "确认收钱",
             "重发转账消息", "立即退还", "已退还", "已过期", "收款后存入零钱"
+        )
+
+        private val WECHAT_TRANSFER_SELF_SUBJECTS = setOf("你", "您", "我", "本人")
+
+        private val WECHAT_THIRD_PARTY_INITIATED_TRANSFER_REGEX = Regex(
+            "^(.{1,30}?)向(.{1,30}?)发起的?转账(?:[¥￥$\\s0-9.,元]*)$"
+        )
+
+        private val WECHAT_THIRD_PARTY_TRANSFER_STATUS_CUES = listOf(
+            "收款方已收款", "收款方已收钱", "收款方待收款", "待收款方收款",
+            "待收款方确认收款", "收款方未收款", "收款方已退还", "收款方已拒收",
+            "退还给发起方", "退还给转账方", "仅收款人", "仅限收款人",
+            "你不是收款人", "非本人无法领取"
+        )
+
+        private val WECHAT_TRANSFER_SELF_OUTGOING_ANCHORS = listOf(
+            "账单详情", "查看账单详情", "重发转账消息", "退还给你", "退还给您",
+            "申请转账电子凭证", "定位到聊天位置", "账单服务", "本服务由财付通提供",
+            "交易单号", "转账单号", "付款方式", "支付方式", "支付成功"
         )
 
         private val WECHAT_TRANSFER_EXPIRED_OR_RETURNED_MARKERS = listOf(

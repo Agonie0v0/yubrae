@@ -22,7 +22,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -252,7 +254,7 @@ class KairoAccessibilityService : AccessibilityService() {
             debugLog("attempt=$attempt pkg=$expectedPackage -> container null")
             return ScanAttemptOutcome.NOT_READY_OR_UNKNOWN
         }
-        val settings = runCatching { container.settingsStore.getSnapshot() }.getOrNull()
+        val settings = runSuspendCatching { container.settingsStore.getSnapshot() }.getOrNull()
         if (settings != null && !settings.accessibilityCaptureEnabled) {
             debugLog("attempt=$attempt pkg=$expectedPackage -> accessibilityCaptureEnabled=false")
             return ScanAttemptOutcome.EXPLICITLY_IGNORED
@@ -360,10 +362,10 @@ class KairoAccessibilityService : AccessibilityService() {
         }
 
         val db = container.database
-        val allAccounts = runCatching { db.accountDao().getAll() }.getOrDefault(emptyList())
+        val allAccounts = runSuspendCatching { db.accountDao().getAll() }.getOrDefault(emptyList())
         val activeAccounts = allAccounts.filter { !it.archived }.ifEmpty { allAccounts }
-        val aliases = runCatching { db.accountAliasDao().getEnabled() }.getOrDefault(emptyList())
-        val categories = runCatching { db.categoryDao().getAll() }.getOrDefault(emptyList())
+        val aliases = runSuspendCatching { db.accountAliasDao().getEnabled() }.getOrDefault(emptyList())
+        val categories = runSuspendCatching { db.categoryDao().getAll() }.getOrDefault(emptyList())
 
         var outcome = if (quickKind == ScreenPageKind.UNKNOWN || !isPageKindEnabled(quickKind, settings)) {
             ScreenParseOutcome(pageKind = ScreenPageKind.UNKNOWN, draft = null)
@@ -477,6 +479,8 @@ class KairoAccessibilityService : AccessibilityService() {
             SAME_PAGE_COOLDOWN_MILLIS
         }
 
+        currentCoroutineContext().ensureActive()
+
         if (!tryAcquireDispatchSlot(snapshot.packageName, dedupKey, rawKey, snapshot.capturedAtMillis, cooldownMillis)) {
             debugLog("attempt=$attempt pkg=${snapshot.packageName} kind=${outcome.pageKind} -> CACHED($dedupKey)")
             return ScanAttemptOutcome.DISPATCHED_OR_CACHED
@@ -506,6 +510,15 @@ class KairoAccessibilityService : AccessibilityService() {
         }
         return ScanAttemptOutcome.DISPATCHED_OR_CACHED
     }
+
+    private suspend inline fun <T> runSuspendCatching(block: suspend () -> T): Result<T> =
+        try {
+            Result.success(block())
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
 
     private fun cachedContainerOrNull(): AppContainer? {
         cachedContainer?.let { return it }
