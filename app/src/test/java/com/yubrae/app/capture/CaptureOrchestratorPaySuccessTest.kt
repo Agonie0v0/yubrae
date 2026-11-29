@@ -1873,4 +1873,69 @@ class CaptureOrchestratorPaySuccessTest {
         assertEquals(2, transactionDao.getAll().size)
         assertEquals(1, promptTriggerCount)
     }
+
+    @Test
+    fun backfillsMissingCategoryIdInOrchestratorWhenUpstreamOutcomeProvidesNullCategoryId() = runTest {
+        val orchestrator = buildOrchestrator()
+        val wechatWallet = accountDao.getByName("微信零钱")!!
+        val wechatRedPacketCat = categoryDao.findByNameAndType("微信红包", TransactionType.INCOME)!!
+        val amount1 = MoneyAmount.parseToMicros("8.88")!!
+        val amount2 = MoneyAmount.parseToMicros("6.66")!!
+
+        // 场景 1：上游携带 categoryName="微信红包" 但 categoryId=null -> 自动补全真实分类 ID
+        val snap1 = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyNewDetailUI",
+            texts = listOf("张三的拼手气红包", "8.88元", "已存入零钱"),
+            capturedAtMillis = 1_796_010_000_000L
+        )
+        val outcome1 = ScreenParseOutcome(
+            pageKind = ScreenPageKind.BILL_DETAIL,
+            draft = ParsedBillDraft(
+                type = TransactionType.INCOME,
+                origAmountMicros = amount1,
+                origCurrency = "CNY",
+                accountId = wechatWallet.id,
+                categoryId = null,
+                categoryName = "微信红包",
+                merchant = "微信红包",
+                note = "来自张三的红包",
+                timestamp = 1_796_010_000_000L,
+                parserUsed = "SCREEN_BILL_DETAIL"
+            ),
+            summaryText = snap1.texts.joinToString("\n")
+        )
+        val r1 = orchestrator.handleScreenCapture(snap1, outcome1)
+        assertEquals(ParseStatus.MATCHED_LOCAL, r1.status)
+        val saved1 = transactionDao.getById(r1.transactionId!!)!!
+        assertEquals(wechatRedPacketCat.id, saved1.categoryId)
+
+        // 场景 2：上游 categoryName="其他收入" 且 categoryId=null，仅凭 merchant/rawText="微信红包" 恢复为「微信红包」
+        val snap2 = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyNewDetailUI",
+            texts = listOf("李四的拼手气红包", "6.66元", "已存入零钱"),
+            capturedAtMillis = 1_796_010_600_000L
+        )
+        val outcome2 = ScreenParseOutcome(
+            pageKind = ScreenPageKind.BILL_DETAIL,
+            draft = ParsedBillDraft(
+                type = TransactionType.INCOME,
+                origAmountMicros = amount2,
+                origCurrency = "CNY",
+                accountId = wechatWallet.id,
+                categoryId = null,
+                categoryName = "其他收入",
+                merchant = "微信红包",
+                note = "来自李四的红包",
+                timestamp = 1_796_010_600_000L,
+                parserUsed = "SCREEN_BILL_DETAIL"
+            ),
+            summaryText = snap2.texts.joinToString("\n")
+        )
+        val r2 = orchestrator.handleScreenCapture(snap2, outcome2)
+        assertEquals(ParseStatus.MATCHED_LOCAL, r2.status)
+        val saved2 = transactionDao.getById(r2.transactionId!!)!!
+        assertEquals(wechatRedPacketCat.id, saved2.categoryId)
+    }
 }

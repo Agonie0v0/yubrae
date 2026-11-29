@@ -16,6 +16,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -75,9 +76,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -179,6 +182,7 @@ fun KairoAppRoot(
     initialTab: Int? = null,
     initialOpenSmartInput: Boolean = false,
     initialReceiptImagePath: String? = null,
+    forceBackgroundPrivacyBlur: Boolean = false,
     onConsumeLaunchArgs: () -> Unit = {}
 ) {
     val viewModel: KairoMainViewModel = viewModel(
@@ -413,7 +417,7 @@ fun KairoAppRoot(
     ) {
         CompositionLocalProvider(LocalPrivacyMasked provides settings.privacyMaskEnabled) {
             val showRecentsPrivacyVeil = settings.hideRecentsPreviewEnabled &&
-                isAppInBackground &&
+                (isAppInBackground || forceBackgroundPrivacyBlur) &&
                 !(isAppLocked && settings.biometricLockEnabled)
 
             Box(modifier = Modifier.fillMaxSize()) {
@@ -422,7 +426,10 @@ fun KairoAppRoot(
                         .fillMaxSize()
                         .then(
                             if (showRecentsPrivacyVeil && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                Modifier.blur(24.dp)
+                                Modifier.blur(
+                                    radius = 22.dp,
+                                    edgeTreatment = BlurredEdgeTreatment.Rectangle
+                                )
                             } else {
                                 Modifier
                             }
@@ -888,31 +895,56 @@ fun KairoAppRoot(
 
                 // 后台多任务卡片隐私磨砂遮罩
                 if (showRecentsPrivacyVeil) {
-                    Surface(
-                        modifier = Modifier.fillMaxSize(),
-                        color = MaterialTheme.colorScheme.background.copy(
-                            alpha = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 0.74f else 0.96f
-                        ),
-                        contentColor = MaterialTheme.colorScheme.onBackground
+                    val supportsNativeBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                    val veilModifier = if (supportsNativeBlur) {
+                        Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.18f))
+                    } else {
+                        Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.94f),
+                                        MaterialTheme.colorScheme.background.copy(alpha = 0.96f),
+                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
+                                    )
+                                )
+                            )
+                    }
+                    Box(
+                        modifier = veilModifier,
+                        contentAlignment = Alignment.Center
                     ) {
-                        Column(
-                            modifier = Modifier.fillMaxSize(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.72f),
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                            )
                         ) {
-                            YubraeBrandMark(size = 64.dp)
-                            Spacer(modifier = Modifier.height(14.dp))
-                            Text(
-                                text = "余白 · Yubrae",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "隐私保护中",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Column(
+                                modifier = Modifier.padding(horizontal = 28.dp, vertical = 20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                YubraeBrandMark(size = 52.dp)
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Text(
+                                    text = "余白 · Yubrae",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "隐私保护中",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }

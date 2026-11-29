@@ -3852,4 +3852,127 @@ class ScreenBillParserTest {
         assertFalse(parser.shouldRecordDiagnosticLog(degradedChatStream, degradedChatOutcome.ignoredReason))
         assertFalse(parser.shouldRecordDiagnosticLog(degradedChatStream))
     }
+
+    @Test
+    fun blocksWeChatThirdPartyGroupTransfersAndPreventsAccidentalRecording() = runTest {
+        val fullAccDao = FakeAccountDao()
+        val fullAliasDao = FakeAccountAliasDao()
+        val fullCatDao = FakeCategoryDao()
+        DefaultSeedData.ensureAccountsAndTransitCard(fullAccDao, fullAliasDao)
+        DefaultSeedData.ensurePresetCategories(fullCatDao)
+        val fullAccounts = fullAccDao.getAll()
+        val fullAliases = fullAliasDao.getEnabled()
+        val fullCategories = fullCatDao.getAll()
+
+        val thirdPartyReceivedTexts = listOf(
+            "pizrik向不只是面筋（满15免费配送）发起的转账¥15.00",
+            "pizrik向不只是面筋（满15免费配送）发起的转账",
+            "¥15.00",
+            "转账状态",
+            "收款方已收款",
+            "转账状态, 收款方已收款",
+            "转账时间",
+            "2026年11月28日 20:34:56",
+            "转账时间, 2026年11月28日 20:34:56",
+            "收款时间",
+            "2026年11月29日 01:04:32",
+            "收款时间, 2026年11月29日 01:04:32"
+        )
+        for (cls in listOf("com.tencent.mm.plugin.remittance.ui.RemittanceDetailUI", "")) {
+            val snapshot = ScreenSnapshot(
+                packageName = "com.tencent.mm",
+                className = cls,
+                texts = thirdPartyReceivedTexts
+            )
+            val outcome = parser.parse(snapshot, fullAliases, fullAccounts, fullCategories)
+            assertNull("Expected null draft for 3rd-party transfer cls=$cls", outcome.draft)
+            assertFalse(outcome.shouldFallbackToLlm)
+            assertEquals("非本人收付款的微信群转账，不触发记账", outcome.ignoredReason)
+            assertTrue(parser.shouldRecordDiagnosticLog(snapshot, outcome.ignoredReason))
+        }
+
+        val thirdPartyPending = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.remittance.ui.RemittanceDetailUI",
+            texts = listOf(
+                "pizrik向不只是面筋发起的转账",
+                "¥15.00",
+                "转账状态",
+                "待收款方收款",
+                "1天内未收款，将退还给发起方",
+                "转账时间",
+                "2026年11月29日 21:00:00"
+            )
+        )
+        val pendingOutcome = parser.parse(thirdPartyPending, fullAliases, fullAccounts, fullCategories)
+        assertNull(pendingOutcome.draft)
+        assertFalse(pendingOutcome.shouldFallbackToLlm)
+        assertEquals("非本人收付款的微信群转账，不触发记账", pendingOutcome.ignoredReason)
+        assertTrue(parser.shouldRecordDiagnosticLog(thirdPartyPending, pendingOutcome.ignoredReason))
+    }
+
+    @Test
+    fun prioritizesWeChatRedPacketCategoryDespiteNoisyNicknamesGreetingsOrLingqiantong() = runTest {
+        val fullAccDao = FakeAccountDao()
+        val fullAliasDao = FakeAccountAliasDao()
+        val fullCatDao = FakeCategoryDao()
+        DefaultSeedData.ensureAccountsAndTransitCard(fullAccDao, fullAliasDao)
+        DefaultSeedData.ensurePresetCategories(fullCatDao)
+        val fullAccounts = fullAccDao.getAll()
+        val fullAliases = fullAliasDao.getEnabled()
+        val fullCategories = fullCatDao.getAll()
+        val expectedIncomeCat = fullCategories.first {
+            it.type == TransactionType.INCOME && it.name == "微信红包"
+        }
+
+        val noisyGroupRedPacket = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyNewDetailUI",
+            texts = listOf(
+                "红包记录",
+                "张三的拼手气红包",
+                "发福利啦，零钱通分红报销退款随便领",
+                "8.88",
+                "元",
+                "已存入零钱，可直接消费",
+                "5个红包，10秒被抢光",
+                "门店营收小助手", "19:40", "18.00元", "手气最佳",
+                "报销退款专员", "19:40", "12.00元",
+                "我", "19:41", "8.88元"
+            )
+        )
+        val groupOutcome = parser.parse(noisyGroupRedPacket, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.BILL_DETAIL, groupOutcome.pageKind)
+        val groupDraft = groupOutcome.draft
+        assertNotNull(groupDraft)
+        assertEquals(TransactionType.INCOME, groupDraft!!.type)
+        assertEquals("微信红包", groupDraft.merchant)
+        assertEquals("微信红包", groupDraft.categoryName)
+        assertEquals(expectedIncomeCat.id, groupDraft.categoryId)
+
+        val wechatBillDetailRedPacket = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.webview.ui.tools.MMWebViewUI",
+            texts = listOf(
+                "账单详情",
+                "微信红包-来自群聊",
+                "+8.88",
+                "当前状态",
+                "已存入零钱通",
+                "收款方式",
+                "零钱通",
+                "收款时间",
+                "2026年11月29日 19:45:00",
+                "交易单号",
+                "1000039901202611290001"
+            )
+        )
+        val webViewOutcome = parser.parse(wechatBillDetailRedPacket, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.BILL_DETAIL, webViewOutcome.pageKind)
+        val webViewDraft = webViewOutcome.draft
+        assertNotNull(webViewDraft)
+        assertEquals(TransactionType.INCOME, webViewDraft!!.type)
+        assertEquals("微信红包", webViewDraft.categoryName)
+        assertEquals(expectedIncomeCat.id, webViewDraft.categoryId)
+    }
 }
