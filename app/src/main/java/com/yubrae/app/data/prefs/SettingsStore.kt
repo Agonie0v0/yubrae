@@ -90,8 +90,6 @@ data class AppSettings(
     val accessibilityOrderDetailEnabled: Boolean = true,
     val hiddenAssetAccountIds: Set<Long> = emptySet(),
     val hiddenAssetModules: Set<String> = emptySet(),
-    val hideRecentsPreviewEnabled: Boolean = false,
-    val preventScreenshotEnabled: Boolean = false,
     val autoCheckUpdateEnabled: Boolean = true,
     val lastUpdateCheckMillis: Long = 0L,
     val ignoredUpdateTag: String = "",
@@ -145,8 +143,6 @@ class SettingsStore(private val context: Context) {
         val ACCESSIBILITY_ORDER_DETAIL = booleanPreferencesKey("accessibility_order_detail")
         val HIDDEN_ASSET_ACCOUNT_IDS = stringPreferencesKey("hidden_asset_account_ids")
         val HIDDEN_ASSET_MODULES = stringPreferencesKey("hidden_asset_modules")
-        val HIDE_RECENTS_PREVIEW = booleanPreferencesKey("hide_recents_preview")
-        val PREVENT_SCREENSHOT = booleanPreferencesKey("prevent_screenshot")
         val AUTO_CHECK_UPDATE = booleanPreferencesKey("auto_check_update")
         val LAST_UPDATE_CHECK = longPreferencesKey("last_update_check")
         val IGNORED_UPDATE_TAG = stringPreferencesKey("ignored_update_tag")
@@ -227,8 +223,6 @@ class SettingsStore(private val context: Context) {
             accessibilityOrderDetailEnabled = prefs[Keys.ACCESSIBILITY_ORDER_DETAIL] ?: true,
             hiddenAssetAccountIds = hiddenAccountIds,
             hiddenAssetModules = hiddenModules,
-            hideRecentsPreviewEnabled = prefs[Keys.HIDE_RECENTS_PREVIEW] ?: false,
-            preventScreenshotEnabled = prefs[Keys.PREVENT_SCREENSHOT] ?: false,
             autoCheckUpdateEnabled = prefs[Keys.AUTO_CHECK_UPDATE] ?: true,
             lastUpdateCheckMillis = prefs[Keys.LAST_UPDATE_CHECK] ?: 0L,
             ignoredUpdateTag = prefs[Keys.IGNORED_UPDATE_TAG] ?: "",
@@ -290,8 +284,6 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.ACCESSIBILITY_ORDER_DETAIL] = settings.accessibilityOrderDetailEnabled
             prefs[Keys.HIDDEN_ASSET_ACCOUNT_IDS] = settings.hiddenAssetAccountIds.sorted().joinToString(",")
             prefs[Keys.HIDDEN_ASSET_MODULES] = settings.hiddenAssetModules.sorted().joinToString(",")
-            prefs[Keys.HIDE_RECENTS_PREVIEW] = settings.hideRecentsPreviewEnabled
-            prefs[Keys.PREVENT_SCREENSHOT] = settings.preventScreenshotEnabled
             prefs[Keys.AUTO_CHECK_UPDATE] = settings.autoCheckUpdateEnabled
             prefs[Keys.LAST_UPDATE_CHECK] = settings.lastUpdateCheckMillis
             prefs[Keys.IGNORED_UPDATE_TAG] = settings.ignoredUpdateTag

@@ -1278,28 +1278,6 @@ fun AppearanceSecurityScreen(
                                 }
                             }
                         )
-
-                        CompactHairlineDivider(startIndent = 0.dp)
-
-                        CompactSwitchRow(
-                            title = "后台卡片隐私模糊",
-                            detail = "切到后台多任务时对界面做高斯模糊隐藏",
-                            checked = settings.hideRecentsPreviewEnabled,
-                            onCheckedChange = { checked ->
-                                viewModel.updateSettings { it.copy(hideRecentsPreviewEnabled = checked) }
-                            }
-                        )
-
-                        CompactHairlineDivider(startIndent = 0.dp)
-
-                        CompactSwitchRow(
-                            title = "禁止应用内截屏与录屏",
-                            detail = "开启期间禁止系统截屏与录屏（受 Android 系统限制，开启后后台卡片将显示为空白）",
-                            checked = settings.preventScreenshotEnabled,
-                            onCheckedChange = { checked ->
-                                viewModel.updateSettings { it.copy(preventScreenshotEnabled = checked) }
-                            }
-                        )
                     }
                 }
             }

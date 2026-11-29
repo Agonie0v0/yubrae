@@ -470,37 +470,8 @@ class CryptoAndBackupTest {
     }
 
     @Test
-    fun backupSerializer_encryptedBackupRoundTripsHideRecentsPreviewEnabled() = runTest {
+    fun backupSerializer_ignoresLegacyRemovedRecentsPrivacyFieldsInOldBackups() = runTest {
         val db = InMemorySyncDatabase()
-        db.settings = AppSettings(
-            hideRecentsPreviewEnabled = true,
-            biometricLockEnabled = true
-        )
-        val serializer = db.createSerializer()
-        val json = serializer.exportToJson()
-        val decoded = serializer.decodeFromJson(json)
-        assertTrue(decoded.settings.hideRecentsPreviewEnabled)
-
-        val passphrase = "RecentsPrivacyBackup#2026"
-        val encrypted = CryptoHelper.encryptString(json, passphrase)
-
-        db.clearAllTables()
-        db.settings = AppSettings(
-            hideRecentsPreviewEnabled = false,
-            biometricLockEnabled = false
-        )
-
-        val decryptedJson = CryptoHelper.decryptToString(encrypted, passphrase)
-        serializer.restoreFromJson(decryptedJson)
-
-        assertTrue(db.settings.hideRecentsPreviewEnabled)
-        assertTrue(db.settings.biometricLockEnabled)
-    }
-
-    @Test
-    fun backupSerializer_legacySnapshotWithoutHideRecentsPreviewDefaultsToFalse() = runTest {
-        val db = InMemorySyncDatabase()
-        db.settings = AppSettings(hideRecentsPreviewEnabled = true)
         val serializer = db.createSerializer()
 
         val legacyJson = """
@@ -510,19 +481,30 @@ class CryptoAndBackupTest {
               "appName": "Yubrae",
               "settings": {
                 "baseCurrency": "CNY",
-                "biometricLockEnabled": true
+                "privacyMaskEnabled": true,
+                "biometricLockEnabled": true,
+                "hideRecentsPreviewEnabled": true,
+                "preventScreenshotEnabled": true
               }
             }
         """.trimIndent()
 
         val decoded = serializer.decodeFromJson(legacyJson)
-        assertFalse(decoded.settings.hideRecentsPreviewEnabled)
-        assertFalse(
-            decoded.settings.applyOnto(AppSettings(hideRecentsPreviewEnabled = true)).hideRecentsPreviewEnabled
+        assertTrue(decoded.settings.privacyMaskEnabled)
+        assertTrue(decoded.settings.biometricLockEnabled)
+
+        val passphrase = "LegacyPrivacyBackup#2026"
+        val encrypted = CryptoHelper.encryptString(legacyJson, passphrase)
+        db.clearAllTables()
+        db.settings = AppSettings(
+            privacyMaskEnabled = false,
+            biometricLockEnabled = false
         )
 
-        serializer.restoreFromJson(legacyJson)
-        assertFalse(db.settings.hideRecentsPreviewEnabled)
+        val decryptedJson = CryptoHelper.decryptToString(encrypted, passphrase)
+        serializer.restoreFromJson(decryptedJson)
+
+        assertTrue(db.settings.privacyMaskEnabled)
         assertTrue(db.settings.biometricLockEnabled)
     }
 
