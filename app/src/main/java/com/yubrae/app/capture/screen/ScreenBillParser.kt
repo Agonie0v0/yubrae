@@ -243,9 +243,13 @@ class ScreenBillParser(
                         line.startsWith("$anchor ") || line.startsWith(anchor)
                 }
             }
-            val hasCartOrBrowseBlocker = lowerLines.any { line ->
-                CART_OR_BROWSE_BLOCKERS.any { line.contains(it) }
-            } || topLines.any { it == "全部订单" || it == "我的订单" }
+            val hasAlipayMethodCue = lowerLines.any { line ->
+                ALIPAY_FAMILY_METHOD_CUES.any { line.contains(it) }
+            }
+            val hasHardCartOrBrowseBlocker = hasHardCartOrShoppingBlocker(lowerLines) ||
+                topLines.any { it == "全部订单" || it == "我的订单" }
+            val hasStandaloneCartOnly = !hasHardCartOrBrowseBlocker &&
+                lowerLines.any { it.contains("购物车") }
             val hasUnpaidOrderCue = lowerLines.any { line ->
                 line.length <= 24 && (line == "待付款" || line == "等待买家付款" || line == "待支付" ||
                     line == "去支付" || line == "去付款")
@@ -256,9 +260,13 @@ class ScreenBillParser(
                     line == anchor || line.startsWith(anchor) || line.contains(anchor)
                 }
             }
+            val hasPopupCashierSignal = hasCashierAuthOrPopupAnchor ||
+                hasStrongCashierAction ||
+                (hasSoftCashierAnchor && hasAlipayMethodCue)
             val isStage1Cashier = when {
-                hasCartOrBrowseBlocker -> false
-                hasStage0SubmitOrConfirm && pkgLower in ECOMMERCE_AND_DELIVERY_PACKAGES -> hasCashierAuthOrPopupAnchor
+                hasHardCartOrBrowseBlocker -> false
+                hasStage0SubmitOrConfirm && pkgLower in ECOMMERCE_AND_DELIVERY_PACKAGES -> hasPopupCashierSignal
+                hasStandaloneCartOnly -> hasPopupCashierSignal
                 hasStrongCashierAction -> true
                 hasSoftCashierAnchor && !hasStage0SubmitOrConfirm && !hasUnpaidOrderCue -> true
                 else -> false
@@ -314,10 +322,13 @@ class ScreenBillParser(
             val hasSubmitOrConfirm = lowerLines.any { line ->
                 line.length <= 24 && (line.contains("提交订单") || line.contains("确认订单"))
             }
-            val hasCartOrProductOnlyBlocker = lowerLines.any { line ->
-                CART_OR_BROWSE_BLOCKERS.any { line.contains(it) }
+            if (hasHardCartOrShoppingBlocker(lowerLines)) return null
+            val hasStandaloneCartOnly = lowerLines.any { it.contains("购物车") }
+            val hasTakeoutOrCheckoutCue = lowerLines.any { line ->
+                line.contains("实付") || line.contains("合计") || line.contains("配送费") ||
+                    line.contains("打包费") || line.contains("淘宝闪购")
             }
-            if (hasCartOrProductOnlyBlocker && !hasSubmitOrConfirm) return null
+            if (hasStandaloneCartOnly && !hasSubmitOrConfirm && !hasTakeoutOrCheckoutCue) return null
             if (isMultiCardOrderList(lowerLines)) return null
 
             val orderInfo = extractOrderDetailMerchantAndGoods(lines, fields)
@@ -422,12 +433,13 @@ class ScreenBillParser(
         val fieldResult = extractFields(lines)
         val fields = fieldResult.fields
 
-        // 严守防误触：可见行严禁出现任何待付款/收银台/失败/取消/加购词
+        // 严守防误触：可见行严禁出现任何待付款/收银台/失败/取消/加购词及非孤立购物车拦截词
         val hasForbiddenMarker = lowerLines.any { line ->
             !IGNORED_HELP_EXCLUSIONS.any { line.contains(it) } &&
                 COMPLETION_FORBIDDEN_MARKERS.any { forbidden -> line.contains(forbidden) }
         }
-        if (hasForbiddenMarker) return null
+        if (hasForbiddenMarker || hasHardCartOrShoppingBlocker(lowerLines)) return null
+        val hasStandaloneCartIcon = lowerLines.any { it.contains("购物车") }
 
         // 严守防误触：排除聊天/服务号/账单列表/多卡片订单列表/已忽略状态
         if (isChatOrServiceFeedContext(snapshot.packageName, lowerLines, fields)) return null
@@ -456,6 +468,11 @@ class ScreenBillParser(
         val hasViewOrderButton = isEcommerce && lowerLines.any { line ->
             line.length <= 16 && (line == "查看订单" || line.startsWith("查看订单") || line.contains("查看订单"))
         }
+        val hasExplicitViewOrderDetailButton = isEcommerce && lowerLines.any { line ->
+            line.length <= 20 &&
+                !line.contains('?') && !line.contains('？') &&
+                EXPLICIT_VIEW_ORDER_DETAIL_PHRASES.any { line.contains(it) }
+        }
         val hasViewOrderPayCombo = hasViewOrderButton && lowerLines.any { line ->
             VIEW_ORDER_PAY_RESULT_COMPANIONS.any { line == it || line.startsWith(it) || line.contains(it) }
         }
@@ -464,6 +481,14 @@ class ScreenBillParser(
                 VIEW_ORDER_TAKEOUT_COMPANIONS.any { line == it || line.startsWith(it) || line.contains(it) }
             } || lines.any { ETA_DELIVERY_ANCHOR_REGEX.containsMatchIn(it) }
             )
+
+        if (hasStandaloneCartIcon &&
+            !hasEcommerceFulfillment &&
+            !hasEcommercePayResult &&
+            !hasExplicitViewOrderDetailButton
+        ) {
+            return null
+        }
 
         val resolvedKind: ScreenPageKind
         val isStrongPaidSignal: Boolean
@@ -478,6 +503,14 @@ class ScreenBillParser(
             }
             isWalletOrEmbeddedMsp && hasWalletPaySuccessPhrase -> {
                 resolvedKind = ScreenPageKind.PAY_SUCCESS
+                isStrongPaidSignal = true
+            }
+            hasExplicitViewOrderDetailButton -> {
+                resolvedKind = if (hasViewOrderTakeoutCombo) {
+                    ScreenPageKind.ORDER_DETAIL
+                } else {
+                    ScreenPageKind.PAY_SUCCESS
+                }
                 isStrongPaidSignal = true
             }
             hasViewOrderTakeoutCombo -> {
@@ -2794,6 +2827,7 @@ class ScreenBillParser(
     ): Pair<ScreenPageKind, String> {
         val visibleTopLines = visibleLowerLines.take(6)
         if (ECOMMERCE_HARD_BLOCKERS.any { blocker -> visibleLowerLines.any { it.contains(blocker) } } ||
+            hasHardCartOrShoppingBlocker(visibleLowerLines) ||
             visibleTopLines.any { it == "我的订单" }
         ) {
             return ScreenPageKind.UNKNOWN to "电商非已支付订单页不触发"
@@ -2855,7 +2889,10 @@ class ScreenBillParser(
             STRICT_PAY_RESULT_DONE_BUTTONS.any { line == it || line.startsWith("$it(") || line.startsWith("$it（") }
         }
         val hasEcommercePaySuccessAction = lowerLines.any { line ->
-            ECOMMERCE_PAY_SUCCESS_ACTION_WORDS.any { line == it || line.startsWith("$it(") || line.startsWith("$it（") }
+            ECOMMERCE_PAY_SUCCESS_ACTION_WORDS.any { line == it || line.startsWith("$it(") || line.startsWith("$it（") } ||
+                (line.length <= 20 &&
+                    !line.contains('?') && !line.contains('？') &&
+                    EXPLICIT_VIEW_ORDER_DETAIL_PHRASES.any { line.contains(it) })
         }
         val hasFulfillmentStatus = lowerLines.any { line ->
             ORDER_FULFILLMENT_STATUS_KEYWORDS.any { line.contains(it) }
@@ -3139,6 +3176,36 @@ class ScreenBillParser(
                 !IGNORED_HELP_EXCLUSIONS.any { line.contains(it) } &&
                 EXPLICIT_FAILURE_OR_CANCEL_MARKERS.any { line.contains(it) }
         }
+
+    private fun isStandaloneCartIconLine(lowerLine: String): Boolean {
+        val trimmed = lowerLine.trim()
+        return trimmed == "购物车" || STANDALONE_CART_ICON_REGEX.matches(trimmed)
+    }
+
+    private fun hasHardCartOrShoppingBlocker(lowerLines: List<String>): Boolean {
+        if (lowerLines.any { line -> HARD_SHOPPING_CART_OR_PRODUCT_BLOCKERS.any { line.contains(it) } }) {
+            return true
+        }
+        var hasStandaloneCart = false
+        var hasSelectAllOrManage = false
+        for (line in lowerLines) {
+            val trimmed = line.trim()
+            if (trimmed.contains("购物车")) {
+                if (!isStandaloneCartIconLine(trimmed)) {
+                    return true
+                }
+                hasStandaloneCart = true
+            }
+            if (trimmed == "全选" ||
+                trimmed.startsWith("全选") ||
+                trimmed == "管理" ||
+                trimmed == "批量管理"
+            ) {
+                hasSelectAllOrManage = true
+            }
+        }
+        return hasStandaloneCart && hasSelectAllOrManage
+    }
 
     private fun hasExplicitPaidOrFulfillmentStatus(
         lines: List<String>,
@@ -4433,7 +4500,8 @@ class ScreenBillParser(
             COMPLETION_FULFILLMENT_KEYWORDS.any {
                 lower == it || lower.startsWith("$it ") || lower.startsWith("$it，")
             } ||
-            ETA_DELIVERY_ANCHOR_REGEX.containsMatchIn(lower)
+            ETA_DELIVERY_ANCHOR_REGEX.containsMatchIn(lower) ||
+            isStandaloneCartIconLine(lower)
 
     private data class OrderDetailExtractedInfo(
         val merchant: String,
@@ -5654,6 +5722,8 @@ class ScreenBillParser(
             "回首页", "返回首页", "回到首页", "去首页", "首页", "返回上一页", "返回应用", "返回app",
             "返回微信", "返回支付宝", "返回淘宝", "回到商家", "继续逛逛", "我知道了", "知道了", "好的", "跳过",
             "下一步", "立即体验", "去看看", "查看订单", "查看进度", "查看账单详情", "支付完成", "付款完成",
+            "点击去查看订单详情", "点击查看订单详情", "去查看订单详情", "查看订单详情", "去查看订单",
+            "返回闪购", "回到闪购", "继续点餐", "再逛一逛", "去逛逛",
             "已完成", "关闭页面", "收起", "展开", "分享给好友", "保存图片", "再来一单",
             "去评价", "立即评价", "开发中", "加载中", "加载中..."
         )
@@ -5957,6 +6027,8 @@ class ScreenBillParser(
             "回首页", "返回首页", "回到首页", "去首页", "首页", "返回上一页", "返回应用", "返回app",
             "返回微信", "返回支付宝", "返回淘宝", "回到商家", "继续逛逛", "我知道了", "知道了", "好的", "跳过",
             "下一步", "立即体验", "去看看", "查看订单", "查看进度", "查看账单详情", "支付完成", "付款完成",
+            "点击去查看订单详情", "点击查看订单详情", "去查看订单详情", "查看订单详情", "去查看订单",
+            "返回闪购", "回到闪购", "继续点餐", "再逛一逛", "去逛逛", "下单完成", "订单已提交", "已下单",
             "已完成", "关闭页面", "收起", "展开", "分享给好友", "保存图片", "再来一单",
             "去评价", "立即评价", "开发中", "加载中", "加载中...",
             "待确认", "待收款", "待确认收款", "待确认收钱", "对方", "朋友", "发红包",
@@ -5965,7 +6037,7 @@ class ScreenBillParser(
             "去付款", "去支付", "去结算", "提交订单", "确认订单", "购物车", "加入购物车", "立即购买",
             "全部订单", "我的订单", "继续支付", "重新支付", "请输入支付密码", "输入支付密码",
             "指纹支付", "面容支付", "验证指纹", "刷脸支付", "支付宝安全支付", "安全支付",
-            "免密支付", "选择付款方式", "更换", "确认交易",
+            "免密支付", "立即免密支付", "扣款方式", "支付宝支付", "选择付款方式", "更换", "确认交易",
             "催单", "取消订单", "修改地址", "联系骑手", "联系骑士", "打赏骑手", "打赏骑士",
             "致电骑手", "致电骑士", "致电商家", "查看物流", "确认收货", "延长收货", "查看地图",
             "订单进度", "配送信息", "收货信息", "商品信息", "费用明细", "价格明细",
@@ -6088,6 +6160,8 @@ class ScreenBillParser(
             "回首页", "返回首页", "回到首页", "去首页", "首页", "返回上一页", "返回应用", "返回app",
             "返回微信", "返回支付宝", "返回淘宝", "回到商家", "继续逛逛", "我知道了", "知道了", "好的", "跳过",
             "下一步", "立即体验", "去看看", "查看订单", "查看进度", "查看账单详情", "支付完成", "付款完成",
+            "点击去查看订单详情", "点击查看订单详情", "去查看订单详情", "查看订单详情", "去查看订单",
+            "返回闪购", "回到闪购", "继续点餐", "再逛一逛", "去逛逛",
             "已完成", "关闭页面", "收起", "展开", "分享给好友", "保存图片", "再来一单",
             "去评价", "立即评价", "开发中", "加载中", "加载中...",
             "添加", "去添加", "点击添加", "请选择", "开关", "未设置", "暂无", "去设置", "删除账单",
@@ -6154,11 +6228,13 @@ class ScreenBillParser(
         private val ECOMMERCE_HARD_BLOCKERS = listOf(
             "加入购物车", "立即购买", "去结算", "提交订单", "立即下单",
             "待付款", "等待买家付款", "全部订单",
-            "待支付", "去支付", "去付款", "购物车", "确认订单"
+            "待支付", "去支付", "去付款", "确认订单"
         )
 
         private val ECOMMERCE_RECOMMENDATION_BOUNDARY_KEYWORDS = listOf(
-            "猜你喜欢", "为您推荐", "更多推荐", "好物推荐", "附近好店", "周边推荐"
+            "猜你喜欢", "为您推荐", "更多推荐", "好物推荐", "附近好店", "周边推荐",
+            "为你推荐", "附近推荐", "周边好店", "热销推荐", "精选推荐", "大家都在买",
+            "超值加购", "逛逛更多", "本店热销"
         )
 
         private val ECOMMERCE_PAY_SUCCESS_ACTION_WORDS = listOf(
@@ -6235,6 +6311,9 @@ class ScreenBillParser(
             "进店逛逛", "进入店铺", "联系骑手", "打赏骑手", "联系骑士", "打赏骑士",
             "致电骑手", "致电骑士", "致电商家", "催单", "取消订单", "查看进度", "查看地图",
             "返回首页", "回到首页", "继续逛逛", "返回淘宝", "查看订单",
+            "点击去查看订单详情", "点击查看订单详情", "去查看订单详情", "查看订单详情", "去查看订单",
+            "返回闪购", "回到闪购", "继续点餐", "再逛一逛", "去逛逛", "下单完成", "订单已提交", "已下单",
+            "免密支付", "立即免密支付", "扣款方式", "支付宝支付",
             "准时宝", "号码保护", "匿名购买",
             "退换无忧", "极速退款", "7天无理由", "假一赔十", "正品险", "坏果包赔", "买贵必赔",
             "提交订单", "确认订单", "去支付", "去付款", "立即支付", "立即付款", "立即下单",
@@ -6268,12 +6347,13 @@ class ScreenBillParser(
         private val CASHIER_STRONG_ACTION_ANCHORS = listOf(
             "确认付款", "立即付款", "确认支付", "请输入支付密码", "输入支付密码",
             "指纹支付", "面容支付", "验证指纹", "刷脸支付", "指纹验证", "面容验证",
-            "确认交易", "立即免密支付", "安全支付"
+            "确认交易", "立即免密支付", "免密支付", "安全支付"
         )
 
         private val CASHIER_AUTH_OR_POPUP_ANCHORS = listOf(
             "请输入支付密码", "输入支付密码", "指纹支付", "面容支付", "验证指纹", "刷脸支付",
-            "指纹验证", "面容验证", "付款详情"
+            "指纹验证", "面容验证", "付款详情",
+            "确认付款", "立即付款", "确认支付", "免密支付", "立即免密支付", "安全支付", "扣款方式"
         )
 
         private val CASHIER_SOFT_ANCHORS = listOf(
@@ -6284,9 +6364,15 @@ class ScreenBillParser(
             "提交订单", "确认订单", "去支付", "去付款", "立即支付", "立即付款", "待付款", "立即下单"
         )
 
-        private val CART_OR_BROWSE_BLOCKERS = listOf(
-            "加入购物车", "立即购买", "去结算", "购物车"
+        private val HARD_SHOPPING_CART_OR_PRODUCT_BLOCKERS = listOf(
+            "加入购物车", "立即购买", "去结算"
         )
+
+        private val EXPLICIT_VIEW_ORDER_DETAIL_PHRASES = listOf(
+            "点击去查看订单详情", "点击查看订单详情", "去查看订单详情", "查看订单详情", "去查看订单"
+        )
+
+        private val STANDALONE_CART_ICON_REGEX = Regex("^购物车\\s*[(（]?\\d+[)）]?$")
 
         private val EXPLICIT_FAILURE_OR_CANCEL_MARKERS = listOf(
             "支付失败", "付款失败", "交易失败", "扣款失败", "交易关闭", "订单已取消", "已取消", "已关闭"
@@ -6306,7 +6392,7 @@ class ScreenBillParser(
             "支付失败", "付款失败", "交易失败", "扣款失败",
             "交易关闭", "订单已取消", "已取消",
             "继续支付", "重新支付", "请输入支付密码", "输入支付密码",
-            "加入购物车", "立即购买", "去结算", "购物车"
+            "加入购物车", "立即购买", "去结算"
         )
 
         private val COMPLETION_PAY_SUCCESS_PHRASES = listOf(
@@ -6325,7 +6411,9 @@ class ScreenBillParser(
         )
 
         private val VIEW_ORDER_PAY_RESULT_COMPANIONS = listOf(
-            "返回首页", "回到首页", "继续逛逛", "返回淘宝"
+            "返回首页", "回到首页", "继续逛逛", "返回淘宝",
+            "返回闪购", "回到闪购", "继续点餐", "再逛一逛", "去逛逛",
+            "下单完成", "订单已提交", "已下单", "淘宝闪购"
         )
 
         private val VIEW_ORDER_TAKEOUT_COMPANIONS = listOf(
@@ -6335,7 +6423,9 @@ class ScreenBillParser(
         private val DIAGNOSTIC_STRONG_CUES = listOf(
             "付款成功", "支付成功", "下单成功", "确认付款", "立即付款", "确认支付", "立即支付",
             "请输入支付密码", "淘宝闪购", "等待商家接单", "待商家接单", "商家已接单", "商家备餐中",
-            "骑士", "骑手", "预计送达", "查看订单", "订单详情", "实付", "实付款"
+            "骑士", "骑手", "预计送达", "查看订单", "订单详情", "实付", "实付款",
+            "点击去查看订单详情", "查看订单详情", "去查看订单",
+            "扣款方式", "付款方式", "花呗", "支付宝支付", "免密支付"
         )
 
         private val CASHIER_PAY_BUTTON_AMOUNT_REGEX = Regex(

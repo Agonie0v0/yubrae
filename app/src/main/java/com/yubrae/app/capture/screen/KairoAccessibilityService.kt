@@ -55,6 +55,21 @@ class KairoAccessibilityService : AccessibilityService() {
         val pendingContext: PendingCheckoutContext?
     )
 
+    private data class PendingDiagnosticCandidate(
+        val snapshot: ScreenSnapshot,
+        val settings: AppSettings?,
+        val outcome: ScreenParseOutcome?,
+        val recordedPendingCheckout: PendingCheckoutContext?,
+        val isExplicitUnpaidOrFailed: Boolean
+    )
+
+    private data class PendingEmptyDiagnostic(
+        val expectedPackage: String,
+        val failReason: String,
+        val capturedAtMillis: Long,
+        val isDebugEnabled: Boolean
+    )
+
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val screenBillParser = ScreenBillParser()
     private val checkoutSessionTracker = CheckoutSessionTracker()
@@ -78,6 +93,14 @@ class KairoAccessibilityService : AccessibilityService() {
 
     @Volatile
     private var cachedContainer: AppContainer? = null
+
+    private val pendingDiagLock = Any()
+
+    @Volatile
+    private var pendingScanDiagnostic: PendingDiagnosticCandidate? = null
+
+    @Volatile
+    private var pendingEmptyDiagnostic: PendingEmptyDiagnostic? = null
 
     private val cacheLock = Any()
     private val recentPageCache = object : LinkedHashMap<String, Long>(256, 0.75f, true) {
@@ -109,6 +132,7 @@ class KairoAccessibilityService : AccessibilityService() {
         }
         activeScanPackage = ""
         dirtyContentWhileScanning = false
+        clearPendingDiagnostics()
         if (BuildConfig.DEBUG) {
             Log.i(TAG, "onServiceConnected: bound pkg=$packageName")
         }
@@ -175,6 +199,7 @@ class KairoAccessibilityService : AccessibilityService() {
             }
             if (ScreenBillParser.isBlockedChatOrFeedWindow(pkg, latestWindowClassName)) {
                 debugLog("event=WINDOW_STATE blocked pkg=$pkg cls=$latestWindowClassName")
+                flushPendingScanDiagnosticIfNeeded()
                 scanJob?.cancel()
                 synchronized(cacheLock) {
                     if (lastActivePackage == pkg) {
@@ -204,6 +229,7 @@ class KairoAccessibilityService : AccessibilityService() {
             CONTENT_OR_SCROLL_RETRY_DELAYS
         }
 
+        flushPendingScanDiagnosticIfNeeded()
         scanJob?.cancel()
         activeScanPackage = pkg
         dirtyContentWhileScanning = false
@@ -239,6 +265,7 @@ class KairoAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         scanJob?.cancel()
+        clearPendingDiagnostics()
         checkoutSessionTracker.reset()
         serviceScope.cancel()
         super.onDestroy()
@@ -257,6 +284,7 @@ class KairoAccessibilityService : AccessibilityService() {
         val settings = runSuspendCatching { container.settingsStore.getSnapshot() }.getOrNull()
         if (settings != null && !settings.accessibilityCaptureEnabled) {
             debugLog("attempt=$attempt pkg=$expectedPackage -> accessibilityCaptureEnabled=false")
+            clearPendingDiagnostics()
             return ScanAttemptOutcome.EXPLICITLY_IGNORED
         }
 
@@ -264,38 +292,75 @@ class KairoAccessibilityService : AccessibilityService() {
         val snapshot = captureResult.snapshot
         if (snapshot == null) {
             debugLog("attempt=$attempt pkg=$expectedPackage -> snapshot null (${captureResult.failReason})")
-            if (isFinalAttempt && settings?.accessibilityDiagnosticCaptureEnabled == true) {
-                dispatchEmptySnapshotDiagnosticLog(
-                    expectedPackage = expectedPackage,
-                    failReason = captureResult.failReason,
-                    capturedAtMillis = System.currentTimeMillis()
+            val nowMillis = System.currentTimeMillis()
+            val isDebugEnabled = settings?.accessibilityDiagnosticCaptureEnabled == true
+            val shouldTrackEmptyDiag = isDebugEnabled || (
+                checkoutSessionTracker.hasActivePendingCheckout(nowMillis) &&
+                    (expectedPackage == PKG_ALIPAY || expectedPackage == PKG_TAOBAO)
                 )
+            if (shouldTrackEmptyDiag) {
+                if (isFinalAttempt) {
+                    clearPendingEmptyDiagnostic()
+                    dispatchEmptySnapshotDiagnosticLog(
+                        expectedPackage = expectedPackage,
+                        failReason = captureResult.failReason,
+                        capturedAtMillis = nowMillis,
+                        isDebugEnabled = isDebugEnabled
+                    )
+                    takePendingScanDiagnostic()?.let { dispatchPendingDiagnosticCandidate(it) }
+                } else {
+                    currentCoroutineContext().ensureActive()
+                    synchronized(pendingDiagLock) {
+                        pendingEmptyDiagnostic = PendingEmptyDiagnostic(
+                            expectedPackage = expectedPackage,
+                            failReason = captureResult.failReason,
+                            capturedAtMillis = nowMillis,
+                            isDebugEnabled = isDebugEnabled
+                        )
+                    }
+                }
+            } else if (isFinalAttempt) {
+                clearPendingEmptyDiagnostic()
+                takePendingScanDiagnostic()?.let { dispatchPendingDiagnosticCandidate(it) }
             }
             return ScanAttemptOutcome.NOT_READY_OR_UNKNOWN
         }
         if (ScreenBillParser.isBlockedChatOrFeedWindow(snapshot.packageName, snapshot.className)) {
             debugLog("attempt=$attempt pkg=${snapshot.packageName} cls=${snapshot.className} -> blocked chat/feed window")
+            clearPendingDiagnostics()
             return ScanAttemptOutcome.EXPLICITLY_IGNORED
         }
+        clearPendingEmptyDiagnostic()
 
         // 1. 先更新「提交订单 / 收银台」状态机（绝不在收银台阶段落账）
-        val isExplicitUnpaidOrFailed = screenBillParser.isExplicitUnpaidOrFailedScreen(snapshot)
+        // 先提取收银台上下文；若命中 Stage 1 优先认定为活跃收银台，防止底层页面残留「待付款/继续支付」清空正在支付的弹窗上下文
+        val extractedPending = screenBillParser.extractPendingCheckout(snapshot)
+        var isExplicitUnpaidOrFailed = false
         var recordedPendingCheckout: PendingCheckoutContext? = null
-        if (isExplicitUnpaidOrFailed) {
-            checkoutSessionTracker.markExplicitCancelOrUnpaid(snapshot.capturedAtMillis)
-            debugLog("attempt=$attempt pkg=${snapshot.packageName} -> explicit unpaid/failed, cleared pending checkout")
-        } else {
-            val extractedPending = screenBillParser.extractPendingCheckout(snapshot)
-            if (extractedPending != null) {
-                if (extractedPending.isCashierStage && captureResult.companionStage0Context != null) {
+        when {
+            extractedPending != null && extractedPending.isCashierStage -> {
+                if (captureResult.companionStage0Context != null) {
                     checkoutSessionTracker.recordCheckout(captureResult.companionStage0Context)
                 }
                 checkoutSessionTracker.recordCheckout(extractedPending)
                 recordedPendingCheckout = extractedPending
                 debugLog(
                     "attempt=$attempt pkg=${snapshot.packageName} -> recorded pending checkout " +
-                        "stage=${if (extractedPending.isCashierStage) 1 else 0} " +
-                        "amount=${extractedPending.origAmountMicros} merchant=${extractedPending.merchant} " +
+                        "stage=1 amount=${extractedPending.origAmountMicros} merchant=${extractedPending.merchant} " +
+                        "pay=${extractedPending.paymentMethodText}"
+                )
+            }
+            screenBillParser.isExplicitUnpaidOrFailedScreen(snapshot) -> {
+                isExplicitUnpaidOrFailed = true
+                checkoutSessionTracker.markExplicitCancelOrUnpaid(snapshot.capturedAtMillis)
+                debugLog("attempt=$attempt pkg=${snapshot.packageName} -> explicit unpaid/failed, cleared pending checkout")
+            }
+            extractedPending != null -> {
+                checkoutSessionTracker.recordCheckout(extractedPending)
+                recordedPendingCheckout = extractedPending
+                debugLog(
+                    "attempt=$attempt pkg=${snapshot.packageName} -> recorded pending checkout " +
+                        "stage=0 amount=${extractedPending.origAmountMicros} merchant=${extractedPending.merchant} " +
                         "pay=${extractedPending.paymentMethodText}"
                 )
             }
@@ -318,15 +383,14 @@ class KairoAccessibilityService : AccessibilityService() {
                 "attempt=$attempt pkg=${snapshot.packageName} cls=${snapshot.className} " +
                     "lines=${snapshot.texts.size} -> UNKNOWN sample=[$sample]"
             )
-            if (isFinalAttempt) {
-                recordFinalDiagnosticLogsIfNeeded(
-                    snapshot = snapshot,
-                    settings = settings,
-                    outcome = null,
-                    recordedPendingCheckout = recordedPendingCheckout,
-                    isExplicitUnpaidOrFailed = isExplicitUnpaidOrFailed
-                )
-            }
+            handleNotReadyDiagnostic(
+                snapshot = snapshot,
+                settings = settings,
+                outcome = null,
+                recordedPendingCheckout = recordedPendingCheckout,
+                isExplicitUnpaidOrFailed = isExplicitUnpaidOrFailed,
+                isFinalAttempt = isFinalAttempt
+            )
             clearLastActiveTracking(snapshot.packageName)
             return ScanAttemptOutcome.NOT_READY_OR_UNKNOWN
         }
@@ -335,6 +399,7 @@ class KairoAccessibilityService : AccessibilityService() {
             (pendingCompletionSignal == null || !isPageKindEnabled(pendingCompletionSignal.pageKind, settings))
         ) {
             debugLog("attempt=$attempt pkg=${snapshot.packageName} -> $quickKind disabled")
+            clearPendingDiagnostics()
             return ScanAttemptOutcome.EXPLICITLY_IGNORED
         }
 
@@ -350,14 +415,15 @@ class KairoAccessibilityService : AccessibilityService() {
             SAME_PAGE_COOLDOWN_MILLIS
         }
         if (pendingCompletionSignal == null) {
-            synchronized(cacheLock) {
-                if (lastActivePackage == snapshot.packageName &&
+            val isRawCached = synchronized(cacheLock) {
+                lastActivePackage == snapshot.packageName &&
                     lastActiveRawKey == rawKey &&
                     (snapshot.capturedAtMillis - lastActiveRawAt) < rawCooldownMillis
-                ) {
-                    debugLog("attempt=$attempt pkg=${snapshot.packageName} kind=$effectiveQuickKind -> RAW_CACHED")
-                    return ScanAttemptOutcome.DISPATCHED_OR_CACHED
-                }
+            }
+            if (isRawCached) {
+                debugLog("attempt=$attempt pkg=${snapshot.packageName} kind=$effectiveQuickKind -> RAW_CACHED")
+                clearPendingDiagnostics()
+                return ScanAttemptOutcome.DISPATCHED_OR_CACHED
             }
         }
 
@@ -407,6 +473,7 @@ class KairoAccessibilityService : AccessibilityService() {
                     "attempt=$attempt pkg=${snapshot.packageName} -> checkout completion " +
                         "${pendingCompletionSignal.pageKind} disabled"
                 )
+                clearPendingDiagnostics()
                 return ScanAttemptOutcome.EXPLICITLY_IGNORED
             }
             val confirmedOutcome = checkoutSessionTracker.consumeIfConfirmed(
@@ -428,15 +495,14 @@ class KairoAccessibilityService : AccessibilityService() {
         }
 
         if (outcome.pageKind == ScreenPageKind.UNKNOWN) {
-            if (isFinalAttempt) {
-                recordFinalDiagnosticLogsIfNeeded(
-                    snapshot = snapshot,
-                    settings = settings,
-                    outcome = outcome,
-                    recordedPendingCheckout = recordedPendingCheckout,
-                    isExplicitUnpaidOrFailed = isExplicitUnpaidOrFailed
-                )
-            }
+            handleNotReadyDiagnostic(
+                snapshot = snapshot,
+                settings = settings,
+                outcome = outcome,
+                recordedPendingCheckout = recordedPendingCheckout,
+                isExplicitUnpaidOrFailed = isExplicitUnpaidOrFailed,
+                isFinalAttempt = isFinalAttempt
+            )
             if (quickKind == ScreenPageKind.UNKNOWN) {
                 clearLastActiveTracking(snapshot.packageName)
             }
@@ -445,6 +511,7 @@ class KairoAccessibilityService : AccessibilityService() {
         }
         if (!isPageKindEnabled(outcome.pageKind, settings)) {
             debugLog("attempt=$attempt pkg=${snapshot.packageName} -> ${outcome.pageKind} disabled (post-parse)")
+            clearPendingDiagnostics()
             return ScanAttemptOutcome.EXPLICITLY_IGNORED
         }
         if (outcome.ignoredReason.isNotBlank() && outcome.draft == null && !outcome.shouldFallbackToLlm) {
@@ -456,19 +523,19 @@ class KairoAccessibilityService : AccessibilityService() {
                     outcome = outcome
                 )
             }
+            clearPendingDiagnostics()
             return ScanAttemptOutcome.EXPLICITLY_IGNORED
         }
         if (outcome.draft == null && !outcome.shouldFallbackToLlm) {
             debugLog("attempt=$attempt pkg=${snapshot.packageName} kind=${outcome.pageKind} -> draft null")
-            if (isFinalAttempt) {
-                recordFinalDiagnosticLogsIfNeeded(
-                    snapshot = snapshot,
-                    settings = settings,
-                    outcome = outcome,
-                    recordedPendingCheckout = recordedPendingCheckout,
-                    isExplicitUnpaidOrFailed = isExplicitUnpaidOrFailed
-                )
-            }
+            handleNotReadyDiagnostic(
+                snapshot = snapshot,
+                settings = settings,
+                outcome = outcome,
+                recordedPendingCheckout = recordedPendingCheckout,
+                isExplicitUnpaidOrFailed = isExplicitUnpaidOrFailed,
+                isFinalAttempt = isFinalAttempt
+            )
             return ScanAttemptOutcome.NOT_READY_OR_UNKNOWN
         }
 
@@ -483,9 +550,11 @@ class KairoAccessibilityService : AccessibilityService() {
 
         if (!tryAcquireDispatchSlot(snapshot.packageName, dedupKey, rawKey, snapshot.capturedAtMillis, cooldownMillis)) {
             debugLog("attempt=$attempt pkg=${snapshot.packageName} kind=${outcome.pageKind} -> CACHED($dedupKey)")
+            clearPendingDiagnostics()
             return ScanAttemptOutcome.DISPATCHED_OR_CACHED
         }
 
+        clearPendingDiagnostics()
         debugLog(
             "attempt=$attempt pkg=${snapshot.packageName} kind=${outcome.pageKind} " +
                 "lines=${snapshot.texts.size} order=${outcome.orderNo} -> DISPATCH"
@@ -598,6 +667,99 @@ class KairoAccessibilityService : AccessibilityService() {
         }
     }
 
+    private suspend fun handleNotReadyDiagnostic(
+        snapshot: ScreenSnapshot,
+        settings: AppSettings?,
+        outcome: ScreenParseOutcome?,
+        recordedPendingCheckout: PendingCheckoutContext?,
+        isExplicitUnpaidOrFailed: Boolean,
+        isFinalAttempt: Boolean
+    ) {
+        if (isFinalAttempt || (recordedPendingCheckout != null && recordedPendingCheckout.isCashierStage)) {
+            clearPendingScanDiagnostic()
+            recordFinalDiagnosticLogsIfNeeded(
+                snapshot = snapshot,
+                settings = settings,
+                outcome = outcome,
+                recordedPendingCheckout = recordedPendingCheckout,
+                isExplicitUnpaidOrFailed = isExplicitUnpaidOrFailed
+            )
+            return
+        }
+        val shouldStage = recordedPendingCheckout != null ||
+            isExplicitUnpaidOrFailed ||
+            settings?.accessibilityDiagnosticCaptureEnabled == true ||
+            screenBillParser.shouldRecordDiagnosticLog(snapshot, outcome?.ignoredReason.orEmpty())
+        if (shouldStage) {
+            currentCoroutineContext().ensureActive()
+            synchronized(pendingDiagLock) {
+                pendingScanDiagnostic = PendingDiagnosticCandidate(
+                    snapshot = snapshot,
+                    settings = settings,
+                    outcome = outcome,
+                    recordedPendingCheckout = recordedPendingCheckout,
+                    isExplicitUnpaidOrFailed = isExplicitUnpaidOrFailed
+                )
+            }
+        }
+    }
+
+    private fun clearPendingDiagnostics() {
+        synchronized(pendingDiagLock) {
+            pendingScanDiagnostic = null
+            pendingEmptyDiagnostic = null
+        }
+    }
+
+    private fun clearPendingScanDiagnostic() {
+        synchronized(pendingDiagLock) {
+            pendingScanDiagnostic = null
+        }
+    }
+
+    private fun clearPendingEmptyDiagnostic() {
+        synchronized(pendingDiagLock) {
+            pendingEmptyDiagnostic = null
+        }
+    }
+
+    private fun takePendingScanDiagnostic(): PendingDiagnosticCandidate? =
+        synchronized(pendingDiagLock) {
+            pendingScanDiagnostic.also { pendingScanDiagnostic = null }
+        }
+
+    private fun dispatchPendingDiagnosticCandidate(candidate: PendingDiagnosticCandidate) {
+        recordFinalDiagnosticLogsIfNeeded(
+            snapshot = candidate.snapshot,
+            settings = candidate.settings,
+            outcome = candidate.outcome,
+            recordedPendingCheckout = candidate.recordedPendingCheckout,
+            isExplicitUnpaidOrFailed = candidate.isExplicitUnpaidOrFailed
+        )
+    }
+
+    private fun flushPendingScanDiagnosticIfNeeded() {
+        val candidate: PendingDiagnosticCandidate?
+        val emptyDiag: PendingEmptyDiagnostic?
+        synchronized(pendingDiagLock) {
+            candidate = pendingScanDiagnostic
+            emptyDiag = pendingEmptyDiagnostic
+            pendingScanDiagnostic = null
+            pendingEmptyDiagnostic = null
+        }
+        if (candidate != null) {
+            dispatchPendingDiagnosticCandidate(candidate)
+        }
+        if (emptyDiag != null) {
+            dispatchEmptySnapshotDiagnosticLog(
+                expectedPackage = emptyDiag.expectedPackage,
+                failReason = emptyDiag.failReason,
+                capturedAtMillis = emptyDiag.capturedAtMillis,
+                isDebugEnabled = emptyDiag.isDebugEnabled
+            )
+        }
+    }
+
     private fun recordFinalDiagnosticLogsIfNeeded(
         snapshot: ScreenSnapshot,
         settings: AppSettings?,
@@ -651,7 +813,10 @@ class KairoAccessibilityService : AccessibilityService() {
             return
         }
 
-        if (screenBillParser.shouldRecordDiagnosticLog(snapshot, probeReason)) {
+        if (recordedPendingCheckout != null ||
+            isExplicitUnpaidOrFailed ||
+            screenBillParser.shouldRecordDiagnosticLog(snapshot, probeReason)
+        ) {
             val diagPageKind = if ((outcome?.pageKind == ScreenPageKind.BILL_DETAIL ||
                     isExplicitWeChatP2pDetail ||
                     screenBillParser.hasStrongBillDetailAnchors(snapshot)) &&
@@ -753,7 +918,8 @@ class KairoAccessibilityService : AccessibilityService() {
     private fun dispatchEmptySnapshotDiagnosticLog(
         expectedPackage: String,
         failReason: String,
-        capturedAtMillis: Long
+        capturedAtMillis: Long,
+        isDebugEnabled: Boolean
     ) {
         val cleanFailReason = failReason.trim().ifBlank { "collected=0" }
         val clsLabel = if (latestWindowPackage == expectedPackage && latestWindowClassName.isNotBlank()) {
@@ -762,31 +928,56 @@ class KairoAccessibilityService : AccessibilityService() {
             "<empty>"
         }
         val pendingSummary = formatPendingCheckoutSummary(capturedAtMillis)
-        val dedupKey = "DIAG_EMPTY:$expectedPackage:$clsLabel:$cleanFailReason"
-        if (!tryAcquireDiagnosticSlot(dedupKey, capturedAtMillis, DIAG_DEBUG_COOLDOWN_MILLIS)) {
+        val cooldownMillis = if (isDebugEnabled) {
+            DIAG_DEBUG_COOLDOWN_MILLIS
+        } else {
+            SAME_PAGE_COOLDOWN_MILLIS
+        }
+        val dedupKey = if (isDebugEnabled) {
+            "DIAG_EMPTY:$expectedPackage:$clsLabel:$cleanFailReason"
+        } else {
+            "DIAG_EMPTY_AUTO:$expectedPackage:$clsLabel"
+        }
+        if (!tryAcquireDiagnosticSlot(dedupKey, capturedAtMillis, cooldownMillis)) {
             return
         }
-        val diagSummary = buildString {
-            append("[diag-debug pkg=").append(expectedPackage)
-                .append(" cls=").append(clsLabel)
-                .append(" vis=0/0 pending=").append(pendingSummary)
-                .append("]\n")
-            append("无障碍未采集到有效节点（可能受安全窗口标记或延迟加载限制）：").append(cleanFailReason)
-        }.take(1200)
+        val diagSummary = if (isDebugEnabled) {
+            buildString {
+                append("[diag-debug pkg=").append(expectedPackage)
+                    .append(" cls=").append(clsLabel)
+                    .append(" vis=0/0 pending=").append(pendingSummary)
+                    .append("]\n")
+                append("无障碍未采集到有效节点（可能受安全窗口标记或延迟加载限制）：").append(cleanFailReason)
+            }.take(1200)
+        } else {
+            buildString {
+                append("[diag pkg=").append(expectedPackage)
+                    .append(" cls=").append(clsLabel)
+                    .append(" vis=0/0 pending=").append(pendingSummary)
+                    .append(" reason=").append(EMPTY_SECURE_WINDOW_REASON)
+                    .append("]\n")
+                append(EMPTY_SECURE_WINDOW_REASON).append("：").append(cleanFailReason)
+            }.take(1200)
+        }
         val emptySnapshot = ScreenSnapshot(
             packageName = expectedPackage,
             className = clsLabel,
             texts = emptyList(),
             capturedAtMillis = capturedAtMillis
         )
+        val ignoredReason = if (isDebugEnabled) {
+            "[diag-debug] 节点采集为空 ($cleanFailReason, cls=$clsLabel, pending=$pendingSummary)"
+        } else {
+            "[diag] $EMPTY_SECURE_WINDOW_REASON ($cleanFailReason, pkg=$expectedPackage, cls=$clsLabel, pending=$pendingSummary)"
+        }
         val diagOutcome = ScreenParseOutcome(
             pageKind = ScreenPageKind.UNKNOWN,
             draft = null,
             summaryText = diagSummary,
             shouldFallbackToLlm = false,
-            ignoredReason = "[diag-debug] 节点采集为空 ($cleanFailReason, cls=$clsLabel, pending=$pendingSummary)"
+            ignoredReason = ignoredReason
         )
-        debugLog("diag-empty log DISPATCH pkg=$expectedPackage cls=$clsLabel fail=$cleanFailReason")
+        debugLog("diag-empty log DISPATCH debug=$isDebugEnabled pkg=$expectedPackage cls=$clsLabel fail=$cleanFailReason")
         serviceScope.launch {
             try {
                 CaptureRuntimeHelper.orchestratorOrNull(applicationContext)
@@ -1309,6 +1500,10 @@ class KairoAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val TAG = "KairoA11y"
+        private const val PKG_ALIPAY = "com.eg.android.AlipayGphone"
+        private const val PKG_TAOBAO = "com.taobao.taobao"
+        private const val EMPTY_SECURE_WINDOW_REASON =
+            "支付或结账窗口节点采集为空（可能受系统安全窗口 FLAG_SECURE 限制）"
         private val WINDOW_STATE_RETRY_DELAYS = longArrayOf(60L, 220L, 500L, 900L, 1500L)
         private val CONTENT_OR_SCROLL_RETRY_DELAYS = longArrayOf(60L, 260L, 650L)
         private const val TRAILING_RESCAN_DELAY_MS = 180L

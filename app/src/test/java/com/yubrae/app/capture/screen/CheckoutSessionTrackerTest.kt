@@ -454,7 +454,7 @@ class CheckoutSessionTrackerTest {
             assertNull(tracker.consumeIfConfirmed(lateSnapshot, signal, parser, aliases, accounts, categories))
         }
 
-        // 4. 无 Stage 1 的免密 Stage 0：20 秒内且强信号放行；弱信号或超 20 秒均拦截
+        // 4. 无 Stage 1 的免密 Stage 0：35 秒内且强信号放行；弱信号或超 35 秒均拦截
         run {
             val tracker = CheckoutSessionTracker()
             val stage0 = PendingCheckoutContext(
@@ -479,17 +479,17 @@ class CheckoutSessionTrackerTest {
             assertFalse(weakSignal.isStrongPaidSignal)
             assertNull(tracker.consumeIfConfirmed(weakSnapshot, weakSignal, parser, aliases, accounts, categories))
 
-            // 超过 20 秒但未到 60 秒：不满足免密直接确认窗口（20s）
+            // 超过 35 秒但未到 60 秒：不满足免密直接确认窗口（35s）
             val lateStrongSnapshot = ScreenSnapshot(
                 packageName = "com.taobao.taobao",
                 className = "PaySuccessActivity",
                 texts = listOf("支付成功", "查看订单", "返回首页"),
-                capturedAtMillis = baseTime + 25_000L
+                capturedAtMillis = baseTime + 35_001L
             )
             val strongSignal = parser.detectCheckoutCompletionSignal(lateStrongSnapshot)!!
             assertNull(tracker.consumeIfConfirmed(lateStrongSnapshot, strongSignal, parser, aliases, accounts, categories))
 
-            // 20 秒内 + 明确支付成功强信号 -> 正常免密确认
+            // 35 秒内 + 明确支付成功强信号 -> 正常免密确认
             val timelyStrongSnapshot = lateStrongSnapshot.copy(capturedAtMillis = baseTime + 8_000L)
             val outcome = tracker.consumeIfConfirmed(timelyStrongSnapshot, strongSignal, parser, aliases, accounts, categories)
             assertNotNull(outcome)
@@ -546,5 +546,223 @@ class CheckoutSessionTrackerTest {
         }
         assertEquals(1, successCount.get())
         assertFalse(tracker.hasActivePendingCheckout(baseTime + 3_000L))
+    }
+
+    @Test
+    fun completesTaobaoEmbeddedAlipayPopupWithIsolatedCartAndViewOrderDetailButton() {
+        val baseTime = 1_732_850_000_000L
+        val tracker = CheckoutSessionTracker()
+
+        // 1. Stage 0：淘宝闪购确认订单页（含孤立购物车图标）
+        val stage0Snapshot = ScreenSnapshot(
+            packageName = "com.taobao.taobao",
+            className = "com.taobao.order.ConfirmOrderActivity",
+            texts = listOf(
+                "淘宝闪购",
+                "确认订单",
+                "书亦烧仙草(蔡家店) >",
+                "烧仙草大杯 x1",
+                "打包费 ¥1.00",
+                "配送费 ¥2.00",
+                "实付 ¥22.50",
+                "提交订单",
+                "购物车"
+            ),
+            capturedAtMillis = baseTime
+        )
+        val stage0 = parser.extractPendingCheckout(stage0Snapshot)
+        assertNotNull(stage0)
+        assertFalse(stage0!!.isCashierStage)
+        tracker.recordCheckout(stage0)
+
+        // 2. Stage 1：淘宝同包名内嵌支付宝弹窗（含底层 提交订单/确认订单/孤立 购物车 + 上层弹窗 ¥18.50、已优惠 ¥4.00、花呗、确认付款）
+        val embeddedStage1Snapshot = ScreenSnapshot(
+            packageName = "com.taobao.taobao",
+            className = "com.taobao.tao.TBMainActivity",
+            texts = listOf(
+                "提交订单",
+                "确认订单",
+                "购物车",
+                "¥18.50",
+                "已优惠 ¥4.00",
+                "花呗",
+                "确认付款"
+            ),
+            capturedAtMillis = baseTime + 3_000L
+        )
+        val stage1 = parser.extractPendingCheckout(embeddedStage1Snapshot)
+        assertNotNull(stage1)
+        assertTrue(stage1!!.isCashierStage)
+        assertEquals(MoneyAmount.parseToMicros("18.50"), stage1.origAmountMicros)
+        assertEquals(MoneyAmount.parseToMicros("4.00"), stage1.discountAmountMicros)
+        assertEquals("花呗", stage1.paymentMethodText)
+        tracker.recordCheckout(stage1)
+
+        // 3. 付款后淘宝闪购刷新为仅含「淘宝闪购 + 点击去查看订单详情 + 底部 为你推荐 / 加入购物车」
+        val postPaySnapshot = ScreenSnapshot(
+            packageName = "com.taobao.taobao",
+            className = "com.taobao.order.PayResultActivity",
+            texts = listOf(
+                "淘宝闪购",
+                "点击去查看订单详情",
+                "购物车",
+                "为你推荐",
+                "蜜雪冰城(观音桥店)",
+                "¥12.00",
+                "加入购物车"
+            ),
+            capturedAtMillis = baseTime + 7_000L
+        )
+        // 无活跃会话时单帧不独立落账
+        assertEquals(ScreenPageKind.UNKNOWN, parser.parse(postPaySnapshot, aliases, accounts, categories).pageKind)
+
+        val signal = parser.detectCheckoutCompletionSignal(postPaySnapshot)
+        assertNotNull(signal)
+        assertTrue(signal!!.isStrongPaidSignal)
+        assertEquals(ScreenPageKind.PAY_SUCCESS, signal.pageKind)
+
+        val outcome = tracker.consumeIfConfirmed(postPaySnapshot, signal, parser, aliases, accounts, categories)
+        assertNotNull(outcome)
+        val draft = outcome!!.draft!!
+        assertEquals(TransactionType.EXPENSE, draft.type)
+        assertEquals(MoneyAmount.parseToMicros("18.50"), draft.origAmountMicros)
+        assertEquals("书亦烧仙草(蔡家店)", draft.merchant)
+        assertEquals("外卖", draft.categoryName)
+        assertEquals(huabeiAccountId, draft.accountId)
+        assertEquals("SCREEN_CHECKOUT_CONFIRMED", draft.parserUsed)
+        assertTrue(draft.tags.contains("淘宝"))
+        assertTrue("Expected goods in note, got: ${draft.note}", draft.note.contains("烧仙草大杯"))
+        assertTrue("Expected 花呗 in note, got: ${draft.note}", draft.note.contains("花呗"))
+        assertTrue("Expected 已优惠4.00 in note, got: ${draft.note}", draft.note.contains("已优惠4.00"))
+
+        // 一次性消费验证：重复触发不再落账
+        assertFalse(tracker.hasActivePendingCheckout(baseTime + 7_500L))
+        assertNull(tracker.consumeIfConfirmed(postPaySnapshot.copy(capturedAtMillis = baseTime + 8_000L), signal, parser, aliases, accounts, categories))
+    }
+
+    @Test
+    fun fallsBackSafelyOnStage0After25SecondsWhenCashierBlockedByFlagSecure() {
+        val baseTime = 1_732_860_000_000L
+        val tracker = CheckoutSessionTracker()
+
+        val stage0Snapshot = ScreenSnapshot(
+            packageName = "com.taobao.taobao",
+            className = "com.taobao.order.ConfirmOrderActivity",
+            texts = listOf(
+                "淘宝闪购",
+                "确认订单",
+                "书亦烧仙草(蔡家店) >",
+                "烧仙草大杯 x1",
+                "打包费 ¥1.00",
+                "配送费 ¥2.00",
+                "已优惠 ¥4.00",
+                "实付 ¥18.50",
+                "提交订单"
+            ),
+            capturedAtMillis = baseTime
+        )
+        val stage0 = parser.extractPendingCheckout(stage0Snapshot)!!
+        assertFalse(stage0.isCashierStage)
+        tracker.recordCheckout(stage0)
+
+        // 模拟支付宝收银台受 FLAG_SECURE 限制无 Stage 1，25 秒后回到仅含「点击去查看订单详情」的淘宝闪购页
+        val returnSnapshot = ScreenSnapshot(
+            packageName = "com.taobao.taobao",
+            className = "com.taobao.order.PayResultActivity",
+            texts = listOf(
+                "淘宝闪购",
+                "点击去查看订单详情",
+                "为你推荐",
+                "爆款零食大礼包",
+                "¥29.90",
+                "加入购物车"
+            ),
+            capturedAtMillis = baseTime + 25_000L
+        )
+        val signal = parser.detectCheckoutCompletionSignal(returnSnapshot)
+        assertNotNull(signal)
+        assertTrue(signal!!.isStrongPaidSignal)
+
+        val outcome = tracker.consumeIfConfirmed(returnSnapshot, signal, parser, aliases, accounts, categories)
+        assertNotNull(outcome)
+        val draft = outcome!!.draft!!
+        assertEquals(MoneyAmount.parseToMicros("18.50"), draft.origAmountMicros)
+        assertEquals("书亦烧仙草(蔡家店)", draft.merchant)
+        assertEquals("外卖", draft.categoryName)
+        assertEquals("SCREEN_CHECKOUT_CONFIRMED", draft.parserUsed)
+        assertTrue(draft.note.contains("烧仙草大杯"))
+        assertTrue(draft.note.contains("已优惠4.00"))
+
+        // 一次性消费且不再重复
+        assertFalse(tracker.hasActivePendingCheckout(baseTime + 25_500L))
+        assertNull(tracker.consumeIfConfirmed(returnSnapshot.copy(capturedAtMillis = baseTime + 26_000L), signal, parser, aliases, accounts, categories))
+    }
+
+    @Test
+    fun blocksRealCartProductDetailUnpaidAndCancelledPagesWithZeroMisfires() {
+        val baseTime = 1_732_870_000_000L
+
+        val activeStage1 = PendingCheckoutContext(
+            sourcePackage = "com.taobao.taobao",
+            merchant = "书亦烧仙草(蔡家店)",
+            origAmountMicros = MoneyAmount.parseToMicros("18.50")!!,
+            paymentMethodText = "花呗",
+            isTakeout = true,
+            capturedAtMillis = baseTime,
+            isCashierStage = true
+        )
+
+        // 1. 真实淘宝购物车页（购物车 + 全选 + 去结算）
+        val cartSnapshot = ScreenSnapshot(
+            packageName = "com.taobao.taobao",
+            className = "com.taobao.cart.CartActivity",
+            texts = listOf("购物车", "全选", "管理", "书亦烧仙草(蔡家店)", "实付 ¥18.50", "去结算"),
+            capturedAtMillis = baseTime + 2_000L
+        )
+        assertNull(parser.extractPendingCheckout(cartSnapshot))
+        assertNull(parser.detectCheckoutCompletionSignal(cartSnapshot))
+        assertEquals(ScreenPageKind.UNKNOWN, parser.parse(cartSnapshot, aliases, accounts, categories).pageKind)
+
+        // 2. 商品详情页（加入购物车 + 立即购买）
+        val productSnapshot = ScreenSnapshot(
+            packageName = "com.taobao.taobao",
+            className = "com.taobao.detail.ProductDetailActivity",
+            texts = listOf("书亦烧仙草团购券", "¥18.50", "加入购物车", "立即购买", "点击去查看订单详情"),
+            capturedAtMillis = baseTime + 3_000L
+        )
+        assertNull(parser.extractPendingCheckout(productSnapshot))
+        assertNull(parser.detectCheckoutCompletionSignal(productSnapshot))
+        assertEquals(ScreenPageKind.UNKNOWN, parser.parse(productSnapshot, aliases, accounts, categories).pageKind)
+
+        // 3. 待付款页（待付款 + 查看订单详情）-> 立即清空追踪状态，0 误触
+        val unpaidTracker = CheckoutSessionTracker().apply { recordCheckout(activeStage1) }
+        val unpaidSnapshot = ScreenSnapshot(
+            packageName = "com.taobao.taobao",
+            className = "com.taobao.order.OrderDetailActivity",
+            texts = listOf("待付款", "查看订单详情", "书亦烧仙草(蔡家店)", "实付 ¥18.50"),
+            capturedAtMillis = baseTime + 4_000L
+        )
+        assertTrue(parser.isExplicitUnpaidOrFailedScreen(unpaidSnapshot))
+        unpaidTracker.markExplicitCancelOrUnpaid(unpaidSnapshot.capturedAtMillis)
+        assertFalse(unpaidTracker.hasActivePendingCheckout(baseTime + 4_500L))
+        assertNull(parser.detectCheckoutCompletionSignal(unpaidSnapshot))
+        assertEquals(ScreenPageKind.UNKNOWN, parser.parse(unpaidSnapshot, aliases, accounts, categories).pageKind)
+
+        // 4. 取消支付退回页（支付失败 / 已取消）-> 立即清空追踪状态，0 误触
+        for (failedText in listOf("支付失败", "已取消")) {
+            val failedTracker = CheckoutSessionTracker().apply { recordCheckout(activeStage1) }
+            val failedSnapshot = ScreenSnapshot(
+                packageName = "com.taobao.taobao",
+                className = "com.taobao.pay.PayResultActivity",
+                texts = listOf(failedText, "查看订单详情", "¥18.50"),
+                capturedAtMillis = baseTime + 5_000L
+            )
+            assertNull(parser.extractPendingCheckout(failedSnapshot))
+            assertTrue(parser.isExplicitUnpaidOrFailedScreen(failedSnapshot))
+            failedTracker.markExplicitCancelOrUnpaid(failedSnapshot.capturedAtMillis)
+            assertFalse(failedTracker.hasActivePendingCheckout(baseTime + 5_500L))
+            assertNull(parser.detectCheckoutCompletionSignal(failedSnapshot))
+            assertEquals(ScreenPageKind.UNKNOWN, parser.parse(failedSnapshot, aliases, accounts, categories).pageKind)
+        }
     }
 }

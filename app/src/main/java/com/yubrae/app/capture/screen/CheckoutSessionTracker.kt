@@ -8,7 +8,7 @@ import com.yubrae.app.data.db.CategoryEntity
  * 纯 JVM、线程安全的「电商/外卖提交订单(Stage 0) -> 支付收银台(Stage 1) -> 支付/履约确认」内存状态机。
  * - Stage 0 有效期 60 秒（用于衔接 Stage 1 保留真实门店/商品/外卖标记）；
  * - Stage 1 收银台有效期 35 秒（用于衔接付款成功无金额闪帧或跳回淘宝查看订单/外卖进度首屏）；
- * - 无 Stage 1 的免密支付 Stage 0 直接确认有效期 20 秒且仅限明确已付/接单强信号；
+ * - 无 Stage 1 的免密支付 Stage 0 直接确认有效期 35 秒且仅限明确已付/接单强信号；
  * - 一旦用户取消支付退回待付款/失败页，或单帧解析已直接落账，或一次性消费完成，立即清空防止误触与重复记账。
  */
 class CheckoutSessionTracker {
@@ -148,7 +148,7 @@ class CheckoutSessionTracker {
                 return@synchronized null
             }
         } else {
-            // 无 Stage 1 的免密 Stage 0 仅在 20 秒内且收到明确已付/接单强信号时放行
+            // 无 Stage 1 的免密 Stage 0 仅在 35 秒内且收到明确已付/接单强信号时放行
             if (elapsed > STAGE0_DIRECT_CONFIRM_TTL_MILLIS || !signal.isStrongPaidSignal) {
                 return@synchronized null
             }
@@ -255,7 +255,7 @@ class CheckoutSessionTracker {
     companion object {
         const val STAGE0_TTL_MILLIS: Long = 60_000L
         const val STAGE1_TTL_MILLIS: Long = 35_000L
-        const val STAGE0_DIRECT_CONFIRM_TTL_MILLIS: Long = 20_000L
+        const val STAGE0_DIRECT_CONFIRM_TTL_MILLIS: Long = 35_000L
         private const val MAX_BACKWARD_CLOCK_SKEW_MILLIS: Long = 5_000L
     }
 }
