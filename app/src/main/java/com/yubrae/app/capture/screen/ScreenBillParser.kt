@@ -228,6 +228,10 @@ class ScreenBillParser(
             strongDetailOnlyCount < 2 &&
             !hasPaidOrFulfillment
         ) {
+            val lowerCls = snapshot.className.trim().lowercase(Locale.ROOT)
+            val isAlipayMspCashierClass = lowerCls.contains("mspcontaineractivity") ||
+                lowerCls.contains("mspwebactivity") ||
+                lowerCls.contains("flybird")
             val hasStage0SubmitOrConfirm = lowerLines.any { line ->
                 line.length <= 24 && (line == "提交订单" || line.startsWith("提交订单") ||
                     line == "确认订单" || line.startsWith("确认订单"))
@@ -243,6 +247,9 @@ class ScreenBillParser(
                         line.startsWith("$anchor ") || line.startsWith(anchor)
                 }
             }
+            val hasMspAmountAnchor = lowerLines.any { line ->
+                line.length <= 28 && (line.startsWith("付款金额") || line.startsWith("支付金额"))
+            }
             val hasAlipayMethodCue = lowerLines.any { line ->
                 ALIPAY_FAMILY_METHOD_CUES.any { line.contains(it) }
             }
@@ -256,19 +263,33 @@ class ScreenBillParser(
             }
 
             val hasCashierAuthOrPopupAnchor = lowerLines.any { line ->
-                line.length <= 28 && CASHIER_AUTH_OR_POPUP_ANCHORS.any { anchor ->
+                (line.length <= 28 && CASHIER_AUTH_OR_POPUP_ANCHORS.any { anchor ->
                     line == anchor || line.startsWith(anchor) || line.contains(anchor)
-                }
+                }) || line.contains("支付渠道说明")
             }
-            val hasPopupCashierSignal = hasCashierAuthOrPopupAnchor ||
+            val hasMspPayButton = lowerLines.any { line ->
+                line == "付款" || line.startsWith("付款,") || line.startsWith("付款，")
+            } && lowerLines.any { line ->
+                line.contains("使用密码") ||
+                    line.contains("支付渠道说明") ||
+                    line.contains("支付金额") ||
+                    line.contains("付款金额") ||
+                    line.contains("订单金额") ||
+                    line.startsWith("已选中,") ||
+                    line.startsWith("已选中，")
+            }
+            val hasPopupCashierSignal = (isAlipayMspCashierClass && !hasHardCartOrBrowseBlocker) ||
+                hasCashierAuthOrPopupAnchor ||
                 hasStrongCashierAction ||
+                hasMspPayButton ||
                 (hasSoftCashierAnchor && hasAlipayMethodCue)
             val isStage1Cashier = when {
                 hasHardCartOrBrowseBlocker -> false
+                isAlipayMspCashierClass -> true
                 hasStage0SubmitOrConfirm && pkgLower in ECOMMERCE_AND_DELIVERY_PACKAGES -> hasPopupCashierSignal
                 hasStandaloneCartOnly -> hasPopupCashierSignal
-                hasStrongCashierAction -> true
-                hasSoftCashierAnchor && !hasStage0SubmitOrConfirm && !hasUnpaidOrderCue -> true
+                hasStrongCashierAction || hasMspPayButton -> true
+                (hasSoftCashierAnchor || hasMspAmountAnchor) && !hasStage0SubmitOrConfirm && !hasUnpaidOrderCue -> true
                 else -> false
             }
 
@@ -322,7 +343,12 @@ class ScreenBillParser(
             val hasSubmitOrConfirm = lowerLines.any { line ->
                 line.length <= 24 && (line.contains("提交订单") || line.contains("确认订单"))
             }
-            if (hasHardCartOrShoppingBlocker(lowerLines)) return null
+            val isCartOrShoppingBlocked = if (hasSubmitOrConfirm) {
+                hasCartManagementOrNonStandaloneCartBlocker(lowerLines)
+            } else {
+                hasHardCartOrShoppingBlocker(lowerLines)
+            }
+            if (isCartOrShoppingBlocked) return null
             val hasStandaloneCartOnly = lowerLines.any { it.contains("购物车") }
             val hasTakeoutOrCheckoutCue = lowerLines.any { line ->
                 line.contains("实付") || line.contains("合计") || line.contains("配送费") ||
@@ -655,11 +681,7 @@ class ScreenBillParser(
         categories: List<CategoryEntity> = emptyList(),
         originSourcePackage: String = ""
     ): ScreenParseOutcome? {
-        val origAmountMicros = if (pending.isCashierStage && pending.origAmountMicros > 0L) {
-            pending.origAmountMicros
-        } else {
-            signal.confirmedAmountMicros?.takeIf { it > 0L } ?: pending.origAmountMicros
-        }
+        val origAmountMicros = resolveConfirmedCheckoutAmountMicros(pending, signal)
         if (origAmountMicros <= 0L) return null
 
         val origCurrency = pending.origCurrency.ifBlank { CurrencyCatalog.DEFAULT_BASE_CURRENCY }
@@ -3186,11 +3208,15 @@ class ScreenBillParser(
         if (lowerLines.any { line -> HARD_SHOPPING_CART_OR_PRODUCT_BLOCKERS.any { line.contains(it) } }) {
             return true
         }
+        return hasCartManagementOrNonStandaloneCartBlocker(lowerLines)
+    }
+
+    private fun hasCartManagementOrNonStandaloneCartBlocker(lowerLines: List<String>): Boolean {
         var hasStandaloneCart = false
         var hasSelectAllOrManage = false
         for (line in lowerLines) {
             val trimmed = line.trim()
-            if (trimmed.contains("购物车")) {
+            if (trimmed.contains("购物车") && !trimmed.contains("加入购物车")) {
                 if (!isStandaloneCartIconLine(trimmed)) {
                     return true
                 }
@@ -3417,22 +3443,39 @@ class ScreenBillParser(
         lines: List<String>,
         fields: List<ExtractedField>
     ): Long {
+        val unselectedLineIndices = buildUnselectedChannelLineIndices(lines)
+
         // 1. 优先匹配汇总型优惠文案（如「已优惠 ¥5.34」「共优惠 3.00元」「已省¥3.00」）
         for ((idx, line) in lines.withIndex()) {
+            if (idx in unselectedLineIndices) continue
             val trimmed = line.trim()
             if (trimmed.isEmpty() || DISCOUNT_NON_DISCOUNT_EXCLUSION_REGEX.containsMatchIn(trimmed)) continue
             if (SUMMARY_DISCOUNT_LABEL_REGEX.containsMatchIn(trimmed)) {
                 extractPositiveDiscountValueFromLine(trimmed)?.let { return it }
-                val next = lines.getOrNull(idx + 1)?.trim().orEmpty()
-                if (next.isNotEmpty() && !DISCOUNT_NON_DISCOUNT_EXCLUSION_REGEX.containsMatchIn(next)) {
-                    extractPositiveDiscountValueFromLine(next, allowStandalone = true)?.let { return it }
+                if ((idx + 1) !in unselectedLineIndices) {
+                    val next = lines.getOrNull(idx + 1)?.trim().orEmpty()
+                    if (next.isNotEmpty() && !DISCOUNT_NON_DISCOUNT_EXCLUSION_REGEX.containsMatchIn(next)) {
+                        extractPositiveDiscountValueFromLine(next, allowStandalone = true)?.let { return it }
+                    }
                 }
             }
         }
 
-        // 2. 匹配明确优惠/立减/红包抵扣字段或单行文案
+        // 2. 优先扫描「已选中,」/「已选中，」优惠/抵扣行（如「已选中,福利金200可抵¥0.02,」）
+        for ((idx, line) in lines.withIndex()) {
+            if (idx in unselectedLineIndices) continue
+            val trimmed = line.trim()
+            if (!trimmed.startsWith("已选中,") && !trimmed.startsWith("已选中，")) continue
+            if (DISCOUNT_NON_DISCOUNT_EXCLUSION_REGEX.containsMatchIn(trimmed)) continue
+            if (!EXPLICIT_DISCOUNT_KEYWORD_REGEX.containsMatchIn(trimmed)) continue
+            if (FULL_REDUCTION_REGEX.containsMatchIn(trimmed) && !trimmed.contains('-')) continue
+            extractPositiveDiscountValueFromLine(trimmed)?.let { return it }
+        }
+
+        // 3. 匹配明确优惠/立减/红包抵扣字段或单行文案（跳过未选中支付渠道区块）
         for (field in fields) {
             if (field.key != FieldKey.IGNORED_AMOUNT) continue
+            if (field.lineIndex in unselectedLineIndices || field.labelLineIndex in unselectedLineIndices) continue
             val label = field.rawLabel.trim()
             if (DISCOUNT_NON_DISCOUNT_EXCLUSION_REGEX.containsMatchIn(label)) continue
             if (!EXPLICIT_DISCOUNT_KEYWORD_REGEX.containsMatchIn(label)) continue
@@ -3441,18 +3484,58 @@ class ScreenBillParser(
         }
 
         for ((idx, line) in lines.withIndex()) {
+            if (idx in unselectedLineIndices) continue
             val trimmed = line.trim()
             if (trimmed.isEmpty() || DISCOUNT_NON_DISCOUNT_EXCLUSION_REGEX.containsMatchIn(trimmed)) continue
             if (!EXPLICIT_DISCOUNT_KEYWORD_REGEX.containsMatchIn(trimmed)) continue
             if (FULL_REDUCTION_REGEX.containsMatchIn(trimmed) && !trimmed.contains('-')) continue
             extractPositiveDiscountValueFromLine(trimmed)?.let { return it }
-            val next = lines.getOrNull(idx + 1)?.trim().orEmpty()
-            if (next.isNotEmpty() && !DISCOUNT_NON_DISCOUNT_EXCLUSION_REGEX.containsMatchIn(next)) {
-                extractPositiveDiscountValueFromLine(next, allowStandalone = true)?.let { return it }
+            if ((idx + 1) !in unselectedLineIndices) {
+                val next = lines.getOrNull(idx + 1)?.trim().orEmpty()
+                if (next.isNotEmpty() && !DISCOUNT_NON_DISCOUNT_EXCLUSION_REGEX.containsMatchIn(next)) {
+                    extractPositiveDiscountValueFromLine(next, allowStandalone = true)?.let { return it }
+                }
             }
         }
         return 0L
     }
+
+    private fun buildUnselectedChannelLineIndices(lines: List<String>): Set<Int> {
+        val result = HashSet<Int>()
+        var inUnselected = false
+        for ((idx, rawLine) in lines.withIndex()) {
+            val trimmed = rawLine.trim()
+            when {
+                isUnselectedChannelStartLine(trimmed) -> {
+                    inUnselected = true
+                    result.add(idx)
+                }
+                isChannelBlockBoundaryResetLine(trimmed) -> {
+                    inUnselected = false
+                }
+                inUnselected -> {
+                    result.add(idx)
+                }
+            }
+        }
+        return result
+    }
+
+    private fun isUnselectedChannelStartLine(trimmed: String): Boolean =
+        trimmed.startsWith("未选中,") || trimmed.startsWith("未选中，") || trimmed == "未选中"
+
+    private fun isChannelBlockBoundaryResetLine(trimmed: String): Boolean =
+        trimmed.startsWith("已选中,") ||
+            trimmed.startsWith("已选中，") ||
+            trimmed == "已选中" ||
+            trimmed == "查看全部" ||
+            trimmed == "付款" ||
+            trimmed.startsWith("付款,") ||
+            trimmed.startsWith("付款，") ||
+            trimmed == "确认付款" ||
+            trimmed.startsWith("确认付款") ||
+            trimmed == "立即付款" ||
+            trimmed.startsWith("立即付款")
 
     private fun extractPositiveDiscountValueFromLine(
         text: String,
@@ -3491,36 +3574,119 @@ class ScreenBillParser(
         lines: List<String>,
         fields: List<ExtractedField>
     ): String {
-        val fromField = sanitizeCashierPaymentMethod(extractFirstFieldValue(fields, FieldKey.PAYMENT_METHOD))
-        if (fromField.isNotBlank() && !isNonPaymentMethodPlaceholder(fromField)) {
-            return fromField
+        // 1. 最高优先级：解析「已选中,」/「已选中，」开头的支付渠道描述行（跳过福利金抵扣等非渠道选中行）
+        for (rawLine in lines) {
+            val trimmed = rawLine.trim()
+            if (!trimmed.startsWith("已选中,") && !trimmed.startsWith("已选中，")) continue
+            val parsed = parseSelectedCashierChannelLine(trimmed)
+            if (parsed.isNotBlank()) {
+                return parsed
+            }
         }
 
-        // 查找「付款方式 / 支付方式 / 扣款方式」后 1~3 行内的真实支付方式（跳过「更换 / >」等占位）
+        // 2. 结构化字段提取（支持紧邻下一行单独存放 (xxxx) / 尾号(xxxx) 时自动拼接）
+        val paymentMethodField = fields.firstOrNull { it.key == FieldKey.PAYMENT_METHOD }
+        if (paymentMethodField != null) {
+            val fromField = sanitizeCashierPaymentMethod(paymentMethodField.value)
+            if (fromField.isNotBlank() &&
+                !isNonPaymentMethodPlaceholder(fromField) &&
+                !isUnselectedChannelStartLine(paymentMethodField.value.trim())
+            ) {
+                return appendAdjacentCardLast4IfNeeded(fromField, lines, paymentMethodField.lineIndex)
+            }
+        }
+
+        // 3. 查找「付款方式 / 支付方式 / 扣款方式」后 1~3 行内的真实支付方式（跳过「更换 / >」及未选中区块）
         for ((idx, line) in lines.withIndex()) {
             val trimmed = line.trim().trimEnd(':', '：')
             if (trimmed == "付款方式" || trimmed == "支付方式" || trimmed == "扣款方式" || trimmed == "选择付款方式") {
+                var inUnselectedBlock = false
                 for (offset in 1..3) {
                     val candidate = lines.getOrNull(idx + offset)?.trim() ?: break
+                    if (isUnselectedChannelStartLine(candidate)) {
+                        inUnselectedBlock = true
+                        continue
+                    }
+                    if (isChannelBlockBoundaryResetLine(candidate)) {
+                        inUnselectedBlock = false
+                    }
+                    if (inUnselectedBlock) continue
                     val cleaned = sanitizeCashierPaymentMethod(candidate)
                     if (cleaned.isBlank() || isNonPaymentMethodPlaceholder(cleaned)) continue
                     if (isStandalonePaymentInstrumentLine(cleaned)) {
-                        return cleaned
+                        return appendAdjacentCardLast4IfNeeded(cleaned, lines, idx + offset)
                     }
                 }
             }
         }
 
-        // 兜底：从可见行中识别独立付款方式行（如「网商银行储蓄卡(6978)」「花呗」「余额宝」「招商银行信用卡(6688)」「零钱」）
-        for (line in lines) {
+        // 4. 兜底：维护 inUnselectedChannelBlock 状态跳过未选中区块，识别独立付款方式并自动拼接下一行尾号
+        var inUnselectedChannelBlock = false
+        for ((idx, line) in lines.withIndex()) {
+            val trimmed = line.trim()
+            if (isUnselectedChannelStartLine(trimmed)) {
+                inUnselectedChannelBlock = true
+                continue
+            }
+            if (isChannelBlockBoundaryResetLine(trimmed)) {
+                inUnselectedChannelBlock = false
+            }
+            if (inUnselectedChannelBlock) continue
             if (CASHIER_PAYMENT_PROMO_EXCLUSION_REGEX.containsMatchIn(line)) continue
             val cleaned = sanitizeCashierPaymentMethod(line)
             if (cleaned.isBlank() || isNonPaymentMethodPlaceholder(cleaned)) continue
             if (isStandalonePaymentInstrumentLine(cleaned)) {
-                return cleaned
+                return appendAdjacentCardLast4IfNeeded(cleaned, lines, idx)
             }
         }
         return ""
+    }
+
+    private fun parseSelectedCashierChannelLine(trimmed: String): String {
+        val tokens = trimmed.split(',', '，')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        if (tokens.size < 2) return ""
+
+        var channelName = ""
+        var cardLast4 = ""
+        for (token in tokens.drop(1)) {
+            if (cardLast4.isEmpty()) {
+                val tailMatch = CASHIER_CHANNEL_TAIL4_REGEX.find(token)
+                if (tailMatch != null) {
+                    cardLast4 = tailMatch.groupValues.getOrNull(1)?.takeIf { it.isNotEmpty() }
+                        ?: tailMatch.groupValues.getOrNull(2).orEmpty()
+                }
+            }
+            if (channelName.isEmpty() && !CASHIER_PAYMENT_PROMO_EXCLUSION_REGEX.containsMatchIn(token)) {
+                val cleaned = sanitizeCashierPaymentMethod(token)
+                if (cleaned.isNotBlank() &&
+                    !isNonPaymentMethodPlaceholder(cleaned) &&
+                    isStandalonePaymentInstrumentLine(cleaned)
+                ) {
+                    channelName = cleaned
+                }
+            }
+        }
+        if (channelName.isEmpty()) return ""
+        return if (cardLast4.isNotEmpty() && !CARD_LAST4_SCREEN_REGEX.containsMatchIn(channelName)) {
+            "$channelName($cardLast4)"
+        } else {
+            channelName
+        }
+    }
+
+    private fun appendAdjacentCardLast4IfNeeded(
+        instrument: String,
+        lines: List<String>,
+        lineIndex: Int
+    ): String {
+        if (CARD_LAST4_SCREEN_REGEX.containsMatchIn(instrument)) return instrument
+        if (!instrument.contains("银行") && !instrument.endsWith("卡")) return instrument
+        val nextLine = lines.getOrNull(lineIndex + 1)?.trim() ?: return instrument
+        val tailMatch = STANDALONE_CARD_LAST4_LINE_REGEX.matchEntire(nextLine) ?: return instrument
+        val last4 = tailMatch.groupValues.getOrNull(1).orEmpty()
+        return if (last4.isNotEmpty()) "$instrument($last4)" else instrument
     }
 
     private fun sanitizeCashierPaymentMethod(raw: String): String {
@@ -4471,6 +4637,8 @@ class ScreenBillParser(
                 if (sepKey != null) break
             }
             if (NOISE_MERCHANT_LINE_REGEX.containsMatchIn(line)) continue
+            if (ORDER_ADDRESS_OR_LOGISTICS_REGEX.containsMatchIn(line) && !STORE_NAME_SUFFIX_REGEX.containsMatchIn(line)) continue
+            if (MASKED_PHONE_REGEX.containsMatchIn(line)) continue
             if (isStandaloneAmountLine(line)) continue
             if (isStandalonePaymentInstrumentLine(line)) continue
             if (FULL_DATETIME_REGEX.containsMatchIn(line) || TIME_ONLY_STRIP_REGEX.matches(line.trim())) continue
@@ -4580,8 +4748,9 @@ class ScreenBillParser(
             val cleanedItem = trimmed
                 .replace(TRAILING_ITEM_PRICE_REGEX, "")
                 .replace(WHITESPACE_RUN_REGEX, " ")
+                .replace(ORDER_ITEM_EDGE_PUNCT_REGEX, "")
                 .trim()
-            if (cleanedItem.isEmpty()) continue
+            if (cleanedItem.length < 2 || !cleanedItem.any { it.isLetterOrDigit() }) continue
             if (merchant.isNotBlank() && cleanedItem.equals(merchant, ignoreCase = true)) continue
 
             if (ORDER_QTY_ONLY_REGEX.matches(cleanedItem)) {
@@ -4717,7 +4886,10 @@ class ScreenBillParser(
         cleaned = cleaned.replace(PLATFORM_GOODS_EMBEDDED_ORDER_ID_REGEX, " ").trim()
         cleaned = cleaned.replace(Regex("^[\\-—:：/·|\\s]+|[\\-—:：/·|\\s]+$"), "").trim()
 
-        if (cleaned.isEmpty()) return shellMerchant to rawGoods
+        val platformShort = resolvePlatformShortName(shellMerchant, rawGoods)
+        if (cleaned.isEmpty()) {
+            return platformShort.ifBlank { shellMerchant } to ""
+        }
 
         val shopMatch = SHOP_NAME_FROM_GOODS_REGEX.find(cleaned)
         if (shopMatch != null) {
@@ -4727,7 +4899,6 @@ class ScreenBillParser(
             }
         }
 
-        val platformShort = resolvePlatformShortName(shellMerchant, rawGoods)
         val conciseGoods = cleaned.take(24).trim()
         val displayMerchant = if (platformShort.isNotBlank() && !conciseGoods.startsWith(platformShort)) {
             "$platformShort·$conciseGoods"
@@ -5021,6 +5192,28 @@ class ScreenBillParser(
             if (lower in TAOBAO_SHELL_MERCHANTS_FOR_HERO) return true
             if (lower in PLATFORM_SHELL_MERCHANTS) return true
             return PLATFORM_SHELL_SUBSTRINGS.any { lower.contains(it) }
+        }
+
+        /**
+         * 统一确认阶段金额解析优先级（供 CheckoutSessionTracker 与 buildCheckoutConfirmedOutcome 共用）：
+         * 1. 若确认信号自带明确正向金额：PAY_SUCCESS 无条件采用；ORDER_DETAIL 仅在 Stage 1 有频道优惠且实付 < 订单价时保留 Stage 1 实付；
+         * 2. 若确认信号无金额（如闪帧/「点击去查看订单详情」），回退使用前置挂起金额。
+         */
+        internal fun resolveConfirmedCheckoutAmountMicros(
+            pending: PendingCheckoutContext,
+            signal: CheckoutCompletionSignal
+        ): Long {
+            val confirmedAmount = signal.confirmedAmountMicros?.takeIf { it > 0L }
+                ?: return pending.origAmountMicros
+            return when {
+                signal.pageKind == ScreenPageKind.PAY_SUCCESS -> confirmedAmount
+                signal.pageKind == ScreenPageKind.ORDER_DETAIL &&
+                    pending.isCashierStage &&
+                    pending.origAmountMicros > 0L &&
+                    pending.discountAmountMicros > 0L &&
+                    pending.origAmountMicros < confirmedAmount -> pending.origAmountMicros
+                else -> confirmedAmount
+            }
         }
 
         /**
@@ -5467,6 +5660,8 @@ class ScreenBillParser(
             "支付宝减减卡" to FieldKey.IGNORED_AMOUNT,
             "省钱卡" to FieldKey.IGNORED_AMOUNT,
             "福利金" to FieldKey.IGNORED_AMOUNT,
+            "福利金抵扣" to FieldKey.IGNORED_AMOUNT,
+            "福利金优惠" to FieldKey.IGNORED_AMOUNT,
             "权益金" to FieldKey.IGNORED_AMOUNT,
             "膨胀金" to FieldKey.IGNORED_AMOUNT,
             "神券" to FieldKey.IGNORED_AMOUNT,
@@ -5979,7 +6174,7 @@ class ScreenBillParser(
         private val ORDER_NO_VALID_REGEX = Regex("^[A-Za-z0-9_-]{6,64}$")
 
         private val NOISE_MERCHANT_LINE_REGEX = Regex(
-            "^(?:消费金额|外币金额|原币金额|原始金额|实付|实付款|合计实付|商品实付|实付总额|共支付|已支付|已付|商品总价|商品金额|订单总额|商品总额|付款金额|支付金额|折算人民币|折合人民币|支付优惠|优惠信息|优惠说明|优惠明细|商家优惠|平台优惠|店铺优惠|店铺立减|跨店满减|百亿补贴|碰一下立减|碰一下|官方立减|微信立减金|立减金|已优惠|优惠了|优惠|立减|满减|代金券|优惠券|消费券|商家券|消费金|花呗金|体验金|鼓励金|淘金币|京豆|美团红包|美团津贴|美团神券|神券|下单返现|配送费|打包费|餐盒费|餐具费|运费|折扣|抵扣|抵用|补贴|减免|已减|共减|直降|免单|返现|笔笔攒|运费险|组合支付|集分宝|已省|共省|立省|省了|省钱|节省|支付宝红包(?!$)|红包(?!$)|使用\\s*[0-9.]+\\s*元|满\\s*[0-9.]+\\s*减\\s*[0-9.]+|当前余额|可用余额|账户余额|卡内余额|卡余额|卡上余额|剩余金额|剩余余额|余额|尾号|卡号)"
+            "^(?:消费金额|外币金额|原币金额|原始金额|实付|实付款|合计实付|商品实付|实付总额|共支付|已支付|已付|商品总价|商品金额|订单总额|商品总额|付款金额|支付金额|折算人民币|折合人民币|支付优惠|优惠信息|优惠说明|优惠明细|商家优惠|平台优惠|店铺优惠|店铺立减|跨店满减|百亿补贴|碰一下立减|碰一下|官方立减|微信立减金|立减金|已优惠|优惠了|优惠|立减|满减|代金券|优惠券|消费券|商家券|消费金|花呗金|体验金|鼓励金|淘金币|京豆|美团红包|美团津贴|美团神券|神券|下单返现|配送费|打包费|餐盒费|餐具费|运费|折扣|抵扣|抵用|补贴|减免|已减|共减|直降|免单|返现|笔笔攒|运费险|组合支付|集分宝|已省|共省|立省|省了|省钱|节省|支付宝红包(?!$)|红包(?!$)|使用\\s*[0-9.]+\\s*元|满\\s*[0-9.]+\\s*减\\s*[0-9.]+|当前余额|可用余额|账户余额|卡内余额|卡余额|卡上余额|剩余金额|剩余余额|余额|尾号|卡号|信贷\\s*[|｜]|[^\\n]*由.+提供服务)"
         )
         private val TRAILING_GLUED_AMOUNT_REGEX = Regex(
             "(?:\\s*[+-]?\\s*(?:US\\$|HK\\$|NT\\$|S\\$|A\\$|C\\$|JP¥|\\$|€|£|¥|￥|₩)\\s*[0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?\\s*元?|\\s+[+-]?[0-9]+(?:,[0-9]{3})*\\.[0-9]{1,2}\\s*元?|\\s*[+-]?[0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?\\s*元)$",
@@ -6038,6 +6233,9 @@ class ScreenBillParser(
             "全部订单", "我的订单", "继续支付", "重新支付", "请输入支付密码", "输入支付密码",
             "指纹支付", "面容支付", "验证指纹", "刷脸支付", "支付宝安全支付", "安全支付",
             "免密支付", "立即免密支付", "扣款方式", "支付宝支付", "选择付款方式", "更换", "确认交易",
+            "使用密码", "使用指纹", "使用面容", "密码支付", "验证密码", "刷脸验证", "验证面容",
+            "切换支付方式", "查看全部", "银行卡", "信用卡", "储蓄卡", "推荐", "优先使用",
+            "已选中", "未选中", "账号",
             "催单", "取消订单", "修改地址", "联系骑手", "联系骑士", "打赏骑手", "打赏骑士",
             "致电骑手", "致电骑士", "致电商家", "查看物流", "确认收货", "延长收货", "查看地图",
             "订单进度", "配送信息", "收货信息", "商品信息", "费用明细", "价格明细",
@@ -6054,7 +6252,10 @@ class ScreenBillParser(
         private val UI_STOP_PREFIXES = listOf(
             "对订单有疑", "对此订单有疑", "在此商户的", "联系收款方", "申请开票", "申请退款", "申请售后",
             "查看", "本服务由", "网页由", "该网页由", "此网页由", "页面由", "稍等一下",
-            "已存入零钱", "未领取的红包", "1天内", "一天内", "24小时内", "重发转账", "去零钱", "恭喜发财"
+            "已存入零钱", "未领取的红包", "1天内", "一天内", "24小时内", "重发转账", "去零钱", "恭喜发财",
+            "已选中,", "已选中，", "未选中,", "未选中，", "支付渠道说明", "标签信息", "福利金",
+            "账号,", "账号，", "订单金额", "支付金额", "付款,", "付款，",
+            "信贷 |", "信贷|", "信贷｜"
         )
 
         private val GENERIC_CHANNEL_MERCHANTS = setOf(
@@ -6299,9 +6500,10 @@ class ScreenBillParser(
         private val ITEM_TITLE_WITH_QTY_REGEX = Regex(".{2,}(?:[xX×*]\\s*\\d+|\\d+\\s*[件份])$")
         private val ORDER_SKU_PREFIX_REGEX = Regex("^(?:颜色|尺码|规格|款式|型号|口味|温度|甜度|份量|净含量|版本|套餐)[:：]")
         private val TRAILING_ITEM_PRICE_REGEX = Regex("\\s*[¥￥$]\\s*[0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?$")
+        private val ORDER_ITEM_EDGE_PUNCT_REGEX = Regex("^[,，、:：;；·•\\-—\\s]+|[,，、:：;；·•\\-—\\s]+$")
         private val MASKED_PHONE_REGEX = Regex("1\\d{2}\\*{4}\\d{4}")
         private val ORDER_ADDRESS_OR_LOGISTICS_REGEX = Regex(
-            "(?:收货人|收货地址|配送地址|送达地址|送货至|送达至|送出|预计.*送达|快递已签收|已由.*签收|骑手.*(?:到店|取餐|配送|赶往|距)|骑士.*(?:到店|取餐|配送|赶往|距)|配送员|商家已出餐|号楼|单元|\\d+室|[省市区县].{1,12}(?:路|街|道|巷|号|大厦|小区|广场))"
+            "(?:收货人|收货地址|配送地址|送达地址|送货至|送达至|送出|预计.*送达|预计.{0,12}(?:发货|到达|送达)|快递已签收|已由.*签收|骑手.*(?:到店|取餐|配送|赶往|距)|骑士.*(?:到店|取餐|配送|赶往|距)|配送员|商家已出餐|号楼|单元|\\d+室|\\d+\\s*[栋幢]|[A-Za-z0-9]区\\s*\\d+\\s*[栋幢座]|[\\u4e00-\\u9fa5]{1,10}(?:路|街|道|巷)\\s*\\d+\\s*号|[省市区县].{1,12}(?:路|街|道|巷|号|大厦|小区|广场)|已包邮|免运费|包邮|现在下单|\\d+\\s*(?:小时|天)内发货|现货速发|极速发货|承诺.{0,8}发货|最后\\s*\\d+\\s*(?:小时|分钟|天)|仅剩\\s*\\d+\\s*(?:件|小时|分钟)|距结束|限时抢购|先用后付|退货包运费)"
         )
 
         private val ORDER_NOISE_UI_WORDS = setOf(
@@ -6346,13 +6548,16 @@ class ScreenBillParser(
 
         private val CASHIER_STRONG_ACTION_ANCHORS = listOf(
             "确认付款", "立即付款", "确认支付", "请输入支付密码", "输入支付密码",
+            "使用密码", "使用指纹", "使用面容", "密码支付", "验证密码", "刷脸验证", "验证面容",
             "指纹支付", "面容支付", "验证指纹", "刷脸支付", "指纹验证", "面容验证",
             "确认交易", "立即免密支付", "免密支付", "安全支付"
         )
 
         private val CASHIER_AUTH_OR_POPUP_ANCHORS = listOf(
-            "请输入支付密码", "输入支付密码", "指纹支付", "面容支付", "验证指纹", "刷脸支付",
-            "指纹验证", "面容验证", "付款详情",
+            "请输入支付密码", "输入支付密码", "使用密码", "使用指纹", "使用面容",
+            "密码支付", "验证密码", "刷脸验证", "验证面容",
+            "指纹支付", "面容支付", "验证指纹", "刷脸支付",
+            "指纹验证", "面容验证", "付款详情", "支付渠道说明",
             "确认付款", "立即付款", "确认支付", "免密支付", "立即免密支付", "安全支付", "扣款方式"
         )
 
@@ -6422,14 +6627,15 @@ class ScreenBillParser(
 
         private val DIAGNOSTIC_STRONG_CUES = listOf(
             "付款成功", "支付成功", "下单成功", "确认付款", "立即付款", "确认支付", "立即支付",
-            "请输入支付密码", "淘宝闪购", "等待商家接单", "待商家接单", "商家已接单", "商家备餐中",
+            "请输入支付密码", "使用密码", "付款金额", "支付金额", "支付渠道说明",
+            "淘宝闪购", "等待商家接单", "待商家接单", "商家已接单", "商家备餐中",
             "骑士", "骑手", "预计送达", "查看订单", "订单详情", "实付", "实付款",
             "点击去查看订单详情", "查看订单详情", "去查看订单",
             "扣款方式", "付款方式", "花呗", "支付宝支付", "免密支付"
         )
 
         private val CASHIER_PAY_BUTTON_AMOUNT_REGEX = Regex(
-            "(?:确认付款|立即付款|确认支付|立即支付|去付款|去支付|提交订单|应付金额|应付|需付)(?:金额)?(?:为|：|:|\\s)*((?:US\\$|HK\\$|NT\\$|S\\$|A\\$|C\\$|JP¥|USD|EUR|GBP|HKD|JPY|SGD|CNY|RMB|[¥￥$€£₩])?\\s*[0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?(?!\\s*(?:件|笔|单|次|个|份|盒|杯|瓶|袋|包|人|天|小时|分钟|秒|年|月|日|号))\\s*(?:元|美元|USD|EUR|GBP|CNY|RMB)?)",
+            "(?:付款金额|支付金额|确认付款|立即付款|确认支付|立即支付|去付款|去支付|提交订单|应付金额|应付|需付)(?:金额)?(?:为|：|:|\\s)*((?:US\\$|HK\\$|NT\\$|S\\$|A\\$|C\\$|JP¥|USD|EUR|GBP|HKD|JPY|SGD|CNY|RMB|[¥￥$€£₩])?\\s*[0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?(?!\\s*(?:件|笔|单|次|个|份|盒|杯|瓶|袋|包|人|天|小时|分钟|秒|年|月|日|号))\\s*(?:元|美元|USD|EUR|GBP|CNY|RMB)?)",
             RegexOption.IGNORE_CASE
         )
 
@@ -6438,7 +6644,7 @@ class ScreenBillParser(
         private val SUMMARY_DISCOUNT_LABEL_REGEX = Regex("(?:已优惠|共优惠|总优惠|优惠合计|共减|已减|共省|已省|立省)")
 
         private val EXPLICIT_DISCOUNT_KEYWORD_REGEX = Regex(
-            "(?:支付优惠|优惠金额|商家优惠|平台优惠|店铺优惠|优惠|官方立减|店铺立减|立减金|立减|红包抵扣|红包优惠|支付宝红包|美团红包|神券|跨店满减|满减|抵扣|减免|补贴|直降)"
+            "(?:支付优惠|优惠金额|商家优惠|平台优惠|店铺优惠|优惠|官方立减|店铺立减|立减金|立减|红包抵扣|红包优惠|支付宝红包|美团红包|神券|跨店满减|满减|抵扣|减免|补贴|直降|福利金抵|(?<!不)可抵)"
         )
 
         private val DISCOUNT_NON_DISCOUNT_EXCLUSION_REGEX = Regex(
@@ -6463,6 +6669,14 @@ class ScreenBillParser(
 
         private val CASHIER_EXTENDED_PAYMENT_METHOD_REGEX = Regex(
             "^(?:蚂蚁花呗|花呗支付|花呗|网商银行|余额宝|余利宝|支付宝余额|账户余额|微信零钱|零钱通|零钱|微众银行|[\\u4e00-\\u9fa5]{2,8}银行)(?:储蓄卡|借记卡|信用卡|快捷支付|支付)?(?:\\s*[(（](?:尾号)?\\d{4}[)）])?$"
+        )
+
+        private val CASHIER_CHANNEL_TAIL4_REGEX = Regex(
+            "(?:尾号\\s*[(（]\\s*(\\d{4})\\s*[)）]|^[(（]\\s*(?:尾号)?\\s*(\\d{4})\\s*[)）]$)"
+        )
+
+        private val STANDALONE_CARD_LAST4_LINE_REGEX = Regex(
+            "^[(（]\\s*(?:尾号)?(\\d{4})\\s*[)）]$"
         )
 
         private val ALIPAY_FAMILY_METHOD_CUES = listOf(
@@ -6492,7 +6706,7 @@ class ScreenBillParser(
         )
 
         private val PLATFORM_GOODS_ORDER_ID_PREFIX_REGEX = Regex(
-            "^(?:(?:订单编号|订单号|单号)\\s*[:：]?\\s*[A-Za-z0-9_-]{6,}|[A-Za-z0-9_-]{8,})(?:\\s*[-—:：/·|]\\s*|\\s+)"
+            "^(?:(?:商户单号|交易单号|订单编号|订单号|单号)\\s*[:：]?\\s*[A-Za-z0-9_-]{6,}(?:\\s*[-—:：/·|]\\s*|\\s+|$)|[A-Za-z0-9_-]{8,}(?:\\s*[-—:：/·|]\\s*|\\s+))"
         )
 
         private val PLATFORM_GOODS_EMBEDDED_ORDER_ID_REGEX = Regex(

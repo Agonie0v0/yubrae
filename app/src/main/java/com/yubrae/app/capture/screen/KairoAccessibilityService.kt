@@ -60,7 +60,8 @@ class KairoAccessibilityService : AccessibilityService() {
         val settings: AppSettings?,
         val outcome: ScreenParseOutcome?,
         val recordedPendingCheckout: PendingCheckoutContext?,
-        val isExplicitUnpaidOrFailed: Boolean
+        val isExplicitUnpaidOrFailed: Boolean,
+        val hasActivePending: Boolean = false
     )
 
     private data class PendingEmptyDiagnostic(
@@ -151,6 +152,9 @@ class KairoAccessibilityService : AccessibilityService() {
         val pkg = event.packageName?.toString()?.trim().orEmpty()
         if (pkg.isEmpty()) return
         if (pkg == packageName) {
+            if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                flushPendingScanDiagnosticIfNeeded()
+            }
             return
         }
         if (!isWatchedScreenPackage(pkg)) {
@@ -161,6 +165,7 @@ class KairoAccessibilityService : AccessibilityService() {
             ) {
                 val cls = event.className?.toString()?.trim().orEmpty()
                 if (isWindowClassCandidate(cls)) {
+                    flushPendingScanDiagnosticIfNeeded()
                     latestWindowPackage = ""
                     latestWindowClassName = ""
                     latestWindowId = -1
@@ -389,6 +394,7 @@ class KairoAccessibilityService : AccessibilityService() {
                 outcome = null,
                 recordedPendingCheckout = recordedPendingCheckout,
                 isExplicitUnpaidOrFailed = isExplicitUnpaidOrFailed,
+                hasActivePending = hasActivePending,
                 isFinalAttempt = isFinalAttempt
             )
             clearLastActiveTracking(snapshot.packageName)
@@ -501,6 +507,7 @@ class KairoAccessibilityService : AccessibilityService() {
                 outcome = outcome,
                 recordedPendingCheckout = recordedPendingCheckout,
                 isExplicitUnpaidOrFailed = isExplicitUnpaidOrFailed,
+                hasActivePending = hasActivePending,
                 isFinalAttempt = isFinalAttempt
             )
             if (quickKind == ScreenPageKind.UNKNOWN) {
@@ -534,6 +541,7 @@ class KairoAccessibilityService : AccessibilityService() {
                 outcome = outcome,
                 recordedPendingCheckout = recordedPendingCheckout,
                 isExplicitUnpaidOrFailed = isExplicitUnpaidOrFailed,
+                hasActivePending = hasActivePending,
                 isFinalAttempt = isFinalAttempt
             )
             return ScanAttemptOutcome.NOT_READY_OR_UNKNOWN
@@ -673,8 +681,14 @@ class KairoAccessibilityService : AccessibilityService() {
         outcome: ScreenParseOutcome?,
         recordedPendingCheckout: PendingCheckoutContext?,
         isExplicitUnpaidOrFailed: Boolean,
+        hasActivePending: Boolean = false,
         isFinalAttempt: Boolean
     ) {
+        val baseReason = outcome?.ignoredReason.orEmpty().trim()
+        if (baseReason == "聊天或服务号对话框不触发") {
+            clearPendingScanDiagnostic()
+            return
+        }
         if (isFinalAttempt || (recordedPendingCheckout != null && recordedPendingCheckout.isCashierStage)) {
             clearPendingScanDiagnostic()
             recordFinalDiagnosticLogsIfNeeded(
@@ -682,14 +696,16 @@ class KairoAccessibilityService : AccessibilityService() {
                 settings = settings,
                 outcome = outcome,
                 recordedPendingCheckout = recordedPendingCheckout,
-                isExplicitUnpaidOrFailed = isExplicitUnpaidOrFailed
+                isExplicitUnpaidOrFailed = isExplicitUnpaidOrFailed,
+                hasActivePending = hasActivePending
             )
             return
         }
         val shouldStage = recordedPendingCheckout != null ||
             isExplicitUnpaidOrFailed ||
+            hasActivePending ||
             settings?.accessibilityDiagnosticCaptureEnabled == true ||
-            screenBillParser.shouldRecordDiagnosticLog(snapshot, outcome?.ignoredReason.orEmpty())
+            screenBillParser.shouldRecordDiagnosticLog(snapshot, baseReason)
         if (shouldStage) {
             currentCoroutineContext().ensureActive()
             synchronized(pendingDiagLock) {
@@ -698,7 +714,8 @@ class KairoAccessibilityService : AccessibilityService() {
                     settings = settings,
                     outcome = outcome,
                     recordedPendingCheckout = recordedPendingCheckout,
-                    isExplicitUnpaidOrFailed = isExplicitUnpaidOrFailed
+                    isExplicitUnpaidOrFailed = isExplicitUnpaidOrFailed,
+                    hasActivePending = hasActivePending
                 )
             }
         }
@@ -734,7 +751,8 @@ class KairoAccessibilityService : AccessibilityService() {
             settings = candidate.settings,
             outcome = candidate.outcome,
             recordedPendingCheckout = candidate.recordedPendingCheckout,
-            isExplicitUnpaidOrFailed = candidate.isExplicitUnpaidOrFailed
+            isExplicitUnpaidOrFailed = candidate.isExplicitUnpaidOrFailed,
+            hasActivePending = candidate.hasActivePending
         )
     }
 
@@ -765,7 +783,8 @@ class KairoAccessibilityService : AccessibilityService() {
         settings: AppSettings?,
         outcome: ScreenParseOutcome?,
         recordedPendingCheckout: PendingCheckoutContext?,
-        isExplicitUnpaidOrFailed: Boolean
+        isExplicitUnpaidOrFailed: Boolean,
+        hasActivePending: Boolean = false
     ) {
         val baseReason = outcome?.ignoredReason.orEmpty().trim()
         if (baseReason == "聊天或服务号对话框不触发") return
@@ -777,6 +796,7 @@ class KairoAccessibilityService : AccessibilityService() {
         )
         val shouldProbeDiagnosticReason = debugCaptureEnabled ||
             isExplicitWeChatP2pDetail ||
+            hasActivePending ||
             screenBillParser.shouldRecordDiagnosticLog(snapshot, baseReason)
         val probeReason = if (baseReason.isNotBlank()) {
             baseReason
@@ -801,6 +821,7 @@ class KairoAccessibilityService : AccessibilityService() {
                 "微信转账或红包详情页未识别出有效状态或金额"
             screenBillParser.hasStrongBillDetailAnchors(snapshot) ->
                 "含账单详情锚点但未识别出有效状态或金额"
+            hasActivePending -> "收银台激活期回跳页未命中完成信号"
             else -> "未命中支付或订单识别规则"
         }
 
@@ -815,6 +836,7 @@ class KairoAccessibilityService : AccessibilityService() {
 
         if (recordedPendingCheckout != null ||
             isExplicitUnpaidOrFailed ||
+            hasActivePending ||
             screenBillParser.shouldRecordDiagnosticLog(snapshot, probeReason)
         ) {
             val diagPageKind = if ((outcome?.pageKind == ScreenPageKind.BILL_DETAIL ||
