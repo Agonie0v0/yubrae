@@ -154,11 +154,7 @@ class CheckoutSessionTracker {
             }
         }
 
-        val resolvedAmountMicros = if (current.isCashierStage && current.origAmountMicros > 0L) {
-            current.origAmountMicros
-        } else {
-            signal.confirmedAmountMicros?.takeIf { it > 0L } ?: current.origAmountMicros
-        }
+        val resolvedAmountMicros = ScreenBillParser.resolveConfirmedCheckoutAmountMicros(current, signal)
         if (resolvedAmountMicros <= 0L) {
             return@synchronized null
         }

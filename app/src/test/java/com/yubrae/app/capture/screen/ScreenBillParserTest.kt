@@ -4129,4 +4129,256 @@ class ScreenBillParserTest {
             assertEquals(ScreenPageKind.UNKNOWN, parser.parse(cancelledPage, fullAliases, fullAccounts, fullCategories).pageKind)
         }
     }
+
+    @Test
+    fun parsesTaobaoEmbeddedAlipayMsp28LineDumpChannelSwitchesAndStage0CartLeakProtection() = runTest {
+        val mspRealLines = listOf(
+            "关闭",
+            "使用密码",
+            "支付金额17.76元",
+            "账号,151******48",
+            "账号",
+            "151******48",
+            "订单金额,¥ 17.78",
+            "订单金额",
+            "¥ 17.78",
+            "已选中,福利金200可抵¥0.02,",
+            "福利金200可抵¥0.02",
+            "已选中,网商银行储蓄卡,尾号(6978),支付渠道说明内容: 银行卡渠道,标签信息: 福利金抵0.02元,",
+            "网商银行储蓄卡",
+            "(6978)",
+            "福利金抵0.02元",
+            "银行卡",
+            "未选中,花呗,支付渠道说明内容: 信贷 | 由中信信托信用购提供服务渠道,标签信息: 立减2.00元,",
+            "花呗",
+            "推荐",
+            "立减2.00元",
+            "信贷 | 由中信信托信用购提供服务",
+            "未选中,招商银行信用卡,尾号(9299),支付渠道说明内容: 银行卡渠道",
+            "招商银行信用卡",
+            "(9299)",
+            "银行卡",
+            "查看全部",
+            "付款,付款金额17.76元人民币",
+            "付款"
+        )
+
+        // 1. 真实 28 行 MspContainerActivity 报文及退化空类名下均可精确提取 Stage 1
+        for (cls in listOf("com.alipay.android.msp.ui.views.MspContainerActivity", "")) {
+            val mspSnapshot = ScreenSnapshot(
+                packageName = "com.taobao.taobao",
+                className = cls,
+                texts = mspRealLines
+            )
+            val pending = parser.extractPendingCheckout(mspSnapshot)
+            assertNotNull("Expected Stage 1 for className=$cls", pending)
+            assertTrue(pending!!.isCashierStage)
+            assertEquals(MoneyAmount.parseToMicros("17.76"), pending.origAmountMicros)
+            assertEquals(MoneyAmount.parseToMicros("0.02"), pending.discountAmountMicros)
+            assertEquals("网商银行储蓄卡(6978)", pending.paymentMethodText)
+            assertEquals("6978", pending.accountHint)
+            assertFalse("Merchant must not be 使用密码, got ${pending.merchant}", pending.merchant.contains("使用密码"))
+            assertFalse("Merchant must not be 账号, got ${pending.merchant}", pending.merchant.contains("账号"))
+            assertTrue(parser.shouldRecordDiagnosticLog(mspSnapshot))
+        }
+
+        // 2. 切换选中花呗（排除未选中网商银行的福利金0.02元与无小数点积分200）
+        val switchedToHuabei = ScreenSnapshot(
+            packageName = "com.taobao.taobao",
+            className = "com.alipay.android.msp.ui.views.MspContainerActivity",
+            texts = listOf(
+                "关闭",
+                "使用密码",
+                "支付金额15.78元",
+                "订单金额",
+                "¥ 17.78",
+                "未选中,网商银行储蓄卡,尾号(6978),支付渠道说明内容: 银行卡渠道,标签信息: 福利金抵0.02元,",
+                "网商银行储蓄卡",
+                "(6978)",
+                "福利金抵0.02元",
+                "已选中,花呗,支付渠道说明内容: 信贷 | 由中信信托信用购提供服务渠道,标签信息: 立减2.00元,",
+                "花呗",
+                "立减2.00元",
+                "信贷 | 由中信信托信用购提供服务",
+                "未选中,招商银行信用卡,尾号(9299),支付渠道说明内容: 银行卡渠道",
+                "招商银行信用卡",
+                "(9299)",
+                "查看全部",
+                "付款,付款金额15.78元人民币",
+                "付款"
+            )
+        )
+        val huabeiPending = parser.extractPendingCheckout(switchedToHuabei)!!
+        assertEquals(MoneyAmount.parseToMicros("15.78"), huabeiPending.origAmountMicros)
+        assertEquals(MoneyAmount.parseToMicros("2.00"), huabeiPending.discountAmountMicros)
+        assertEquals("花呗", huabeiPending.paymentMethodText)
+        assertEquals("", huabeiPending.accountHint)
+        assertFalse("Merchant must not leak credit subtitle, got ${huabeiPending.merchant}", huabeiPending.merchant.contains("信贷"))
+
+        // 2b. 无福利金且无「订单金额」前置行时，「信贷 | 由中信信托信用购提供服务」落入前 20 行也绝不误抓为商户
+        val noWelfareMspSnapshot = ScreenSnapshot(
+            packageName = "com.taobao.taobao",
+            className = "com.alipay.android.msp.ui.views.MspContainerActivity",
+            texts = listOf(
+                "关闭",
+                "使用密码",
+                "支付金额17.78元",
+                "账号,151******48",
+                "已选中,花呗,支付渠道说明内容: 信贷 | 由中信信托信用购提供服务渠道,标签信息: 立减2.00元,",
+                "花呗",
+                "推荐",
+                "立减2.00元",
+                "信贷 | 由中信信托信用购提供服务",
+                "查看全部",
+                "付款,付款金额17.78元人民币",
+                "付款"
+            )
+        )
+        val noWelfarePending = parser.extractPendingCheckout(noWelfareMspSnapshot)!!
+        assertEquals("花呗", noWelfarePending.paymentMethodText)
+        assertFalse("Merchant must not be 信贷 subtitle, got ${noWelfarePending.merchant}", noWelfarePending.merchant.contains("信贷"))
+        assertFalse("Merchant must not contain 提供服务, got ${noWelfarePending.merchant}", noWelfarePending.merchant.contains("提供服务"))
+
+        // 3. 切换选中招商银行信用卡(9299)（排除未选中花呗的立减2.00元）
+        val switchedToCmb = ScreenSnapshot(
+            packageName = "com.taobao.taobao",
+            className = "com.alipay.android.msp.ui.views.MspContainerActivity",
+            texts = listOf(
+                "关闭",
+                "使用密码",
+                "支付金额17.78元",
+                "订单金额",
+                "¥ 17.78",
+                "未选中,网商银行储蓄卡,尾号(6978),支付渠道说明内容: 银行卡渠道,标签信息: 福利金抵0.02元,",
+                "网商银行储蓄卡",
+                "(6978)",
+                "未选中,花呗,支付渠道说明内容: 信贷 | 由中信信托信用购提供服务渠道,标签信息: 立减2.00元,",
+                "花呗",
+                "立减2.00元",
+                "已选中,招商银行信用卡,尾号(9299),支付渠道说明内容: 银行卡渠道",
+                "招商银行信用卡",
+                "(9299)",
+                "银行卡",
+                "查看全部",
+                "付款,付款金额17.78元人民币",
+                "付款"
+            )
+        )
+        val cmbPending = parser.extractPendingCheckout(switchedToCmb)!!
+        assertEquals(MoneyAmount.parseToMicros("17.78"), cmbPending.origAmountMicros)
+        assertEquals(0L, cmbPending.discountAmountMicros)
+        assertEquals("招商银行信用卡(9299)", cmbPending.paymentMethodText)
+        assertEquals("9299", cmbPending.accountHint)
+
+        // 4. 兜底分支跨行拼接银行卡与 (6978)，同时跳过未选中区块
+        val fallbackChannelSnapshot = ScreenSnapshot(
+            packageName = "com.taobao.taobao",
+            className = "com.alipay.android.msp.ui.views.MspContainerActivity",
+            texts = listOf(
+                "使用密码",
+                "支付金额17.76元",
+                "未选中,花呗",
+                "花呗",
+                "立减2.00元",
+                "查看全部",
+                "网商银行储蓄卡",
+                "(6978)",
+                "付款"
+            )
+        )
+        val fallbackPending = parser.extractPendingCheckout(fallbackChannelSnapshot)!!
+        assertEquals("网商银行储蓄卡(6978)", fallbackPending.paymentMethodText)
+        assertEquals("6978", fallbackPending.accountHint)
+        assertEquals(0L, fallbackPending.discountAmountMicros)
+
+        // 5. Stage 0 恢复保护：命中 提交订单/确认订单 且无 购物车+全选/管理 时，不被底层外卖点餐页残留 加入购物车/去结算 误杀；购物车+全选/管理 仍硬拦截
+        val stage0WithTakeoutMenuResidue = ScreenSnapshot(
+            packageName = "com.taobao.taobao",
+            className = "com.taobao.order.ConfirmOrderActivity",
+            texts = listOf(
+                "淘宝闪购",
+                "确认订单",
+                "书亦烧仙草(蔡家店) >",
+                "烧仙草大杯 x1",
+                "实付 ¥17.78",
+                "提交订单",
+                "加入购物车",
+                "去结算"
+            )
+        )
+        val recoveredStage0 = parser.extractPendingCheckout(stage0WithTakeoutMenuResidue)
+        assertNotNull(recoveredStage0)
+        assertFalse(recoveredStage0!!.isCashierStage)
+        assertEquals("书亦烧仙草(蔡家店)", recoveredStage0.merchant)
+
+        val realCartWithSubmitNoise = ScreenSnapshot(
+            packageName = "com.taobao.taobao",
+            className = "com.taobao.cart.CartActivity",
+            texts = listOf("购物车", "全选", "管理", "书亦烧仙草(蔡家店)", "实付 ¥17.78", "去结算", "提交订单")
+        )
+        assertNull(parser.extractPendingCheckout(realCartWithSubmitNoise))
+    }
+
+    @Test
+    fun filtersPinduoduoAddressCountdownColonAndPurifiesMerchantOrderNoInWeChatBillDetail() = runTest {
+        val fullAccDao = FakeAccountDao()
+        val fullAliasDao = FakeAccountAliasDao()
+        val fullCatDao = FakeCategoryDao()
+        DefaultSeedData.ensureAccountsAndTransitCard(fullAccDao, fullAliasDao)
+        DefaultSeedData.ensurePresetCategories(fullCatDao)
+        val fullAccounts = fullAccDao.getAll()
+        val fullAliases = fullAliasDao.getEnabled()
+        val fullCategories = fullCatDao.getAll()
+
+        // 1. 拼多多 Stage 0：过滤无省市区前缀路/区/栋地址、包邮/发货/倒计时与孤立冒号
+        val pddStage0Snapshot = ScreenSnapshot(
+            packageName = "com.xunmeng.pinduoduo",
+            className = "com.xunmeng.pinduoduo.activity.NewPageActivity",
+            texts = listOf(
+                "确认订单",
+                "拼多多",
+                "蔡顺路4号两江名居E区10栋",
+                "已包邮，现在下单，预计15小时内发货",
+                "，最后1小时",
+                ":",
+                "已优惠 ¥1.35",
+                "实付 ¥7.67",
+                "提交订单"
+            )
+        )
+        val pddStage0 = parser.extractPendingCheckout(pddStage0Snapshot)
+        assertNotNull(pddStage0)
+        assertFalse(pddStage0!!.isCashierStage)
+        assertEquals(MoneyAmount.parseToMicros("7.67"), pddStage0.origAmountMicros)
+        assertEquals(MoneyAmount.parseToMicros("1.35"), pddStage0.discountAmountMicros)
+        assertEquals("拼多多", pddStage0.merchant)
+        assertEquals("", pddStage0.goodsSummary)
+
+        // 2. 用例 3：微信账单详情页商品为「商户单号XP2126113016101580645375000548」时，商户净化为「拼多多」
+        for (headerMerchant in listOf("拼多多", "拼多多平台商户")) {
+            val wechatPddOrderNoGoods = ScreenSnapshot(
+                packageName = "com.tencent.mm",
+                className = "com.tencent.mm.plugin.webview.ui.tools.MMWebViewUI",
+                texts = listOf(
+                    "账单详情",
+                    headerMerchant,
+                    "-7.67",
+                    "当前状态", "支付成功",
+                    "商品", "商户单号XP2126113016101580645375000548",
+                    "商户全称", "上海寻梦信息技术有限公司",
+                    "支付方式", "零钱",
+                    "交易单号", "4200001234567890"
+                )
+            )
+            val outcome = parser.parse(wechatPddOrderNoGoods, fullAliases, fullAccounts, fullCategories)
+            assertEquals(ScreenPageKind.BILL_DETAIL, outcome.pageKind)
+            val draft = outcome.draft
+            assertNotNull(draft)
+            assertEquals(TransactionType.EXPENSE, draft!!.type)
+            assertEquals(MoneyAmount.parseToMicros("7.67"), draft.origAmountMicros)
+            assertEquals("拼多多", draft.merchant)
+            assertFalse("Merchant must not contain 商户单号, got ${draft.merchant}", draft.merchant.contains("商户单号"))
+            assertEquals(listOf("拼多多"), TagTextCodec.parse(draft.tags))
+        }
+    }
 }

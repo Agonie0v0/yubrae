@@ -765,4 +765,319 @@ class CheckoutSessionTrackerTest {
             assertEquals(ScreenPageKind.UNKNOWN, parser.parse(failedSnapshot, aliases, accounts, categories).pageKind)
         }
     }
+
+    @Test
+    fun completesReal28LineTaobaoEmbeddedMspFlowChannelSwitchesAndFlashSaleBounceBack() {
+        val baseTime = 1_732_880_000_000L
+
+        val stage0Snapshot = ScreenSnapshot(
+            packageName = "com.taobao.taobao",
+            className = "com.taobao.order.ConfirmOrderActivity",
+            texts = listOf(
+                "淘宝闪购",
+                "确认订单",
+                "书亦烧仙草(蔡家店) >",
+                "烧仙草大杯 x1",
+                "实付 ¥17.78",
+                "提交订单",
+                "加入购物车",
+                "去结算"
+            ),
+            capturedAtMillis = baseTime
+        )
+        val stage0 = parser.extractPendingCheckout(stage0Snapshot)
+        assertNotNull(stage0)
+        assertFalse(stage0!!.isCashierStage)
+        assertEquals("书亦烧仙草(蔡家店)", stage0.merchant)
+
+        val real28LineMsp = ScreenSnapshot(
+            packageName = "com.taobao.taobao",
+            className = "com.alipay.android.msp.ui.views.MspContainerActivity",
+            texts = listOf(
+                "关闭",
+                "使用密码",
+                "支付金额17.76元",
+                "账号,151******48",
+                "账号",
+                "151******48",
+                "订单金额,¥ 17.78",
+                "订单金额",
+                "¥ 17.78",
+                "已选中,福利金200可抵¥0.02,",
+                "福利金200可抵¥0.02",
+                "已选中,网商银行储蓄卡,尾号(6978),支付渠道说明内容: 银行卡渠道,标签信息: 福利金抵0.02元,",
+                "网商银行储蓄卡",
+                "(6978)",
+                "福利金抵0.02元",
+                "银行卡",
+                "未选中,花呗,支付渠道说明内容: 信贷 | 由中信信托信用购提供服务渠道,标签信息: 立减2.00元,",
+                "花呗",
+                "推荐",
+                "立减2.00元",
+                "信贷 | 由中信信托信用购提供服务",
+                "未选中,招商银行信用卡,尾号(9299),支付渠道说明内容: 银行卡渠道",
+                "招商银行信用卡",
+                "(9299)",
+                "银行卡",
+                "查看全部",
+                "付款,付款金额17.76元人民币",
+                "付款"
+            ),
+            capturedAtMillis = baseTime + 3_000L
+        )
+        val stage1Mybank = parser.extractPendingCheckout(real28LineMsp)!!
+        assertTrue(stage1Mybank.isCashierStage)
+        assertEquals(MoneyAmount.parseToMicros("17.76"), stage1Mybank.origAmountMicros)
+        assertEquals(MoneyAmount.parseToMicros("0.02"), stage1Mybank.discountAmountMicros)
+        assertEquals("网商银行储蓄卡(6978)", stage1Mybank.paymentMethodText)
+        assertEquals("6978", stage1Mybank.accountHint)
+        assertFalse(stage1Mybank.merchant.contains("使用密码"))
+
+        val flashBounceBack = ScreenSnapshot(
+            packageName = "com.taobao.taobao",
+            className = "com.taobao.order.PayResultActivity",
+            texts = listOf(
+                "淘宝闪购",
+                "点击去查看订单详情",
+                "为你推荐",
+                "蜜雪冰城(观音桥店)",
+                "¥12.00",
+                "加入购物车"
+            ),
+            capturedAtMillis = baseTime + 7_000L
+        )
+        val bounceSignal = parser.detectCheckoutCompletionSignal(flashBounceBack)!!
+        assertTrue(bounceSignal.isStrongPaidSignal)
+        assertNull(bounceSignal.confirmedAmountMicros)
+
+        // 1. 直接以默认选中的 网商银行储蓄卡(6978) 付款并跳回「点击去查看订单详情」成功落账
+        run {
+            val tracker = CheckoutSessionTracker()
+            tracker.recordCheckout(stage0)
+            tracker.recordCheckout(stage1Mybank)
+
+            val outcome = tracker.consumeIfConfirmed(flashBounceBack, bounceSignal, parser, aliases, accounts, categories)
+            assertNotNull(outcome)
+            val draft = outcome!!.draft!!
+            assertEquals(MoneyAmount.parseToMicros("17.76"), draft.origAmountMicros)
+            assertEquals("书亦烧仙草(蔡家店)", draft.merchant)
+            assertEquals("外卖", draft.categoryName)
+            assertEquals(mybankAccountId, draft.accountId)
+            assertEquals("6978", draft.accountHint)
+            assertEquals("SCREEN_CHECKOUT_CONFIRMED", draft.parserUsed)
+            assertTrue(draft.note.contains("烧仙草大杯"))
+            assertTrue(draft.note.contains("网商银行储蓄卡(6978)"))
+            assertTrue(draft.note.contains("已优惠0.02"))
+            assertFalse(draft.note.contains("已优惠2.00"))
+            assertFalse(tracker.hasActivePendingCheckout(baseTime + 7_500L))
+        }
+
+        // 2. 切换选中花呗后跳回淘宝闪购「点击去查看订单详情」成功落账
+        run {
+            val tracker = CheckoutSessionTracker()
+            tracker.recordCheckout(stage0)
+            tracker.recordCheckout(stage1Mybank)
+
+            val switchToHuabei = parser.extractPendingCheckout(
+                ScreenSnapshot(
+                    packageName = "com.taobao.taobao",
+                    className = "com.alipay.android.msp.ui.views.MspContainerActivity",
+                    texts = listOf(
+                        "关闭",
+                        "使用密码",
+                        "支付金额15.78元",
+                        "订单金额", "¥ 17.78",
+                        "未选中,网商银行储蓄卡,尾号(6978),支付渠道说明内容: 银行卡渠道,标签信息: 福利金抵0.02元,",
+                        "网商银行储蓄卡", "(6978)",
+                        "已选中,花呗,支付渠道说明内容: 信贷 | 由中信信托信用购提供服务渠道,标签信息: 立减2.00元,",
+                        "花呗", "立减2.00元",
+                        "未选中,招商银行信用卡,尾号(9299),支付渠道说明内容: 银行卡渠道",
+                        "招商银行信用卡", "(9299)",
+                        "查看全部",
+                        "付款,付款金额15.78元人民币",
+                        "付款"
+                    ),
+                    capturedAtMillis = baseTime + 5_000L
+                )
+            )!!
+            assertEquals("花呗", switchToHuabei.paymentMethodText)
+            assertEquals("", switchToHuabei.accountHint)
+            assertEquals(MoneyAmount.parseToMicros("2.00"), switchToHuabei.discountAmountMicros)
+            tracker.recordCheckout(switchToHuabei)
+
+            val outcome = tracker.consumeIfConfirmed(flashBounceBack, bounceSignal, parser, aliases, accounts, categories)
+            assertNotNull(outcome)
+            val draft = outcome!!.draft!!
+            assertEquals(MoneyAmount.parseToMicros("15.78"), draft.origAmountMicros)
+            assertEquals(huabeiAccountId, draft.accountId)
+            assertEquals("", draft.accountHint)
+            assertTrue(draft.note.contains("花呗"))
+            assertTrue(draft.note.contains("已优惠2.00"))
+        }
+
+        // 3. 切换选中招商银行信用卡(9299) 后跳回淘宝闪购「点击去查看订单详情」成功落账
+        run {
+            val cmb9299Id = (accounts.maxOfOrNull { it.id } ?: 100L) + 1L
+            val accountsWith9299 = accounts + AccountEntity(
+                id = cmb9299Id,
+                name = "招商信用卡9299",
+                groupType = AccountGroup.CREDIT,
+                currencyCode = "CNY"
+            )
+            val aliasesWith9299 = aliases + AccountAliasEntity(
+                id = (aliases.maxOfOrNull { it.id } ?: 100L) + 1L,
+                accountId = cmb9299Id,
+                matchType = AliasMatchType.CARD_LAST4,
+                pattern = "9299",
+                priority = 95
+            )
+            val tracker = CheckoutSessionTracker()
+            tracker.recordCheckout(stage0)
+            tracker.recordCheckout(stage1Mybank)
+
+            val switchToCmb9299 = parser.extractPendingCheckout(
+                ScreenSnapshot(
+                    packageName = "com.taobao.taobao",
+                    className = "com.alipay.android.msp.ui.views.MspContainerActivity",
+                    texts = listOf(
+                        "关闭",
+                        "使用密码",
+                        "支付金额17.78元",
+                        "订单金额", "¥ 17.78",
+                        "未选中,网商银行储蓄卡,尾号(6978),支付渠道说明内容: 银行卡渠道",
+                        "未选中,花呗,支付渠道说明内容: 信贷 | 由中信信托信用购提供服务渠道,标签信息: 立减2.00元,",
+                        "已选中,招商银行信用卡,尾号(9299),支付渠道说明内容: 银行卡渠道",
+                        "招商银行信用卡", "(9299)",
+                        "银行卡",
+                        "查看全部",
+                        "付款,付款金额17.78元人民币",
+                        "付款"
+                    ),
+                    capturedAtMillis = baseTime + 5_500L
+                )
+            )!!
+            assertEquals("招商银行信用卡(9299)", switchToCmb9299.paymentMethodText)
+            assertEquals("9299", switchToCmb9299.accountHint)
+            tracker.recordCheckout(switchToCmb9299)
+
+            val outcome = tracker.consumeIfConfirmed(
+                flashBounceBack,
+                bounceSignal,
+                parser,
+                aliasesWith9299,
+                accountsWith9299,
+                categories
+            )
+            assertNotNull(outcome)
+            val draft = outcome!!.draft!!
+            assertEquals(MoneyAmount.parseToMicros("17.78"), draft.origAmountMicros)
+            assertEquals(cmb9299Id, draft.accountId)
+            assertEquals("9299", draft.accountHint)
+            assertTrue(draft.note.contains("招商银行信用卡(9299)"))
+        }
+
+        // 4. ORDER_DETAIL 页面若展示渠道优惠前金额 17.78，而 Stage 1 已采集 17.76 且含渠道优惠 0.02，保留 Stage 1 实付 17.76
+        run {
+            val tracker = CheckoutSessionTracker()
+            tracker.recordCheckout(stage0)
+            tracker.recordCheckout(stage1Mybank)
+
+            val orderDetailPreDiscount = ScreenSnapshot(
+                packageName = "com.taobao.taobao",
+                className = "com.taobao.order.detail.OrderDetailActivity",
+                texts = listOf(
+                    "淘宝闪购",
+                    "等待商家接单",
+                    "预计21:28送达",
+                    "书亦烧仙草(蔡家店)",
+                    "实付 ¥17.78",
+                    "取消订单"
+                ),
+                capturedAtMillis = baseTime + 8_000L
+            )
+            val detailSignal = parser.detectCheckoutCompletionSignal(orderDetailPreDiscount)!!
+            assertEquals(ScreenPageKind.ORDER_DETAIL, detailSignal.pageKind)
+            assertEquals(MoneyAmount.parseToMicros("17.78"), detailSignal.confirmedAmountMicros)
+
+            val outcome = tracker.consumeIfConfirmed(orderDetailPreDiscount, detailSignal, parser, aliases, accounts, categories)
+            assertNotNull(outcome)
+            assertEquals(MoneyAmount.parseToMicros("17.76"), outcome!!.draft!!.origAmountMicros)
+        }
+    }
+
+    @Test
+    fun fixesPinduoduoWeChatPayAmountPriorityMerchantStopWordAndAddressCountdownNote() {
+        val baseTime = 1_732_890_000_000L
+        val wechatAccountId = accounts.first { it.name == "微信零钱" }.id
+        val tracker = CheckoutSessionTracker()
+
+        // 1. Stage 0：拼多多确认订单页（含无省市区前缀地址、包邮/发货/倒计时与孤立冒号）
+        val pddStage0Snapshot = ScreenSnapshot(
+            packageName = "com.xunmeng.pinduoduo",
+            className = "com.xunmeng.pinduoduo.activity.NewPageActivity",
+            texts = listOf(
+                "确认订单",
+                "拼多多",
+                "蔡顺路4号两江名居E区10栋",
+                "已包邮，现在下单，预计15小时内发货",
+                "，最后1小时",
+                ":",
+                "已优惠 ¥1.35",
+                "实付 ¥7.67",
+                "提交订单"
+            ),
+            capturedAtMillis = baseTime
+        )
+        val stage0 = parser.extractPendingCheckout(pddStage0Snapshot)!!
+        assertFalse(stage0.isCashierStage)
+        assertEquals("拼多多", stage0.merchant)
+        assertEquals("", stage0.goodsSummary)
+        assertEquals(MoneyAmount.parseToMicros("1.35"), stage0.discountAmountMicros)
+        tracker.recordCheckout(stage0)
+
+        // 2. Stage 1：微信支付弹窗含「使用密码」且误采 ¥7.00
+        val wechatStage1Snapshot = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.wallet_core.ui.WalletPayUI",
+            texts = listOf(
+                "使用密码",
+                "拼多多",
+                "确认付款 ¥7.00",
+                "零钱"
+            ),
+            capturedAtMillis = baseTime + 3_000L
+        )
+        val stage1 = parser.extractPendingCheckout(wechatStage1Snapshot)!!
+        assertTrue(stage1.isCashierStage)
+        assertEquals(MoneyAmount.parseToMicros("7.00"), stage1.origAmountMicros)
+        assertFalse("Stage 1 merchant must not be 使用密码, got ${stage1.merchant}", stage1.merchant.contains("使用密码"))
+        tracker.recordCheckout(stage1)
+
+        // 3. 微信支付成功页（支付成功 / 拼多多 / ¥7.67，无「完成」按钮触发 SCREEN_CHECKOUT_CONFIRMED）
+        val wechatPaySuccess = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.wallet_core.ui.WalletPaidSuccessUI",
+            texts = listOf("支付成功", "拼多多", "¥7.67"),
+            capturedAtMillis = baseTime + 6_000L
+        )
+        val signal = parser.detectCheckoutCompletionSignal(wechatPaySuccess)
+        assertNotNull(signal)
+        assertEquals(ScreenPageKind.PAY_SUCCESS, signal!!.pageKind)
+        assertEquals(MoneyAmount.parseToMicros("7.67"), signal.confirmedAmountMicros)
+
+        val outcome = tracker.consumeIfConfirmed(wechatPaySuccess, signal, parser, aliases, accounts, categories)
+        assertNotNull(outcome)
+        val draft = outcome!!.draft!!
+        assertEquals(MoneyAmount.parseToMicros("7.67"), draft.origAmountMicros)
+        assertEquals("拼多多", draft.merchant)
+        assertEquals(wechatAccountId, draft.accountId)
+        assertEquals("SCREEN_CHECKOUT_CONFIRMED", draft.parserUsed)
+        assertTrue("Expected tag 拼多多, got ${draft.tags}", draft.tags.contains("拼多多"))
+        assertTrue("Expected discount in note, got ${draft.note}", draft.note.contains("已优惠1.35"))
+        assertFalse("Note leaked address: ${draft.note}", draft.note.contains("蔡顺路"))
+        assertFalse("Note leaked address: ${draft.note}", draft.note.contains("两江名居"))
+        assertFalse("Note leaked shipping: ${draft.note}", draft.note.contains("已包邮"))
+        assertFalse("Note leaked countdown: ${draft.note}", draft.note.contains("最后1小时"))
+        assertFalse("Note leaked isolated colon: ${draft.note}", draft.note.contains(":"))
+    }
 }
