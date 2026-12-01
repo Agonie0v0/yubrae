@@ -271,10 +271,11 @@ private fun CaptureLogCard(
                     }
 
                     if (log.errorMessage.isNotBlank()) {
+                        val isDedupNote = log.parseStatus == ParseStatus.MERGED_DEDUP
                         Text(
-                            text = "错误/提示：${log.errorMessage}",
+                            text = if (isDedupNote) "去重说明：${log.errorMessage}" else "错误/提示：${log.errorMessage}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
+                            color = if (isDedupNote) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error
                         )
                     }
 
@@ -319,6 +320,10 @@ private fun formatCaptureLogForClipboard(log: RawCaptureLogEntity): String = bui
     if (log.parserUsed.isNotBlank()) {
         append(" · 解析器：").append(log.parserUsed)
     }
+    append("\n状态：").append(log.parseStatus)
+    if (log.linkedTransactionId != null) {
+        append(" · 关联交易：#").append(log.linkedTransactionId)
+    }
     if (log.title.isNotBlank()) {
         append("\n标题：").append(log.title)
     }
@@ -327,7 +332,11 @@ private fun formatCaptureLogForClipboard(log: RawCaptureLogEntity): String = bui
         append("\n解析JSON:\n").append(log.extractedJson)
     }
     if (log.errorMessage.isNotBlank()) {
-        append("\n提示:").append(log.errorMessage)
+        if (log.parseStatus == ParseStatus.MERGED_DEDUP) {
+            append("\n去重说明：").append(log.errorMessage)
+        } else {
+            append("\n提示:").append(log.errorMessage)
+        }
     }
 }
 

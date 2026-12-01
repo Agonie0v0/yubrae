@@ -891,4 +891,215 @@ class CaptureDeduplicatorTest {
         assertNotNull(sameSenderMatch)
         assertEquals(zhangSanRedPacketTx.id, sameSenderMatch!!.existingTransaction.id)
     }
+
+    @Test
+    fun detectsConflictingGroupRedPacketDetailAcrossLayoutsAndAllowsSamePacketScrollOrProgressUpgrade() {
+        val baseSameLayout = """
+            红包记录
+            不只是面筋（满15免费配送）的拼手气红包
+            恭喜发财，大吉大利
+            0.01
+            元
+            已存入零钱，可直接消费
+            回复表情到聊天
+            70个红包，6秒被抢光
+            永远快乐
+            0.07元
+            16:02
+            手气最佳
+            路人甲
+            0.02元
+            16:02
+            我
+            0.01元
+        """.trimIndent()
+
+        // 1. 同一群红包轻微滑动，末尾多出一行 16:02 -> 不冲突 (false)
+        val scrolledSameLayout = "$baseSameLayout\n16:02"
+        assertFalse(hasConflictingGroupRedPacketDetail(baseSameLayout, scrolledSameLayout))
+
+        // 2. 兼容 (昵称, 时间, 金额[, 手气最佳]) 排版，且与 (昵称, 金额, 时间[, 手气最佳]) 同红包一致 -> 不冲突 (false)
+        val timeBeforeAmountSamePacket = """
+            微信账单详情页
+            红包记录
+            不只是面筋（满15免费配送）的拼手气红包
+            恭喜发财，大吉大利
+            0.01
+            元
+            已存入零钱，可直接消费
+            70个红包，6秒被抢光
+            永远快乐
+            16:02
+            0.07元
+            手气最佳
+            路人甲
+            16:02
+            0.02元
+            我
+            16:02
+            0.01元
+        """.trimIndent()
+        assertFalse(hasConflictingGroupRedPacketDetail(baseSameLayout, timeBeforeAmountSamePacket))
+
+        // 3. 领取中 vs 已抢光 -> 允许同红包状态演进融合 (false)
+        val inProgressPacket = """
+            红包记录
+            不只是面筋（满15免费配送）的拼手气红包
+            恭喜发财，大吉大利
+            0.01元
+            已存入零钱，可直接消费
+            已领取 65/70个
+            路人甲
+            0.02元
+            16:02
+        """.trimIndent()
+        assertFalse(hasConflictingGroupRedPacketDetail(inProgressPacket, baseSameLayout))
+        assertFalse(hasConflictingGroupRedPacketDetail(baseSameLayout, inProgressPacket))
+
+        // 4. 不同「秒被抢光」摘要 -> 冲突 (true)
+        val diffDurationPacket = """
+            红包记录
+            不只是面筋（满15免费配送）的拼手气红包
+            恭喜发财，大吉大利
+            0.01元
+            已存入零钱，可直接消费
+            70个红包，9秒被抢光
+            永远快乐
+            0.07元
+            16:02
+            手气最佳
+            我
+            0.01元
+            16:02
+        """.trimIndent()
+        assertTrue(hasConflictingGroupRedPacketDetail(diffDurationPacket, baseSameLayout))
+
+        // 5. 相同「秒被抢光」但不同「手气最佳」（同时验证 (昵称, 时间, 金额) 排版）-> 冲突 (true)
+        val diffBestLuckTimeBeforeAmount = """
+            红包记录
+            不只是面筋（满15免费配送）的拼手气红包
+            恭喜发财，大吉大利
+            0.01元
+            已存入零钱，可直接消费
+            70个红包，6秒被抢光
+            幸运星
+            16:02
+            0.09元
+            手气最佳
+            路人甲
+            16:02
+            0.02元
+        """.trimIndent()
+        assertTrue(hasConflictingGroupRedPacketDetail(diffBestLuckTimeBeforeAmount, baseSameLayout))
+
+        // 6. 相同「秒被抢光」且无手气最佳徽章，但各自 >=2 名领取人且列表无交集 -> 冲突 (true)
+        val noBadgePacketA = """
+            红包记录
+            不只是面筋（满15免费配送）的拼手气红包
+            0.01元
+            已存入零钱，可直接消费
+            70个红包，6秒被抢光
+            张三
+            0.05元
+            16:02
+            李四
+            0.03元
+            16:02
+        """.trimIndent()
+        val noBadgePacketB = """
+            红包记录
+            不只是面筋（满15免费配送）的拼手气红包
+            0.01元
+            已存入零钱，可直接消费
+            70个红包，6秒被抢光
+            王五
+            16:02
+            0.06元
+            赵六
+            16:02
+            0.01元
+        """.trimIndent()
+        assertTrue(hasConflictingGroupRedPacketDetail(noBadgePacketA, noBadgePacketB))
+
+        // 7. 无边界锚点时不误抓顶部本人实得金额作为领取人列表 -> 不判冲突 (false)
+        val noBoundaryA = """
+            不只是面筋的拼手气红包
+            0.01元
+            70个红包，6秒被抢光
+        """.trimIndent().replace("70个红包，6秒被抢光", "详情")
+        val noBoundaryB = """
+            另一人
+            0.05元
+            详情
+        """.trimIndent()
+        assertFalse(hasConflictingGroupRedPacketDetail(noBoundaryA, noBoundaryB))
+    }
+
+    @Test
+    fun doesNotMergeSmallGroupRedPacketsWithOneCentDifferenceWithinTwoMinutes() = runTest {
+        DefaultSeedData.ensurePresetCategories(categoryDao)
+        val categoriesById = categoryDao.getAll().associateBy { it.id }
+        val accountsById = accountDao.getAll().associateBy { it.id }
+        val wechatWallet = accountDao.getByName("微信零钱")!!
+        val wechatRedPacketCat = categoryDao.findByNameAndType("微信红包", TransactionType.INCOME)!!
+        val deduplicator = CaptureDeduplicator()
+        val baseTime = 1_732_600_000_000L
+        val amount002 = MoneyAmount.parseToMicros("0.02")!!
+        val amount001 = MoneyAmount.parseToMicros("0.01")!!
+
+        val firstTx = TransactionEntity(
+            id = 601L,
+            type = TransactionType.INCOME,
+            timestamp = baseTime,
+            origAmountMicros = amount002,
+            origCurrency = "CNY",
+            accountId = wechatWallet.id,
+            accountAmountMicros = amount002,
+            accountCurrency = "CNY",
+            categoryId = wechatRedPacketCat.id,
+            merchant = "微信红包",
+            note = "来自不只是面筋（满15免费配送）的红包",
+            sourceType = CaptureChannel.SCREEN,
+            status = TransactionStatus.CONFIRMED
+        )
+        val firstLog = RawCaptureLogEntity(
+            id = 601L,
+            channel = CaptureChannel.SCREEN,
+            sourcePackage = "com.tencent.mm",
+            title = "微信账单详情页",
+            content = "不只是面筋（满15免费配送）的拼手气红包\n0.02元\n已存入零钱，可直接消费\n已领取 35/70个\n张三\n0.02元\n16:01",
+            capturedAt = baseTime,
+            parseStatus = ParseStatus.MATCHED_LOCAL,
+            parserUsed = "SCREEN_BILL_DETAIL",
+            linkedTransactionId = firstTx.id
+        )
+
+        val secondDraft = ParsedBillDraft(
+            type = TransactionType.INCOME,
+            origAmountMicros = amount001,
+            origCurrency = "CNY",
+            accountId = wechatWallet.id,
+            categoryId = wechatRedPacketCat.id,
+            categoryName = "微信红包",
+            merchant = "微信红包",
+            note = "来自不只是面筋（满15免费配送）的红包",
+            timestamp = baseTime + 30_000L,
+            parserUsed = "SCREEN_BILL_DETAIL"
+        )
+
+        val match = deduplicator.findMatchAndMerge(
+            incomingDraft = secondDraft,
+            incomingChannel = CaptureChannel.SCREEN,
+            incomingSourcePackage = "com.tencent.mm",
+            incomingRawText = "微信账单详情页\n不只是面筋（满15免费配送）的拼手气红包\n0.01元\n已存入零钱，可直接消费\n已领取 40/70个\n我\n0.01元\n16:02",
+            recentTransactions = listOf(firstTx),
+            recentLogsByTxId = mapOf(firstTx.id to firstLog),
+            accountsById = accountsById,
+            categoriesById = categoriesById,
+            customWindowMillis = 120_000L,
+            allowPlatformShellMerge = true
+        )
+
+        assertNull(match)
+    }
 }
