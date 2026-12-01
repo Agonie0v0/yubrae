@@ -17,6 +17,7 @@ import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
@@ -27,6 +28,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -135,6 +137,7 @@ class FloatingConfirmService : Service() {
         context: Context,
         private val onOutsideTouch: () -> Unit,
         private val onBackPressedWhileFocusable: () -> Boolean,
+        private val onWindowFocusGained: () -> Unit,
         private val onWindowFocusLost: () -> Unit
     ) : FrameLayout(context) {
 
@@ -156,7 +159,9 @@ class FloatingConfirmService : Service() {
 
         override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
             super.onWindowFocusChanged(hasWindowFocus)
-            if (!hasWindowFocus) {
+            if (hasWindowFocus) {
+                onWindowFocusGained()
+            } else {
                 onWindowFocusLost()
             }
         }
@@ -371,27 +376,6 @@ class FloatingConfirmService : Service() {
         val owner = OverlayComposeOwner().apply { onAttach() }
         overlayComposeOwner = owner
 
-        val wrapper = OverlayWrapperLayout(
-            context = this,
-            onOutsideTouch = { releaseImeFocus() },
-            onBackPressedWhileFocusable = {
-                if (windowFocusableForIme) {
-                    releaseImeFocus()
-                    true
-                } else {
-                    false
-                }
-            },
-            onWindowFocusLost = {
-                if (windowFocusableForIme) {
-                    releaseImeFocus()
-                }
-            }
-        )
-        wrapper.setViewTreeLifecycleOwner(owner)
-        wrapper.setViewTreeSavedStateRegistryOwner(owner)
-        wrapper.setViewTreeViewModelStoreOwner(owner)
-
         val composeView = ComposeView(this).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
             setViewTreeLifecycleOwner(owner)
@@ -419,6 +403,41 @@ class FloatingConfirmService : Service() {
                 )
             }
         }
+
+        lateinit var wrapper: OverlayWrapperLayout
+        wrapper = OverlayWrapperLayout(
+            context = this,
+            onOutsideTouch = { releaseImeFocus() },
+            onBackPressedWhileFocusable = {
+                if (windowFocusableForIme) {
+                    releaseImeFocus()
+                    true
+                } else {
+                    false
+                }
+            },
+            onWindowFocusGained = {
+                if (windowFocusableForIme) {
+                    // 动态去掉 FLAG_NOT_FOCUSABLE 后在真正拿到窗口焦点时重算 insets 并显式拉起软键盘
+                    ViewCompat.requestApplyInsets(wrapper)
+                    wrapper.post {
+                        if (!windowFocusableForIme || !wrapper.isAttachedToWindow) return@post
+                        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                        val target = wrapper.findFocus() ?: composeView
+                        imm?.showSoftInput(target, InputMethodManager.SHOW_IMPLICIT)
+                    }
+                }
+            },
+            onWindowFocusLost = {
+                if (windowFocusableForIme) {
+                    releaseImeFocus()
+                }
+            }
+        )
+        wrapper.setViewTreeLifecycleOwner(owner)
+        wrapper.setViewTreeSavedStateRegistryOwner(owner)
+        wrapper.setViewTreeViewModelStoreOwner(owner)
+
         wrapper.addView(
             composeView,
             FrameLayout.LayoutParams(
@@ -427,6 +446,7 @@ class FloatingConfirmService : Service() {
             )
         )
 
+        @Suppress("DEPRECATION")
         val layoutParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -436,7 +456,9 @@ class FloatingConfirmService : Service() {
         ).apply {
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
             y = 0
-            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED or
+                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+            applyOverlayInsetsConfig(this)
         }
 
         val attachResult = runCatching { wm.addView(wrapper, layoutParams) }
@@ -468,6 +490,16 @@ class FloatingConfirmService : Service() {
         setWindowFocusable(false)
     }
 
+    /** 配置悬浮窗在 Android R+ 上的服务端避让区域，确保系统栏与软键盘可顶起窗口 */
+    private fun applyOverlayInsetsConfig(lp: WindowManager.LayoutParams) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            lp.fitInsetsTypes = WindowInsets.Type.statusBars() or
+                WindowInsets.Type.navigationBars() or
+                WindowInsets.Type.ime()
+            lp.isFitInsetsIgnoringVisibility = false
+        }
+    }
+
     @Suppress("DEPRECATION")
     private fun setWindowFocusable(focusable: Boolean) {
         val wm = windowManager ?: return
@@ -482,7 +514,7 @@ class FloatingConfirmService : Service() {
         val desiredSoftInput = if (focusable) {
             WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
         } else {
-            WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
         }
 
         if (lp.flags == desiredFlags && lp.softInputMode == desiredSoftInput && windowFocusableForIme == focusable) {
@@ -490,8 +522,12 @@ class FloatingConfirmService : Service() {
         }
         lp.flags = desiredFlags
         lp.softInputMode = desiredSoftInput
+        applyOverlayInsetsConfig(lp)
         windowFocusableForIme = focusable
-        runCatching { wm.updateViewLayout(wrapper, lp) }
+        val updated = runCatching { wm.updateViewLayout(wrapper, lp) }.isSuccess
+        if (updated) {
+            wrapper.post { ViewCompat.requestApplyInsets(wrapper) }
+        }
     }
 
     private fun pauseCountdownForUserInteraction(state: FloatingEditorUiState) {
@@ -778,8 +814,7 @@ class FloatingConfirmService : Service() {
         private const val DEFAULT_WINDOW_FLAGS =
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
 
         private fun formatConvertedAccountHint(
             origCurrency: String,
