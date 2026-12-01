@@ -1080,4 +1080,316 @@ class CheckoutSessionTrackerTest {
         assertFalse("Note leaked countdown: ${draft.note}", draft.note.contains("最后1小时"))
         assertFalse("Note leaked isolated colon: ${draft.note}", draft.note.contains(":"))
     }
+
+    @Test
+    fun confirmsTaobaoEmbeddedMspStage1ViaOngoingNotificationAndHyperOsFocusParam() {
+        val baseTime = 1_732_900_000_000L
+
+        val realLogMspSnapshot = ScreenSnapshot(
+            packageName = "com.taobao.taobao",
+            className = "com.alipay.android.msp.ui.views.MspContainerActivity",
+            texts = listOf(
+                "关闭",
+                "使用密码",
+                "支付金额15.09元",
+                "账号,151******48",
+                "账号",
+                "151******48",
+                "订单金额,¥ 15.10",
+                "订单金额",
+                "¥ 15.10",
+                "已选中,福利金100可抵¥0.01,",
+                "福利金100可抵¥0.01",
+                "已选中,网商银行储蓄卡,尾号(6978),支付渠道说明内容: 银行卡渠道,标签信息: 福利金抵0.01元,",
+                "网商银行储蓄卡",
+                "(6978)",
+                "福利金抵0.01元",
+                "银行卡",
+                "未选中,花呗,支付渠道说明内容: 信贷 | 由中信信托信用购提供服务渠道,标签信息: 立减2.00元,",
+                "花呗",
+                "推荐",
+                "立减2.00元",
+                "信贷 | 由中信信托信用购提供服务",
+                "未选中,招商银行信用卡,尾号(9299),支付渠道说明内容: 银行卡渠道",
+                "招商银行信用卡",
+                "(9299)",
+                "银行卡",
+                "查看全部",
+                "付款,付款金额15.09元人民币",
+                "付款"
+            ),
+            capturedAtMillis = baseTime
+        )
+        val stage1 = parser.extractPendingCheckout(realLogMspSnapshot)!!
+        assertTrue(stage1.isCashierStage)
+        assertEquals(MoneyAmount.parseToMicros("15.09"), stage1.origAmountMicros)
+        assertEquals(MoneyAmount.parseToMicros("0.01"), stage1.discountAmountMicros)
+        assertEquals("网商银行储蓄卡(6978)", stage1.paymentMethodText)
+        assertEquals("6978", stage1.accountHint)
+
+        // 跳回 TMSActivity 4 节点黑盒快照 -> 必须不识别出完成信号
+        val tmsBlackboxSnapshot = ScreenSnapshot(
+            packageName = "com.taobao.taobao",
+            className = "com.taobao.themis.container.app.TMSActivity",
+            texts = listOf("返回", "更多_细11 按钮", "ꁭ", "11"),
+            capturedAtMillis = baseTime + 4_000L
+        )
+        assertNull(parser.detectCheckoutCompletionSignal(tmsBlackboxSnapshot))
+
+        // 场景 A：淘宝常驻实时通知「淘宝闪购 / 商家已接单，预计19:40送达」
+        run {
+            val tracker = CheckoutSessionTracker()
+            tracker.recordCheckout(stage1)
+            assertNull(parser.detectCheckoutCompletionSignal(tmsBlackboxSnapshot))
+            val activePending = tracker.peekActivePendingCheckout(baseTime + 8_000L)!!
+            assertTrue(CheckoutNotificationConfirmHelper.isEligibleStage1FulfillmentPackage("com.taobao.taobao", activePending))
+
+            val confirmSnapshot = CheckoutNotificationConfirmHelper.buildFulfillmentConfirmationSnapshot(
+                pkg = "com.taobao.taobao",
+                title = "淘宝闪购",
+                content = "商家已接单，预计19:40送达",
+                focusTexts = emptyList(),
+                timestampMillis = baseTime + 8_000L
+            )
+            assertNotNull(confirmSnapshot)
+            val signal = CheckoutNotificationConfirmHelper.resolveNotificationCompletionSignal(confirmSnapshot!!, parser)
+            assertNotNull(signal)
+            assertEquals(ScreenPageKind.ORDER_DETAIL, signal!!.pageKind)
+            assertTrue(signal.isTakeout)
+            assertTrue(signal.isStrongPaidSignal)
+
+            val outcome = tracker.consumeIfConfirmed(confirmSnapshot, signal, parser, aliases, accounts, categories)
+            assertNotNull(outcome)
+            val draft = outcome!!.draft!!
+            assertEquals(MoneyAmount.parseToMicros("15.09"), draft.origAmountMicros)
+            assertEquals(mybankAccountId, draft.accountId)
+            assertEquals("6978", draft.accountHint)
+            assertEquals("外卖", draft.categoryName)
+            assertTrue("Expected tag 淘宝, got ${draft.tags}", draft.tags.contains("淘宝"))
+            assertTrue(draft.note.contains("网商银行储蓄卡(6978)"))
+            assertTrue(draft.note.contains("已优惠0.01"))
+            assertFalse(draft.note.contains("已优惠2.00"))
+
+            // 一次性消费：清空 Stage 1，二次触发返回 null
+            assertFalse(tracker.hasActivePendingCheckout(baseTime + 8_500L))
+            assertNull(
+                tracker.consumeIfConfirmed(
+                    confirmSnapshot.copy(capturedAtMillis = baseTime + 9_000L),
+                    signal,
+                    parser,
+                    aliases,
+                    accounts,
+                    categories
+                )
+            )
+        }
+
+        // 场景 B：澎湃超级岛 miui.focus.param JSON（含颜色/Scheme/res:/纯数字过滤与「正在配送」「19:40送达」提取）
+        run {
+            val tracker = CheckoutSessionTracker()
+            tracker.recordCheckout(stage1)
+            val activePending = tracker.peekActivePendingCheckout(baseTime + 10_000L)!!
+            assertTrue(CheckoutNotificationConfirmHelper.isEligibleStage1FulfillmentPackage("com.taobao.taobao", activePending))
+
+            val focusParam = """
+                {
+                  "param_v2": {
+                    "business": "taobao_flash",
+                    "protocol": 1,
+                    "colorTitle": "#FF5500",
+                    "pic": "res:ic_rider",
+                    "badge": "rider_badge.png",
+                    "progress": "60",
+                    "actionIntent": "tbopen://m.taobao.com/wm/order?id=12345",
+                    "webFallback": "https://h5.m.taobao.com/wm/order",
+                    "alipayLink": "alipays://platformapi/startapp",
+                    "wechatLink": "weixin://dl/business",
+                    "longGarbage": "${"a".repeat(90)}",
+                    "baseInfo": {
+                      "title": "正在配送",
+                      "content": "19:40送达"
+                    },
+                    "highlights": [
+                      "正在配送",
+                      "19:40送达"
+                    ]
+                  }
+                }
+            """.trimIndent()
+            val focusTexts = CheckoutNotificationConfirmHelper.extractHyperOsFocusTexts(focusParam)
+            assertEquals(listOf("正在配送", "19:40送达"), focusTexts)
+            assertTrue(CheckoutNotificationConfirmHelper.extractHyperOsFocusTexts("{not-json").isEmpty())
+
+            val confirmSnapshot = CheckoutNotificationConfirmHelper.buildFulfillmentConfirmationSnapshot(
+                pkg = "com.taobao.taobao",
+                title = "",
+                content = "",
+                focusTexts = focusTexts,
+                timestampMillis = baseTime + 10_000L
+            )
+            assertNotNull(confirmSnapshot)
+            val signal = CheckoutNotificationConfirmHelper.resolveNotificationCompletionSignal(confirmSnapshot!!, parser)
+            assertNotNull(signal)
+            assertEquals(ScreenPageKind.ORDER_DETAIL, signal!!.pageKind)
+            assertTrue(signal.isTakeout)
+            assertFalse("ETA must not leak as merchantHint: ${signal.merchantHint}", signal.merchantHint.contains("19:40"))
+
+            val outcome = tracker.consumeIfConfirmed(confirmSnapshot, signal, parser, aliases, accounts, categories)
+            assertNotNull(outcome)
+            val draft = outcome!!.draft!!
+            assertEquals(MoneyAmount.parseToMicros("15.09"), draft.origAmountMicros)
+            assertEquals(mybankAccountId, draft.accountId)
+            assertEquals("6978", draft.accountHint)
+            assertEquals("外卖", draft.categoryName)
+            assertTrue("Expected tag 淘宝, got ${draft.tags}", draft.tags.contains("淘宝"))
+            assertFalse("ETA must not leak as merchant: ${draft.merchant}", draft.merchant.contains("19:40"))
+            assertFalse(tracker.hasActivePendingCheckout(baseTime + 10_500L))
+        }
+    }
+
+    @Test
+    fun blocksInactiveStage1AndForbiddenFulfillmentNotifications() {
+        val baseTime = 1_732_910_000_000L
+
+        // 1. Stage 0（非收银台）不放行通知确认
+        val stage0Only = PendingCheckoutContext(
+            sourcePackage = "com.taobao.taobao",
+            merchant = "书亦烧仙草(蔡家店)",
+            origAmountMicros = MoneyAmount.parseToMicros("15.09")!!,
+            isTakeout = true,
+            capturedAtMillis = baseTime,
+            isCashierStage = false
+        )
+        assertFalse(CheckoutNotificationConfirmHelper.isEligibleStage1FulfillmentPackage("com.taobao.taobao", stage0Only))
+
+        // 2. Stage 1 超过 35s 非激活期 -> 不得消费
+        val tracker = CheckoutSessionTracker()
+        val activeStage1 = PendingCheckoutContext(
+            sourcePackage = "com.taobao.taobao",
+            merchant = "书亦烧仙草(蔡家店)",
+            origAmountMicros = MoneyAmount.parseToMicros("15.09")!!,
+            paymentMethodText = "网商银行储蓄卡(6978)",
+            accountHint = "6978",
+            isTakeout = true,
+            capturedAtMillis = baseTime,
+            isCashierStage = true
+        )
+        tracker.recordCheckout(activeStage1)
+        assertNull(tracker.peekActivePendingCheckout(baseTime + 35_001L))
+
+        val lateSnap = CheckoutNotificationConfirmHelper.buildFulfillmentConfirmationSnapshot(
+            pkg = "com.taobao.taobao",
+            title = "淘宝闪购",
+            content = "商家已接单，预计19:40送达",
+            focusTexts = emptyList(),
+            timestampMillis = baseTime + 36_000L
+        )!!
+        val lateSignal = CheckoutNotificationConfirmHelper.resolveNotificationCompletionSignal(lateSnap, parser)!!
+        assertNull(tracker.consumeIfConfirmed(lateSnap, lateSignal, parser, aliases, accounts, categories))
+
+        // 3. 禁止词拦截（待付款 / 取消订单 / 优惠券 等）-> buildFulfillmentConfirmationSnapshot 严格返回 null
+        val freshTracker = CheckoutSessionTracker().apply { recordCheckout(activeStage1) }
+        val forbiddenContents = listOf(
+            "待付款，请尽快完成支付",
+            "订单已申请取消订单",
+            "正在配送，领一张外卖优惠券",
+            "商家已接单？点击查看如何领红包来了",
+            "下单成功满减立减5元"
+        )
+        for (badContent in forbiddenContents) {
+            assertNull(
+                "Expected null for forbidden content: $badContent",
+                CheckoutNotificationConfirmHelper.buildFulfillmentConfirmationSnapshot(
+                    pkg = "com.taobao.taobao",
+                    title = "淘宝闪购",
+                    content = badContent,
+                    focusTexts = emptyList(),
+                    timestampMillis = baseTime + 5_000L
+                )
+            )
+        }
+
+        // 4. 仅含屏幕未覆盖词（如「配送中」「预计19:40送达」「下单成功」）的兜底信号与紧凑诊断摘要
+        val deliveryOnlySnap = CheckoutNotificationConfirmHelper.buildFulfillmentConfirmationSnapshot(
+            pkg = "com.taobao.taobao",
+            title = "",
+            content = "配送中",
+            focusTexts = emptyList(),
+            timestampMillis = baseTime + 5_000L
+        )!!
+        val deliveryFallbackSignal = CheckoutNotificationConfirmHelper.resolveNotificationCompletionSignal(deliveryOnlySnap, parser)!!
+        assertEquals(ScreenPageKind.ORDER_DETAIL, deliveryFallbackSignal.pageKind)
+        assertTrue(deliveryFallbackSignal.isStrongPaidSignal)
+
+        val paySuccessOnlySnap = CheckoutNotificationConfirmHelper.buildFulfillmentConfirmationSnapshot(
+            pkg = "com.jingdong.app.mall",
+            title = "京东",
+            content = "您已下单成功",
+            focusTexts = emptyList(),
+            timestampMillis = baseTime + 5_000L
+        )!!
+        val paySuccessSignal = CheckoutNotificationConfirmHelper.resolveNotificationCompletionSignal(paySuccessOnlySnap, parser)!!
+        assertEquals(ScreenPageKind.PAY_SUCCESS, paySuccessSignal.pageKind)
+        assertFalse(paySuccessSignal.isTakeout)
+
+        val diagSummary = CheckoutNotificationConfirmHelper.buildCompactNotificationDiagSummary(
+            pkg = "com.taobao.taobao",
+            isOngoing = true,
+            title = "淘宝闪购",
+            content = "进度更新".repeat(120),
+            focusTexts = listOf("配送更新"),
+            extraKeys = listOf("android.title", "miui.focus.param")
+        )
+        assertTrue(diagSummary.length <= 600)
+        assertTrue(diagSummary.contains("pkg=com.taobao.taobao"))
+        assertTrue(diagSummary.contains("ongoing=true"))
+        assertTrue(diagSummary.contains("miui.focus.param"))
+        assertTrue(freshTracker.hasActivePendingCheckout(baseTime + 5_000L))
+    }
+
+    @Test
+    fun confirmsCrossPackageIndependentAlipayStage1WithTaobaoFulfillmentNotification() {
+        val baseTime = 1_732_920_000_000L
+        val tracker = CheckoutSessionTracker()
+
+        val alipayStage1 = PendingCheckoutContext(
+            sourcePackage = "com.eg.android.AlipayGphone",
+            merchant = "书亦烧仙草(蔡家店)",
+            goodsSummary = "烧仙草大杯 x1",
+            origAmountMicros = MoneyAmount.parseToMicros("15.09")!!,
+            discountAmountMicros = MoneyAmount.parseToMicros("0.01")!!,
+            paymentMethodText = "网商银行储蓄卡(6978)",
+            accountHint = "6978",
+            isTakeout = true,
+            capturedAtMillis = baseTime,
+            isCashierStage = true
+        )
+        tracker.recordCheckout(alipayStage1)
+
+        val activePending = tracker.peekActivePendingCheckout(baseTime + 6_000L)!!
+        assertTrue(CheckoutNotificationConfirmHelper.isEligibleStage1FulfillmentPackage("com.taobao.taobao", activePending))
+        assertFalse(CheckoutNotificationConfirmHelper.isEligibleStage1FulfillmentPackage("com.android.systemui", activePending))
+
+        val confirmSnapshot = CheckoutNotificationConfirmHelper.buildFulfillmentConfirmationSnapshot(
+            pkg = "com.taobao.taobao",
+            title = "淘宝闪购",
+            content = "预计19:40送达",
+            focusTexts = emptyList(),
+            timestampMillis = baseTime + 6_000L
+        )!!
+        val signal = CheckoutNotificationConfirmHelper.resolveNotificationCompletionSignal(confirmSnapshot, parser)!!
+        assertEquals(ScreenPageKind.ORDER_DETAIL, signal.pageKind)
+        assertTrue(signal.isTakeout)
+
+        val outcome = tracker.consumeIfConfirmed(confirmSnapshot, signal, parser, aliases, accounts, categories)
+        assertNotNull(outcome)
+        val draft = outcome!!.draft!!
+        assertEquals(MoneyAmount.parseToMicros("15.09"), draft.origAmountMicros)
+        assertEquals("书亦烧仙草(蔡家店)", draft.merchant)
+        assertEquals("外卖", draft.categoryName)
+        assertEquals(mybankAccountId, draft.accountId)
+        assertEquals("6978", draft.accountHint)
+        assertTrue("Expected tag 淘宝, got ${draft.tags}", draft.tags.contains("淘宝"))
+        assertFalse(tracker.hasActivePendingCheckout(baseTime + 6_500L))
+    }
 }
