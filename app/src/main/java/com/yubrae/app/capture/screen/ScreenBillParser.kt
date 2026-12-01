@@ -2512,8 +2512,11 @@ class ScreenBillParser(
     private fun isValidPaymentMethodAccountName(line: String): Boolean =
         line.trim().lowercase(Locale.ROOT) in VALID_ACCOUNT_METHOD_LABELS
 
-    private fun isPlaceholderFieldValue(value: String): Boolean =
-        value.trim().lowercase(Locale.ROOT) in PLACEHOLDER_FIELD_VALUES
+    private fun isPlaceholderFieldValue(value: String): Boolean {
+        val lower = value.trim().lowercase(Locale.ROOT)
+        return lower in PLACEHOLDER_FIELD_VALUES ||
+            PLACEHOLDER_FIELD_PREFIXES.any { lower.startsWith(it) }
+    }
 
     private fun isActionButtonOnly(line: String): Boolean =
         line.trim().lowercase(Locale.ROOT) in ACTION_ONLY_WORDS
@@ -3701,7 +3704,7 @@ class ScreenBillParser(
     private fun isNonPaymentMethodPlaceholder(text: String): Boolean {
         val lower = text.trim().lowercase(Locale.ROOT)
         return lower.isEmpty() ||
-            lower in PLACEHOLDER_FIELD_VALUES ||
+            isPlaceholderFieldValue(text) ||
             lower in CASHIER_PAYMENT_PLACEHOLDERS ||
             isStrictFieldLabel(text)
     }
@@ -4247,11 +4250,22 @@ class ScreenBillParser(
             return if (isExplicitFullRefundStatus) TransactionType.INCOME else TransactionType.EXPENSE
         }
 
-        // 第 3 优先级：转账对方已收款 / 待具名对方确认收款等我方支出信号（优先级严格高于收款时间字段与收入兜底正则）
+        // 第 3 优先级：转账对方已收款 / 待具名对方确认收款等我方支出信号（优先级严格高于分类/付款方/收款时间字段与收入兜底正则）
         if (COUNTERPARTY_RECEIVED_KEYWORDS.any { checkSurface.contains(it, ignoreCase = true) } ||
             hasNamedCounterpartyReceivedOrPending(lines)
         ) {
             return TransactionType.EXPENSE
+        }
+
+        if (hasIncomeBillCategoryField(fields)) {
+            return TransactionType.INCOME
+        }
+
+        val hasUnilateralPayerField = fields.any {
+            it.key == FieldKey.PAYER && it.value.isNotBlank() && !isPlaceholderFieldValue(it.value)
+        } && fields.none { it.key == FieldKey.PAYEE }
+        if (hasUnilateralPayerField) {
+            return TransactionType.INCOME
         }
 
         val hasTransferTimeField = fields.any {
@@ -4266,12 +4280,43 @@ class ScreenBillParser(
             return TransactionType.INCOME
         }
 
-        // 第 4 优先级：无正负号且无支出字段时的紧缩收入语义兜底（排除孤立的二维码收款/返现/已到账/退款详情/部分已退）
+        // 第 4 优先级：无正负号且无支出字段时的通用入账/实收语义兜底（支持全页扫描并跳过带问号帮助文案）
         if (INCOME_CONFIRM_REGEX.containsMatchIn(sanitizedForRefund)) {
+            return TransactionType.INCOME
+        }
+        val hasFullPageIncomeNotice = lines.any { rawLine ->
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty() || trimmed.contains('?') || trimmed.contains('？')) {
+                false
+            } else {
+                val sanitizedLine = REFUND_BUTTON_EXCLUSION_REGEX.replace(trimmed, " ")
+                FULL_PAGE_INCOME_NOTICE_REGEX.containsMatchIn(sanitizedLine)
+            }
+        }
+        if (hasFullPageIncomeNotice) {
             return TransactionType.INCOME
         }
 
         return TransactionType.EXPENSE
+    }
+
+    private fun hasIncomeBillCategoryField(fields: List<ExtractedField>): Boolean {
+        for (field in fields) {
+            if (field.key != FieldKey.META) continue
+            if (normalizeFieldLabelKey(field.rawLabel) !in BILL_CATEGORY_FIELD_LABELS) continue
+            val normalizedValue = field.value
+                .trim()
+                .trimEnd('>', '›', '＞', ' ', '\t')
+                .lowercase(Locale.ROOT)
+            if (normalizedValue.isEmpty()) continue
+            if (normalizedValue in INCOME_BILL_CATEGORY_VALUES) return true
+            if (EXPENSE_CATEGORY_EXCLUSION_KEYWORDS.none { normalizedValue.contains(it) } &&
+                INCOME_CATEGORY_SUFFIXES.any { normalizedValue.endsWith(it) }
+            ) {
+                return true
+            }
+        }
+        return false
     }
 
     private fun isIncomePaymentMethodLabel(rawLabel: String): Boolean {
@@ -4562,7 +4607,10 @@ class ScreenBillParser(
         if (!payee.isNullOrBlank()) return payee
 
         val goods = fields
-            .filter { it.key == FieldKey.GOODS }
+            .filter {
+                it.key == FieldKey.GOODS &&
+                    normalizeFieldLabelKey(it.rawLabel) !in NOTE_ONLY_GOODS_LABELS
+            }
             .mapNotNull { cleanMerchantCandidate(it.value) }
             .firstOrNull { !isGenericChannelMerchant(it) }
         if (!goods.isNullOrBlank()) return goods
@@ -4658,6 +4706,7 @@ class ScreenBillParser(
     private fun isNonMerchantUiText(lower: String): Boolean =
         lower in UI_STOP_WORDS ||
             lower in PLACEHOLDER_FIELD_VALUES ||
+            PLACEHOLDER_FIELD_PREFIXES.any { lower.startsWith(it) } ||
             UI_STOP_PREFIXES.any { lower.startsWith(it) } ||
             PAY_SUCCESS_PHRASES.any { lower == it } ||
             IGNORED_STATUS_KEYWORDS.any { lower == it } ||
@@ -5060,6 +5109,7 @@ class ScreenBillParser(
             val trimmed = line.trim()
             val lower = trimmed.lowercase(Locale.ROOT)
             lower in CHROME_NOISE_LINES ||
+                BILL_PROMO_AND_DISCLAIMER_REGEX.containsMatchIn(trimmed) ||
                 DISCOUNT_BREAKDOWN_CLASSIFY_NOISE_REGEX.containsMatchIn(trimmed) ||
                 (pageKind == ScreenPageKind.PAY_SUCCESS && promoNoiseRegex.containsMatchIn(trimmed))
         }
@@ -5441,6 +5491,7 @@ class ScreenBillParser(
             "下单时间" to FieldKey.TIME,
             "成交时间" to FieldKey.TIME,
             "退款时间" to FieldKey.TIME,
+            "退回时间" to FieldKey.TIME,
             "到账时间" to FieldKey.TIME,
             "完成时间" to FieldKey.TIME,
             "发出时间" to FieldKey.TIME,
@@ -5475,6 +5526,13 @@ class ScreenBillParser(
             "退回方式" to FieldKey.PAYMENT_METHOD,
             "入账方式" to FieldKey.PAYMENT_METHOD,
             "入账账户" to FieldKey.PAYMENT_METHOD,
+            "到账方式" to FieldKey.PAYMENT_METHOD,
+            "到账账户" to FieldKey.PAYMENT_METHOD,
+            "收款卡号" to FieldKey.PAYMENT_METHOD,
+            "入账银行卡" to FieldKey.PAYMENT_METHOD,
+            "收款银行卡" to FieldKey.PAYMENT_METHOD,
+            "退回至" to FieldKey.PAYMENT_METHOD,
+            "退款至" to FieldKey.PAYMENT_METHOD,
             "payment method" to FieldKey.PAYMENT_METHOD,
             "paid with" to FieldKey.PAYMENT_METHOD,
 
@@ -5538,6 +5596,9 @@ class ScreenBillParser(
             "红包说明" to FieldKey.GOODS,
             "付款方留言" to FieldKey.GOODS,
             "转账备注" to FieldKey.GOODS,
+            "分账说明" to FieldKey.GOODS,
+            "扣款说明" to FieldKey.GOODS,
+            "收款理由" to FieldKey.GOODS,
             "description" to FieldKey.GOODS,
             "item" to FieldKey.GOODS,
 
@@ -5545,6 +5606,12 @@ class ScreenBillParser(
             "清算机构" to FieldKey.META,
             "账单服务" to FieldKey.META,
             "账单分类" to FieldKey.META,
+            "交易分类" to FieldKey.META,
+            "交易类型" to FieldKey.META,
+            "收支类型" to FieldKey.META,
+            "关联记录" to FieldKey.META,
+            "账单管理" to FieldKey.META,
+            "标签" to FieldKey.META,
             "对方微信号" to FieldKey.META,
             "对方账号" to FieldKey.META,
             "收款方备注" to FieldKey.META,
@@ -5719,6 +5786,14 @@ class ScreenBillParser(
             "添加", "去添加", "点击添加", "请选择", "开关", "未设置", "暂无", "去设置"
         )
 
+        private val PLACEHOLDER_FIELD_PREFIXES = listOf(
+            "此类交易实收金额",
+            "实收金额请以资金实际到账",
+            "开通记账本",
+            "自动生成标签统计",
+            "点击添加备注"
+        )
+
         private val NON_IGNORED_LABEL_EXCLUSIONS = setOf(
             "微信红包", "qq红包", "企业微信红包",
             "收到红包", "领取红包", "收到口令红包", "红包已领取", "发红包", "抢红包",
@@ -5821,8 +5896,19 @@ class ScreenBillParser(
             "收款方式" to FieldKey.PAYMENT_METHOD,
             "扣款方式" to FieldKey.PAYMENT_METHOD,
             "存入账户" to FieldKey.PAYMENT_METHOD,
+            "入账方式" to FieldKey.PAYMENT_METHOD,
+            "入账账户" to FieldKey.PAYMENT_METHOD,
+            "到账方式" to FieldKey.PAYMENT_METHOD,
+            "到账账户" to FieldKey.PAYMENT_METHOD,
+            "收款账户" to FieldKey.PAYMENT_METHOD,
+            "收款卡号" to FieldKey.PAYMENT_METHOD,
+            "入账银行卡" to FieldKey.PAYMENT_METHOD,
+            "收款银行卡" to FieldKey.PAYMENT_METHOD,
             "退款去向" to FieldKey.PAYMENT_METHOD,
             "退回账户" to FieldKey.PAYMENT_METHOD,
+            "退回方式" to FieldKey.PAYMENT_METHOD,
+            "退回至" to FieldKey.PAYMENT_METHOD,
+            "退款至" to FieldKey.PAYMENT_METHOD,
             "提现银行" to FieldKey.PAYMENT_METHOD,
             "当前状态" to FieldKey.STATUS,
             "交易状态" to FieldKey.STATUS,
@@ -5851,12 +5937,21 @@ class ScreenBillParser(
             "收钱时间" to FieldKey.TIME,
             "转账时间" to FieldKey.TIME,
             "提现时间" to FieldKey.TIME,
+            "到账时间" to FieldKey.TIME,
+            "入账时间" to FieldKey.TIME,
+            "退回时间" to FieldKey.TIME,
             "红包说明" to FieldKey.GOODS,
             "商品说明" to FieldKey.GOODS,
             "商品名称" to FieldKey.GOODS,
             "转账说明" to FieldKey.GOODS,
+            "分账说明" to FieldKey.GOODS,
+            "扣款说明" to FieldKey.GOODS,
+            "收款理由" to FieldKey.GOODS,
             "商品" to FieldKey.GOODS,
             "账单分类" to FieldKey.META,
+            "交易分类" to FieldKey.META,
+            "交易类型" to FieldKey.META,
+            "收支类型" to FieldKey.META,
             "收单机构" to FieldKey.META,
             "清算机构" to FieldKey.META
         )
@@ -5911,7 +6006,7 @@ class ScreenBillParser(
 
         private val ACTION_ONLY_WORDS = setOf(
             "复制", "copy", "查看", "更多", "完成", "done", "返回", "关闭",
-            "联系商家", "联系商户", "aa收款", "查看往来记录", "查看往来转账", "往来流水证明",
+            "联系商家", "联系商户", "aa收款", "查看往来记录", "查看往来转账", "查看关联记录", "往来流水证明",
             "申请电子回单", "申请转账电子凭证", "对订单有疑问",
             "账单管理", "我的消费图鉴", "为您推荐", "服务详情", "进入小程序", "转账红包",
             "回首页", "返回首页", "回到首页", "去首页", "首页", "返回上一页", "返回应用", "返回app",
@@ -6032,15 +6127,39 @@ class ScreenBillParser(
         )
 
         private val INCOME_PAYMENT_METHOD_LABELS = setOf(
-            "收款方式", "收款账户", "存入账户", "入账方式", "入账账户", "退款去向", "退回账户", "退回方式"
+            "收款方式", "收款账户", "存入账户", "入账方式", "入账账户", "退款去向", "退回账户", "退回方式",
+            "到账方式", "到账账户", "收款卡号", "入账银行卡", "收款银行卡", "退回至", "退款至"
         )
 
         private val EXPENSE_PAYMENT_METHOD_LABELS = setOf(
             "付款方式", "支付方式", "扣款方式", "付款账号", "付款卡号", "扣款银行卡", "扣款账户", "资金来源", "还款银行卡"
         )
 
-        private val INCOME_TIME_KEYWORDS = listOf("收款", "收钱", "退款", "入账", "收红包", "领取")
+        private val INCOME_TIME_KEYWORDS = listOf("收款", "收钱", "退款", "入账", "到账", "退回", "收红包", "领取")
         private val EXPENSE_TIME_KEYWORDS = listOf("支付", "付款", "扣款", "发红包")
+
+        private val BILL_CATEGORY_FIELD_LABELS = setOf(
+            "账单分类", "交易分类", "交易类型", "收支类型"
+        )
+
+        private val INCOME_BILL_CATEGORY_VALUES = setOf(
+            "收入", "其他收入", "退款", "转入", "收款", "工资", "薪资", "奖金", "报销",
+            "理财收益", "投资收益", "收益", "分红", "利息", "红包收入", "转账收款",
+            "经营收入", "经营所得", "二手闲置", "兼职", "兼职副业", "礼金", "礼金往来",
+            "租金收入", "政策补贴", "个税退税", "公积金提取"
+        )
+
+        private val EXPENSE_CATEGORY_EXCLUSION_KEYWORDS = listOf(
+            "支出", "付款", "消费", "扣款", "还款"
+        )
+
+        private val INCOME_CATEGORY_SUFFIXES = listOf(
+            "收入", "收益", "退款", "收款"
+        )
+
+        private val NOTE_ONLY_GOODS_LABELS = setOf(
+            "分账说明", "扣款说明", "收款理由"
+        )
 
         private val FULL_REFUND_STATUS_KEYWORDS = listOf(
             "退款成功", "已全额退款", "退款到账", "已退款", "refund successful", "refunded"
@@ -6077,6 +6196,10 @@ class ScreenBillParser(
         private val INCOME_CONFIRM_REGEX = Regex(
             "(?:收到.{0,8}(?:红包|转账|款项|付款)|领到.{0,6}红包|[你您我]已收[款钱]|(?:^|[\\n\\r])\\s*已收[款钱](?:[¥￥$\\s0-9.,元]*)(?=$|[\\n\\r])|收款成功|已存入零钱通?|退款成功|已全额退款|已退款|退款到账|原路退回|已退回|工资|分红|you\\s+received|money\\s+received|refund\\s+successful)",
             RegexOption.IGNORE_CASE
+        )
+
+        private val FULL_PAGE_INCOME_NOTICE_REGEX = Regex(
+            "(?:此类交易实收金额|实收金额请以资金实际到账|资金已到账|收款已到账|已存入余额|已转入余额宝?|入账成功)"
         )
 
         private val NOISE_AMOUNT_LINE_KEYWORDS = listOf(
@@ -6218,7 +6341,8 @@ class ScreenBillParser(
             "恭喜发财，大吉大利", "恭喜发财,大吉大利", "恭喜发财", "大吉大利",
             "零钱明细", "查看领取详情", "回复表情", "表情回复", "你", "您", "我", "本人",
             "联系商家", "aa收款", "往来流水证明", "申请电子回单",
-            "账单管理", "我的消费图鉴", "为您推荐", "服务详情", "进入小程序", "转账红包",
+            "关联记录", "查看关联记录", "账单分类", "账单管理", "我的消费图鉴", "标签",
+            "分账说明", "扣款说明", "收款理由", "点击添加备注", "为您推荐", "服务详情", "进入小程序", "转账红包",
             "回首页", "返回首页", "回到首页", "去首页", "首页", "返回上一页", "返回应用", "返回app",
             "返回微信", "返回支付宝", "返回淘宝", "回到商家", "继续逛逛", "我知道了", "知道了", "好的", "跳过",
             "下一步", "立即体验", "去看看", "查看订单", "查看进度", "查看账单详情", "支付完成", "付款完成",
@@ -6255,7 +6379,8 @@ class ScreenBillParser(
             "已存入零钱", "未领取的红包", "1天内", "一天内", "24小时内", "重发转账", "去零钱", "恭喜发财",
             "已选中,", "已选中，", "未选中,", "未选中，", "支付渠道说明", "标签信息", "福利金",
             "账号,", "账号，", "订单金额", "支付金额", "付款,", "付款，",
-            "信贷 |", "信贷|", "信贷｜"
+            "信贷 |", "信贷|", "信贷｜",
+            "开通记账本", "自动生成标签统计", "此类交易实收金额", "实收金额请以资金实际到账"
         )
 
         private val GENERIC_CHANNEL_MERCHANTS = setOf(
@@ -6292,6 +6417,10 @@ class ScreenBillParser(
         private val DISCOUNT_BREAKDOWN_CLASSIFY_NOISE_REGEX = Regex(
             "(?:支付宝红包|美团红包|红包抵扣|红包优惠|立减金|微信立减金|碰一下立减|官方立减|店铺立减|跨店满减|满减|消费券|代金券|优惠券|商家券|组合支付|笔笔攒|抵扣金)\\s*(?:[+-]?\\s*[¥￥$€£₩]?\\s*[0-9]+(?:\\.[0-9]{1,2})?|[+-]\\s*[0-9]+)",
             RegexOption.IGNORE_CASE
+        )
+
+        private val BILL_PROMO_AND_DISCLAIMER_REGEX = Regex(
+            "(?:开通记账本|自动生成标签统计|我的消费图鉴|此类交易实收金额|实收金额请以资金实际到账|查看关联记录)"
         )
 
         private val P2P_PRESERVED_LABEL_MERCHANTS = setOf(
@@ -6354,8 +6483,8 @@ class ScreenBillParser(
 
         private val CHROME_NOISE_LINES = setOf(
             "返回", "复制", "已复制", "copy", "常见问题", "对订单有疑惑", "对此订单有疑问", "对订单有疑问",
-            "在此商户的交易记录", "申请开票", "标签和备注", "添加备注", "备注…", "备注...",
-            "联系商家", "联系商户", "aa收款", "查看往来记录", "查看往来转账", "往来流水证明",
+            "在此商户的交易记录", "申请开票", "标签和备注", "添加备注", "点击添加备注", "备注…", "备注...",
+            "联系商家", "联系商户", "aa收款", "查看往来记录", "查看往来转账", "查看关联记录", "往来流水证明",
             "申请电子回单", "申请转账电子凭证",
             "账单管理", "我的消费图鉴", "为您推荐", "服务详情", "进入小程序",
             "回首页", "返回首页", "回到首页", "去首页", "首页", "返回上一页", "返回应用", "返回app",

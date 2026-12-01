@@ -15,6 +15,7 @@ import com.yubrae.app.data.db.TransactionType
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -4379,6 +4380,502 @@ class ScreenBillParserTest {
             assertEquals("拼多多", draft.merchant)
             assertFalse("Merchant must not contain 商户单号, got ${draft.merchant}", draft.merchant.contains("商户单号"))
             assertEquals(listOf("拼多多"), TagTextCodec.parse(draft.tags))
+        }
+    }
+
+    private suspend fun loadFullSeedCatalog(): Triple<List<AccountAliasEntity>, List<AccountEntity>, List<CategoryEntity>> {
+        val fullAccDao = FakeAccountDao()
+        val fullAliasDao = FakeAccountAliasDao()
+        val fullCatDao = FakeCategoryDao()
+        DefaultSeedData.ensureAccountsAndTransitCard(fullAccDao, fullAliasDao)
+        DefaultSeedData.ensurePresetCategories(fullCatDao)
+        return Triple(fullAliasDao.getEnabled(), fullAccDao.getAll(), fullCatDao.getAll())
+    }
+
+    @Test
+    fun parsesUnsignedAlipayXianyuSaleIncomeBillWithoutLeakingMetaOrDisclaimer() = runTest {
+        val (fullAliases, fullAccounts, fullCategories) = loadFullSeedCatalog()
+
+        // 1. 真实支付宝 80元 闲鱼出售商品账单（无符号金额 + 脱敏对手方 + 关联记录 + 账单分类: 收入 + 标签推广 + 备注免责声明）
+        val nodeSplitSnapshot = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.mobile.bill.detail.ui.BillDetailActivity",
+            texts = listOf(
+                "****6",
+                "80元",
+                "交易成功",
+                "关联记录",
+                "查看关联记录",
+                "创建时间", "2026-12-01 10:20:30",
+                "商品说明", "一木记账永久会员",
+                "账单分类", "收入",
+                "标签", "开通记账本，自动生成标签统计报告",
+                "备注", "此类交易实收金额请以资金实际到账情况为准"
+            )
+        )
+        val inlineColonSnapshot = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.mobile.bill.detail.ui.BillDetailActivity",
+            texts = listOf(
+                "****6",
+                "80元",
+                "交易成功",
+                "关联记录",
+                "查看关联记录",
+                "创建时间",
+                "商品说明: 一木记账永久会员",
+                "账单分类: 收入",
+                "标签: 开通记账本，自动生成标签统计报告",
+                "备注: 此类交易实收金额请以资金实际到账情况为准"
+            )
+        )
+
+        for (snapshot in listOf(nodeSplitSnapshot, inlineColonSnapshot)) {
+            val outcome = parser.parse(snapshot, fullAliases, fullAccounts, fullCategories)
+            assertEquals(ScreenPageKind.BILL_DETAIL, outcome.pageKind)
+            val draft = outcome.draft
+            assertNotNull(draft)
+            assertEquals(TransactionType.INCOME, draft!!.type)
+            assertEquals(800_000L, draft.origAmountMicros)
+            assertEquals("一木记账永久会员", draft.merchant)
+            assertNotEquals("关联记录", draft.merchant)
+            assertNotEquals("软件会员", draft.categoryName)
+            val resolvedCat = fullCategories.firstOrNull { it.id == draft.categoryId }
+            assertNotNull(resolvedCat)
+            assertEquals(TransactionType.INCOME, resolvedCat!!.type)
+            assertFalse("Note must not contain disclaimer, got: ${draft.note}", draft.note.contains("此类交易实收金额"))
+            assertFalse("Note must not contain real-arrival disclaimer, got: ${draft.note}", draft.note.contains("实收金额请以资金实际到账"))
+            assertFalse("Note must not contain promo text, got: ${draft.note}", draft.note.contains("开通记账本"))
+        }
+    }
+
+    @Test
+    fun parsesUnsignedPersonalAndQrCollectionIncomeViaUnilateralPayerOrReceiptFields() = runTest {
+        val (fullAliases, fullAccounts, fullCategories) = loadFullSeedCatalog()
+
+        // 2a. 通用个人/收钱码无符号收款：50元 + 付款方: 张三（单向付款方判定）+ 收款理由进入备注
+        val payerOnlySnapshot = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.mobile.bill.detail.ui.BillDetailActivity",
+            texts = listOf(
+                "账单详情",
+                "扫码收款",
+                "50元",
+                "交易成功",
+                "付款方", "张三",
+                "收款理由", "二手教材转让",
+                "创建时间", "2026-12-01 11:00:00",
+                "订单号", "20261201000201"
+            )
+        )
+        val payerOutcome = parser.parse(payerOnlySnapshot, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.BILL_DETAIL, payerOutcome.pageKind)
+        assertEquals(TransactionType.INCOME, payerOutcome.draft!!.type)
+        assertEquals(MoneyAmount.parseToMicros("50.00"), payerOutcome.draft!!.origAmountMicros)
+        assertTrue(payerOutcome.draft!!.note.contains("二手教材转让"))
+
+        // 2b. 到账方式: 余额 + 到账时间
+        val arrivalMethodSnapshot = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.mobile.bill.detail.ui.BillDetailActivity",
+            texts = listOf(
+                "账单详情",
+                "收钱码收款",
+                "50元",
+                "交易成功",
+                "到账方式", "余额",
+                "到账时间", "2026-12-01 11:05:00",
+                "订单号", "20261201000202"
+            )
+        )
+        val methodOutcome = parser.parse(arrivalMethodSnapshot, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.BILL_DETAIL, methodOutcome.pageKind)
+        assertEquals(TransactionType.INCOME, methodOutcome.draft!!.type)
+        assertEquals(MoneyAmount.parseToMicros("50.00"), methodOutcome.draft!!.origAmountMicros)
+
+        // 2c. 仅含 到账时间（验证 INCOME_TIME_KEYWORDS 同步生效）与 入账银行卡
+        val arrivalTimeOnlySnapshot = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.mobile.bill.detail.ui.BillDetailActivity",
+            texts = listOf(
+                "账单详情",
+                "收钱码收款",
+                "50元",
+                "交易成功",
+                "到账时间", "2026-12-01 11:06:00",
+                "订单号", "20261201000203"
+            )
+        )
+        val timeOnlyOutcome = parser.parse(arrivalTimeOnlySnapshot, fullAliases, fullAccounts, fullCategories)
+        assertEquals(TransactionType.INCOME, timeOnlyOutcome.draft!!.type)
+
+        val bankCardMethodSnapshot = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.mobile.bill.detail.ui.BillDetailActivity",
+            texts = listOf(
+                "账单详情",
+                "收钱码收款",
+                "50元",
+                "交易成功",
+                "入账银行卡", "招商银行(6688)",
+                "订单号", "20261201000204"
+            )
+        )
+        val bankCardOutcome = parser.parse(bankCardMethodSnapshot, fullAliases, fullAccounts, fullCategories)
+        assertEquals(TransactionType.INCOME, bankCardOutcome.draft!!.type)
+    }
+
+    @Test
+    fun parsesUnsignedSalaryInvestmentAndReimbursementViaOfficialBillCategoryFields() = runTest {
+        val (fullAliases, fullAccounts, fullCategories) = loadFullSeedCatalog()
+
+        // 3. 通用无符号工资/理财收益/报销入账
+        val categoryCases = listOf(
+            listOf("账单详情", "余额宝", "1200元", "交易成功", "账单分类", "理财收益", "创建时间", "2026-12-01 09:00:00", "订单号", "20261201000301"),
+            listOf("账单详情", "某科技有限公司", "1200元", "交易成功", "账单分类", "工资", "创建时间", "2026-12-01 09:05:00", "订单号", "20261201000302"),
+            listOf("账单详情", "某公司财务", "1200元", "交易成功", "交易分类", "报销 >", "创建时间", "2026-12-01 09:10:00", "订单号", "20261201000303"),
+            listOf("账单详情", "某基金", "1200元", "交易成功", "收支类型", "投资分红收益 ›", "创建时间", "2026-12-01 09:15:00", "订单号", "20261201000304")
+        )
+
+        for (caseLines in categoryCases) {
+            val snapshot = ScreenSnapshot(
+                packageName = "com.eg.android.AlipayGphone",
+                className = "com.alipay.mobile.bill.detail.ui.BillDetailActivity",
+                texts = caseLines
+            )
+            val outcome = parser.parse(snapshot, fullAliases, fullAccounts, fullCategories)
+            assertEquals(ScreenPageKind.BILL_DETAIL, outcome.pageKind)
+            assertNotNull(outcome.draft)
+            assertEquals("Expected INCOME for $caseLines", TransactionType.INCOME, outcome.draft!!.type)
+            assertEquals(MoneyAmount.parseToMicros("1200.00"), outcome.draft!!.origAmountMicros)
+        }
+    }
+
+    @Test
+    fun parsesUnsignedLatePageBalanceAndRedPacketIncomeBeyondLine12AndSkipsQuestions() = runTest {
+        val (fullAliases, fullAccounts, fullCategories) = loadFullSeedCatalog()
+
+        // 4. 通用无符号红包/余额入账（第 15 行以后出现 已存入余额 / 资金已到账）
+        val commonHeader = listOf(
+            "账单详情",
+            "个人红包",
+            "66.66元",
+            "交易成功",
+            "创建时间", "2026-12-01 12:00:00",
+            "交易单号", "20261201000401",
+            "账单服务", "查看往来记录",
+            "对订单有疑问",
+            "更多",
+            "删除账单",
+            "分类",
+            "计入收支"
+        )
+        assertTrue(commonHeader.size >= 15)
+
+        for (noticeLine in listOf("已存入余额", "资金已到账", "已转入余额宝", "入账成功")) {
+            val snapshot = ScreenSnapshot(
+                packageName = "com.eg.android.AlipayGphone",
+                className = "com.alipay.mobile.bill.detail.ui.BillDetailActivity",
+                texts = commonHeader + noticeLine
+            )
+            val outcome = parser.parse(snapshot, fullAliases, fullAccounts, fullCategories)
+            assertEquals(ScreenPageKind.BILL_DETAIL, outcome.pageKind)
+            assertEquals("Expected INCOME for late notice: $noticeLine", TransactionType.INCOME, outcome.draft!!.type)
+            assertEquals(MoneyAmount.parseToMicros("66.66"), outcome.draft!!.origAmountMicros)
+        }
+
+        // 带问号的帮助文案绝不触发入账兜底
+        val helpQuestionSnapshot = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.mobile.bill.detail.ui.BillDetailActivity",
+            texts = commonHeader + "资金已到账了吗？"
+        )
+        val helpOutcome = parser.parse(helpQuestionSnapshot, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.BILL_DETAIL, helpOutcome.pageKind)
+        assertEquals(TransactionType.EXPENSE, helpOutcome.draft!!.type)
+    }
+
+    @Test
+    fun parsesUnsignedRefundIncomeViaCategoryAndReturnToFields() = runTest {
+        val (fullAliases, fullAccounts, fullCategories) = loadFullSeedCatalog()
+
+        // 5. 通用无符号退款入账：35.5元 + 账单分类: 退款 / 退回至: 余额宝 / 退回时间
+        val categoryRefund = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.mobile.bill.detail.ui.BillDetailActivity",
+            texts = listOf(
+                "账单详情",
+                "淘宝店铺",
+                "35.5元",
+                "交易成功",
+                "账单分类", "退款",
+                "创建时间", "2026-12-01 13:00:00",
+                "订单号", "20261201000501"
+            )
+        )
+        val out1 = parser.parse(categoryRefund, fullAliases, fullAccounts, fullCategories)
+        assertEquals(TransactionType.INCOME, out1.draft!!.type)
+        assertEquals(MoneyAmount.parseToMicros("35.50"), out1.draft!!.origAmountMicros)
+
+        val returnToRefund = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.mobile.bill.detail.ui.BillDetailActivity",
+            texts = listOf(
+                "账单详情",
+                "淘宝店铺",
+                "35.5元",
+                "退回至", "余额宝",
+                "退回时间", "2026-12-01 13:05:00",
+                "订单号", "20261201000502"
+            )
+        )
+        val out2 = parser.parse(returnToRefund, fullAliases, fullAccounts, fullCategories)
+        assertEquals(TransactionType.INCOME, out2.draft!!.type)
+        assertEquals(MoneyAmount.parseToMicros("35.50"), out2.draft!!.origAmountMicros)
+        assertTrue(out2.draft!!.note.contains("余额宝"))
+
+        val returnTimeOnlyRefund = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.mobile.bill.detail.ui.BillDetailActivity",
+            texts = listOf(
+                "账单详情",
+                "淘宝店铺",
+                "35.5元",
+                "退回时间", "2026-12-01 13:06:00",
+                "订单号", "20261201000503"
+            )
+        )
+        val out3 = parser.parse(returnTimeOnlyRefund, fullAliases, fullAccounts, fullCategories)
+        assertEquals(TransactionType.INCOME, out3.draft!!.type)
+    }
+
+    @Test
+    fun parsesAlipayXianyuSplitDeductionWithFeeDescriptionIntoNote() = runTest {
+        val (fullAliases, fullAccounts, fullCategories) = loadFullSeedCatalog()
+
+        // 6. 真实支付宝 支出0.48元 闲鱼分账扣款账单
+        val maskedSplitSnapshot = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.mobile.bill.detail.ui.BillDetailActivity",
+            texts = listOf(
+                "****6",
+                "支出0.48元",
+                "交易成功",
+                "关联记录",
+                "查看关联记录",
+                "创建时间", "2026-12-01 10:20:31",
+                "付款方式", "支付宝余额",
+                "分账说明", "基础软件服务费(3316597899024007575)扣款",
+                "账单分类", "其他支出",
+                "标签", "开通记账本，自动生成标签统计报告",
+                "备注", "此类交易实收金额请以资金实际到账情况为准"
+            )
+        )
+        val xianyuSplitSnapshot = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.mobile.bill.detail.ui.BillDetailActivity",
+            texts = listOf(
+                "账单详情",
+                "闲鱼",
+                "支出0.48元",
+                "交易成功",
+                "创建时间", "2026-12-01 10:20:31",
+                "付款方式", "支付宝余额",
+                "分账说明: 基础软件服务费(3316597899024007575)扣款",
+                "订单号", "20261201000601"
+            )
+        )
+
+        for (snapshot in listOf(maskedSplitSnapshot, xianyuSplitSnapshot)) {
+            val outcome = parser.parse(snapshot, fullAliases, fullAccounts, fullCategories)
+            assertEquals(ScreenPageKind.BILL_DETAIL, outcome.pageKind)
+            val draft = outcome.draft
+            assertNotNull(draft)
+            assertEquals(TransactionType.EXPENSE, draft!!.type)
+            assertEquals(4_800L, draft.origAmountMicros)
+            assertTrue(
+                "Expected note to contain 基础软件服务费(3316597899024007575)扣款, got: ${draft.note}",
+                draft.note.contains("基础软件服务费(3316597899024007575)扣款")
+            )
+            assertFalse(draft.note.contains("此类交易实收金额"))
+        }
+
+        // 扣款说明同样进入备注
+        val deductionDescSnapshot = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.mobile.bill.detail.ui.BillDetailActivity",
+            texts = listOf(
+                "账单详情",
+                "闲鱼",
+                "支出0.48元",
+                "交易成功",
+                "付款方式", "支付宝余额",
+                "扣款说明", "平台技术服务费扣款",
+                "订单号", "20261201000602"
+            )
+        )
+        val deductOutcome = parser.parse(deductionDescSnapshot, fullAliases, fullAccounts, fullCategories)
+        assertEquals(TransactionType.EXPENSE, deductOutcome.draft!!.type)
+        assertTrue(deductOutcome.draft!!.note.contains("平台技术服务费扣款"))
+    }
+
+    @Test
+    fun preventsFalseIncomeOnBankTransferReceiptPaymentMethodExpenseCategoryAndSignedExpense() = runTest {
+        val (fullAliases, fullAccounts, fullCategories) = loadFullSeedCatalog()
+
+        // 7a. 同时含 付款方 + 收款方 的银行转出回单 -> EXPENSE
+        val bankTransferReceipt = ScreenSnapshot(
+            packageName = "cmb.pb",
+            className = "com.cmb.TransferReceiptActivity",
+            texts = listOf(
+                "电子回单",
+                "转账金额", "¥500.00",
+                "付款方", "张三",
+                "收款方", "李四",
+                "交易时间", "2026-12-01 14:00:00",
+                "流水号", "CMB20261201000701"
+            )
+        )
+        val bankOutcome = parser.parse(bankTransferReceipt, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.BILL_DETAIL, bankOutcome.pageKind)
+        assertEquals(TransactionType.EXPENSE, bankOutcome.draft!!.type)
+
+        // 7b. 含 付款方式 的无符号支出 -> EXPENSE
+        val paymentMethodExpense = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.mobile.bill.detail.ui.BillDetailActivity",
+            texts = listOf(
+                "账单详情",
+                "便利蜂",
+                "25.00",
+                "交易成功",
+                "付款方式", "花呗",
+                "创建时间", "2026-12-01 14:05:00",
+                "订单号", "20261201000702"
+            )
+        )
+        val pmOutcome = parser.parse(paymentMethodExpense, fullAliases, fullAccounts, fullCategories)
+        assertEquals(TransactionType.EXPENSE, pmOutcome.draft!!.type)
+
+        // 7c. 含 账单分类: 餐饮美食 的普通支出 -> EXPENSE
+        val diningCategoryExpense = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.mobile.bill.detail.ui.BillDetailActivity",
+            texts = listOf(
+                "账单详情",
+                "兰州拉面",
+                "18元",
+                "交易成功",
+                "账单分类", "餐饮美食",
+                "创建时间", "2026-12-01 14:10:00",
+                "订单号", "20261201000703"
+            )
+        )
+        val diningOutcome = parser.parse(diningCategoryExpense, fullAliases, fullAccounts, fullCategories)
+        assertEquals(TransactionType.EXPENSE, diningOutcome.draft!!.type)
+
+        // 7d. 含 支出80元 的账单（即使伴随收入字样）-> EXPENSE
+        val signedExpense = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.mobile.bill.detail.ui.BillDetailActivity",
+            texts = listOf(
+                "账单详情",
+                "某商户",
+                "支出80元",
+                "交易成功",
+                "账单分类", "收入",
+                "资金已到账",
+                "创建时间", "2026-12-01 14:15:00",
+                "订单号", "20261201000704"
+            )
+        )
+        val signedOutcome = parser.parse(signedExpense, fullAliases, fullAccounts, fullCategories)
+        assertEquals(TransactionType.EXPENSE, signedOutcome.draft!!.type)
+        assertEquals(800_000L, signedOutcome.draft!!.origAmountMicros)
+    }
+
+    @Test
+    fun excludesEmptyRemarkDisclaimerAndPromoFromMerchantNoteAndClassification() = runTest {
+        val (fullAliases, fullAccounts, fullCategories) = loadFullSeedCatalog()
+
+        // 8. 空备注紧跟免责声明与推广语：既不进 merchant 也不进 note
+        val multiLineEmptyRemark = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.mobile.bill.detail.ui.BillDetailActivity",
+            texts = listOf(
+                "账单详情",
+                "****6",
+                "80元",
+                "交易成功",
+                "收款方式", "支付宝余额",
+                "标签", "开通记账本，自动生成标签统计报告",
+                "备注", "此类交易实收金额请以资金实际到账情况为准",
+                "创建时间", "2026-12-01 15:00:00",
+                "订单号", "20261201000801"
+            )
+        )
+        val promoDirectlyAfterRemark = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.mobile.bill.detail.ui.BillDetailActivity",
+            texts = listOf(
+                "账单详情",
+                "****6",
+                "80元",
+                "交易成功",
+                "收款方式", "支付宝余额",
+                "备注", "开通记账本，自动生成标签统计报告",
+                "创建时间", "2026-12-01 15:05:00",
+                "订单号", "20261201000802"
+            )
+        )
+        val clickHintAndInlineDisclaimer = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.mobile.bill.detail.ui.BillDetailActivity",
+            texts = listOf(
+                "账单详情",
+                "****6",
+                "80元",
+                "交易成功",
+                "收款方式", "支付宝余额",
+                "备注", "点击添加备注",
+                "实收金额请以资金实际到账情况为准",
+                "创建时间", "2026-12-01 15:10:00",
+                "订单号", "20261201000803"
+            )
+        )
+        val inlineColonRemark = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.mobile.bill.detail.ui.BillDetailActivity",
+            texts = listOf(
+                "账单详情",
+                "****6",
+                "80元",
+                "交易成功",
+                "收款方式", "支付宝余额",
+                "备注: 此类交易实收金额请以资金实际到账情况为准",
+                "标签: 自动生成标签统计报告",
+                "创建时间", "2026-12-01 15:15:00",
+                "订单号", "20261201000804"
+            )
+        )
+
+        val forbiddenFragments = listOf(
+            "此类交易实收金额",
+            "实收金额请以资金实际到账",
+            "开通记账本",
+            "自动生成标签统计",
+            "点击添加备注"
+        )
+        for (snapshot in listOf(multiLineEmptyRemark, promoDirectlyAfterRemark, clickHintAndInlineDisclaimer, inlineColonRemark)) {
+            val outcome = parser.parse(snapshot, fullAliases, fullAccounts, fullCategories)
+            assertEquals(ScreenPageKind.BILL_DETAIL, outcome.pageKind)
+            val draft = outcome.draft
+            assertNotNull(draft)
+            assertEquals("", draft!!.merchant)
+            for (fragment in forbiddenFragments) {
+                assertFalse("Merchant leaked $fragment: ${draft.merchant}", draft.merchant.contains(fragment))
+                assertFalse("Note leaked $fragment: ${draft.note}", draft.note.contains(fragment))
+            }
         }
     }
 }
