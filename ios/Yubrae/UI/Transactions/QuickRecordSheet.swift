@@ -1326,6 +1326,7 @@ public struct QuickRecordSheet: View {
                     .foregroundColor(palette.dangerColor)
                 }
                 Button {
+                    dismissSystemKeyboard()
                     activePanel = .category
                 } label: {
                     Text("完成")
@@ -1347,6 +1348,13 @@ public struct QuickRecordSheet: View {
                     .foregroundColor(palette.textSecondary)
                 TextField("搜索标签，或直接输入新建标签名", text: $tagSearchQuery)
                     .font(.subheadline)
+                    .submitLabel(.done)
+                    .onSubmit {
+                        if browser.canQuickCreate {
+                            quickCreateAndSelectTag(name: trimmed)
+                        }
+                        dismissSystemKeyboard()
+                    }
                     .onChange(of: tagSearchQuery) { val in
                         let c = val.trimmingCharacters(in: .whitespacesAndNewlines)
                         if !c.isEmpty {

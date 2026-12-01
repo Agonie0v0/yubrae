@@ -16,14 +16,20 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -53,6 +59,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -69,10 +76,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yubrae.app.core.model.CurrencyCatalog
@@ -218,7 +227,8 @@ internal fun FloatingConfirmOverlayRoot(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
+                .statusBarsPadding()
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
                 .padding(horizontal = 10.dp, vertical = 10.dp)
                 .pointerInteropFilter {
                     onUserInteracted()
@@ -608,6 +618,15 @@ private fun FloatingRichEditorCard(
         state.accounts.firstOrNull { it.id == state.toAccountId }
     }
     val selectedTags = remember(state.tags) { TagTextCodec.parse(state.tags) }
+    val imeActive = state.imeFocused || WindowInsets.isImeVisible
+    val screenHeight = LocalConfiguration.current.screenHeightDp.dp
+    val subPageMaxHeight = if (imeActive) (screenHeight * 0.36f).coerceIn(200.dp, 280.dp) else 420.dp
+    val moreMaxHeight = if (imeActive) (screenHeight * 0.36f).coerceIn(200.dp, 260.dp) else 400.dp
+    val mainBodyMaxHeight = if (imeActive) {
+        (screenHeight * 0.44f).coerceIn(220.dp, 340.dp)
+    } else {
+        (screenHeight * 0.74f).coerceIn(360.dp, 580.dp)
+    }
 
     Column(
         modifier = Modifier
@@ -635,6 +654,8 @@ private fun FloatingRichEditorCard(
                     FloatingMainEditorBody(
                         state = state,
                         semantic = semantic,
+                        imeActive = imeActive,
+                        maxBodyHeight = mainBodyMaxHeight,
                         selectedCategory = selectedCategory,
                         selectedParent = selectedParent,
                         selectedAccount = selectedAccount,
@@ -690,7 +711,7 @@ private fun FloatingRichEditorCard(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 420.dp),
+                            .heightIn(max = subPageMaxHeight),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OverlaySubPageTopBar(
@@ -730,7 +751,7 @@ private fun FloatingRichEditorCard(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 420.dp),
+                            .heightIn(max = subPageMaxHeight),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OverlaySubPageTopBar(
@@ -861,6 +882,7 @@ private fun FloatingRichEditorCard(
                 OverlaySubPage.MORE -> {
                     FloatingMoreSubPage(
                         state = state,
+                        maxHeight = moreMaxHeight,
                         onUserInteracted = onUserInteracted,
                         onRequestImeFocus = onRequestImeFocus,
                         onReleaseImeFocus = onReleaseImeFocus,
@@ -975,6 +997,8 @@ private fun FloatingRichEditorCard(
 private fun FloatingMainEditorBody(
     state: FloatingEditorUiState,
     semantic: com.yubrae.app.ui.theme.KairoSemanticColors,
+    imeActive: Boolean,
+    maxBodyHeight: Dp,
     selectedCategory: CategoryEntity?,
     selectedParent: CategoryEntity?,
     selectedAccount: AccountEntity?,
@@ -991,6 +1015,12 @@ private fun FloatingMainEditorBody(
     onDismissOnly: () -> Unit
 ) {
     val focusManager = LocalFocusManager.current
+    val scrollState = rememberScrollState()
+    LaunchedEffect(imeActive) {
+        if (imeActive) {
+            scrollState.animateScrollTo(scrollState.maxValue)
+        }
+    }
     val currencyInfo = remember(state.origCurrency) { CurrencyCatalog.find(state.origCurrency) }
     val amountColor = transactionAmountColor(state.type)
     val signPrefix = when (state.type) {
@@ -1021,7 +1051,13 @@ private fun FloatingMainEditorBody(
         count
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = maxBodyHeight)
+            .verticalScroll(scrollState),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
         // 1. 支出 / 收入 / 转账 分段切换
         Row(
             modifier = Modifier
@@ -1542,6 +1578,7 @@ private fun FloatingMainEditorBody(
 @Composable
 private fun FloatingMoreSubPage(
     state: FloatingEditorUiState,
+    maxHeight: Dp,
     onUserInteracted: () -> Unit,
     onRequestImeFocus: () -> Unit,
     onReleaseImeFocus: () -> Unit,
@@ -1551,7 +1588,7 @@ private fun FloatingMoreSubPage(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 400.dp)
+            .heightIn(max = maxHeight)
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
