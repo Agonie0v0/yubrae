@@ -6,6 +6,7 @@ import android.content.Context
 import android.os.Build
 import com.yubrae.app.AppContainer
 import com.yubrae.app.KairoApplication
+import com.yubrae.app.capture.screen.CheckoutSessionTracker
 import com.yubrae.app.core.contract.CaptureEngine
 import com.yubrae.app.core.contract.LedgerService
 import com.yubrae.app.data.prefs.SettingsStore
@@ -30,6 +31,9 @@ internal object CaptureRuntimeHelper {
 
     fun settingsStoreOrNull(context: Context): SettingsStore? =
         containerOrNull(context)?.settingsStore
+
+    fun checkoutSessionTrackerOrNull(context: Context): CheckoutSessionTracker? =
+        containerOrNull(context)?.checkoutSessionTracker
 
     fun ensureNotificationChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return

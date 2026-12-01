@@ -1,0 +1,146 @@
+package com.yubrae.app.capture.screen
+
+import com.yubrae.app.core.model.MoneyAmount
+import com.yubrae.app.data.db.TransactionType
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.ZoneId
+
+class KairoAccessibilityEventFastPathTest {
+
+    @Test
+    fun extractsStrongPaySuccessFromEventTextsAndContentDescription() {
+        assertEquals(
+            listOf("付款成功"),
+            KairoAccessibilityService.extractStrongPaySuccessEventTexts(
+                eventTexts = listOf("付款成功"),
+                contentDescription = null
+            )
+        )
+
+        assertEquals(
+            listOf("支付成功", "淘宝闪购"),
+            KairoAccessibilityService.extractStrongPaySuccessEventTexts(
+                eventTexts = listOf("支付成功", "淘宝闪购"),
+                contentDescription = null
+            )
+        )
+
+        assertEquals(
+            listOf("付款成功"),
+            KairoAccessibilityService.extractStrongPaySuccessEventTexts(
+                eventTexts = emptyList(),
+                contentDescription = "付款成功"
+            )
+        )
+
+        assertEquals(
+            listOf("支付已完成", "交易成功"),
+            KairoAccessibilityService.extractStrongPaySuccessEventTexts(
+                eventTexts = listOf("  支付已完成  ", "", "支付已完成"),
+                contentDescription = "交易成功\n支付已完成"
+            )
+        )
+    }
+
+    @Test
+    fun blocksFingerprintPromptFailureQuestionsAndBlackboxNoise() {
+        assertTrue(
+            KairoAccessibilityService.extractStrongPaySuccessEventTexts(
+                eventTexts = listOf("正在校验指纹...", "取消", "使用密码"),
+                contentDescription = null
+            ).isEmpty()
+        )
+
+        assertTrue(
+            KairoAccessibilityService.extractStrongPaySuccessEventTexts(
+                eventTexts = listOf("支付失败"),
+                contentDescription = null
+            ).isEmpty()
+        )
+
+        assertTrue(
+            KairoAccessibilityService.extractStrongPaySuccessEventTexts(
+                eventTexts = listOf("付款成功？如何查看"),
+                contentDescription = null
+            ).isEmpty()
+        )
+
+        assertTrue(
+            KairoAccessibilityService.extractStrongPaySuccessEventTexts(
+                eventTexts = listOf("返回", "更多_细11 按钮", "ꁭ", "11"),
+                contentDescription = null
+            ).isEmpty()
+        )
+    }
+
+    @Test
+    fun blocksMixedSuccessWithAnyForbiddenMarkerAcrossFields() {
+        val blockedCases = listOf(
+            listOf("付款成功") to "取消",
+            listOf("付款成功", "待付款") to null,
+            listOf("支付成功", "未支付") to null,
+            listOf("付款成功", "付款失败") to null,
+            listOf("交易成功", "已取消") to null,
+            listOf("支付成功", "请重试") to null,
+            listOf("验证指纹", "付款成功") to null,
+            listOf("付款成功?") to null,
+            listOf("支付成功", "怎么查看账单") to null,
+            listOf("交易成功", "未完成") to null,
+            emptyList<String>() to "   "
+        )
+        for ((texts, desc) in blockedCases) {
+            assertTrue(
+                "Expected empty list for texts=$texts desc=$desc",
+                KairoAccessibilityService.extractStrongPaySuccessEventTexts(texts, desc).isEmpty()
+            )
+        }
+    }
+
+    @Test
+    fun fastPathTextsFeedIntoCheckoutSessionTrackerCompletionSignal() {
+        val parser = ScreenBillParser(zoneId = ZoneId.of("Asia/Shanghai"))
+        val tracker = CheckoutSessionTracker()
+        val baseTime = 1_732_810_000_000L
+
+        val stage0 = ScreenSnapshot(
+            packageName = "com.taobao.taobao",
+            className = "com.taobao.order.ConfirmOrderActivity",
+            texts = listOf("淘宝闪购", "确认订单", "书亦烧仙草(蔡家店) >", "实付 ¥15.09", "提交订单"),
+            capturedAtMillis = baseTime
+        )
+        val stage1 = ScreenSnapshot(
+            packageName = "com.taobao.taobao",
+            className = "com.alipay.android.msp.ui.views.MspContainerActivity",
+            texts = listOf("付款详情", "¥15.09", "淘宝闪购", "付款方式", "网商银行储蓄卡(6978)", "确认付款"),
+            capturedAtMillis = baseTime + 2_000L
+        )
+        tracker.recordCheckout(parser.extractPendingCheckout(stage0)!!)
+        tracker.recordCheckout(parser.extractPendingCheckout(stage1)!!)
+
+        val fastTexts = KairoAccessibilityService.extractStrongPaySuccessEventTexts(
+            eventTexts = listOf("付款成功", "淘宝闪购"),
+            contentDescription = null
+        )
+        assertEquals(listOf("付款成功", "淘宝闪购"), fastTexts)
+
+        val fastSnap = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.android.msp.ui.views.MspContainerActivity",
+            texts = fastTexts,
+            capturedAtMillis = baseTime + 3_200L
+        )
+        val signal = parser.detectCheckoutCompletionSignal(fastSnap)
+        assertNotNull(signal)
+
+        val outcome = tracker.consumeIfConfirmed(fastSnap, signal!!, parser)
+        assertNotNull(outcome)
+        assertEquals(ScreenPageKind.PAY_SUCCESS, outcome!!.pageKind)
+        assertEquals(TransactionType.EXPENSE, outcome.draft?.type)
+        assertEquals(MoneyAmount.parseToMicros("15.09"), outcome.draft?.origAmountMicros)
+        assertFalse(tracker.hasActivePendingCheckout(baseTime + 3_300L))
+    }
+}

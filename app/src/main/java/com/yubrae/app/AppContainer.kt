@@ -3,6 +3,7 @@ package com.yubrae.app
 import android.content.Context
 import com.yubrae.app.capture.CaptureOrchestrator
 import com.yubrae.app.capture.rules.CloudRuleRepository
+import com.yubrae.app.capture.screen.CheckoutSessionTracker
 import com.yubrae.app.core.contract.BillImporter
 import com.yubrae.app.core.contract.CaptureEngine
 import com.yubrae.app.core.contract.CloudSyncService
@@ -27,6 +28,7 @@ class AppContainer(context: Context) {
     val appContext: Context = context.applicationContext
     val database: KairoDatabase = KairoDatabase.build(appContext)
     val settingsStore: SettingsStore = SettingsStore(appContext)
+    val checkoutSessionTracker: CheckoutSessionTracker = CheckoutSessionTracker()
 
     val okHttpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
