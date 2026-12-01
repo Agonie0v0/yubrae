@@ -1938,4 +1938,265 @@ class CaptureOrchestratorPaySuccessTest {
         val saved2 = transactionDao.getById(r2.transactionId!!)!!
         assertEquals(wechatRedPacketCat.id, saved2.categoryId)
     }
+
+    @Test
+    fun recordsNewSameTimeTodayGroupRedPacketAndDeduplicatesScrollRefreshWithPersistedReason() = runTest {
+        val testZone = ZoneId.of("Asia/Shanghai")
+        val orchestrator = buildOrchestrator(zoneId = testZone)
+        val screenParser = ScreenBillParser(zoneId = testZone)
+        val accounts = accountDao.getAll()
+        val aliases = aliasDao.getEnabled()
+        val categories = categoryDao.getAll()
+        val wechatWallet = accountDao.getByName("微信零钱")!!
+        val wechatRedPacketCat = categoryDao.findByNameAndType("微信红包", TransactionType.INCOME)!!
+        val amount001 = MoneyAmount.parseToMicros("0.01")!!
+
+        // 昨天 16:02 已存在同群「不只是面筋（满15免费配送）」的 0.01 元群红包
+        val yesterday1602 = LocalDateTime.of(2026, 11, 30, 16, 2, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val yesterdayTxId = transactionDao.insert(
+            TransactionEntity(
+                type = TransactionType.INCOME,
+                timestamp = yesterday1602,
+                origAmountMicros = amount001,
+                origCurrency = "CNY",
+                accountId = wechatWallet.id,
+                accountAmountMicros = amount001,
+                accountCurrency = "CNY",
+                categoryId = wechatRedPacketCat.id,
+                merchant = "微信红包",
+                note = "来自不只是面筋（满15免费配送）的红包",
+                sourceType = CaptureChannel.MANUAL,
+                status = TransactionStatus.CONFIRMED
+            )
+        )
+
+        // 今天 16:02:15 实时新抢到同群 0.01 元群红包（真实报文结构）-> 绝不误并到昨天 16:02，新建今天交易
+        val today160215 = LocalDateTime.of(2026, 12, 1, 16, 2, 15)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val todayTexts = listOf(
+            "红包记录",
+            "不只是面筋（满15免费配送）的拼手气红包",
+            "恭喜发财，大吉大利",
+            "0.01",
+            "元",
+            "已存入零钱，可直接消费",
+            "回复表情到聊天",
+            "70个红包，6秒被抢光",
+            "永远快乐",
+            "0.07元",
+            "16:02",
+            "手气最佳",
+            "路人甲",
+            "0.02元",
+            "16:02",
+            "我",
+            "0.01元"
+        )
+        val todaySnap = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyNewDetailUI",
+            texts = todayTexts,
+            capturedAtMillis = today160215
+        )
+        val todayOutcome = screenParser.parse(todaySnap, aliases, accounts, categories)
+        assertEquals(ScreenPageKind.BILL_DETAIL, todayOutcome.pageKind)
+        assertNotNull(todayOutcome.draft)
+
+        val rNew = orchestrator.handleScreenCapture(todaySnap, todayOutcome)
+        assertEquals(ParseStatus.MATCHED_LOCAL, rNew.status)
+        assertFalse(rNew.mergedIntoExisting)
+        assertNotNull(rNew.transactionId)
+        assertNotEquals(yesterdayTxId, rNew.transactionId)
+        assertEquals(1, promptTriggerCount)
+        assertEquals(2, transactionDao.getAll().size)
+
+        // 紧接着轻微滑动页面再次捕获同一红包（末尾多出一行 16:02）-> MERGED_DEDUP、不重复弹窗且落库 errorMessage 非空
+        val scrolledSnap = todaySnap.copy(
+            texts = todayTexts + "16:02",
+            capturedAtMillis = today160215 + 3_000L
+        )
+        val scrolledOutcome = screenParser.parse(scrolledSnap, aliases, accounts, categories)
+        val rScroll = orchestrator.handleScreenCapture(scrolledSnap, scrolledOutcome)
+        assertEquals(ParseStatus.MERGED_DEDUP, rScroll.status)
+        assertTrue(rScroll.mergedIntoExisting)
+        assertEquals(rNew.transactionId, rScroll.transactionId)
+        assertEquals(1, promptTriggerCount)
+        assertEquals(2, transactionDao.getAll().size)
+
+        val dedupLog = rawLogDao.getById(rScroll.logId)!!
+        assertEquals(ParseStatus.MERGED_DEDUP, dedupLog.parseStatus)
+        assertTrue("Expected non-blank dedup errorMessage", dedupLog.errorMessage.isNotBlank())
+    }
+
+    @Test
+    fun doesNotMergeTodaysGroupRedPacketIntoYesterdaysScreenPacketWhenViewedLaterToday() = runTest {
+        val testZone = ZoneId.of("Asia/Shanghai")
+        val orchestrator = buildOrchestrator(zoneId = testZone)
+        val screenParser = ScreenBillParser(zoneId = testZone)
+        val accounts = accountDao.getAll()
+        val aliases = aliasDao.getEnabled()
+        val categories = categoryDao.getAll()
+
+        // 昨天 16:02 通过 SCREEN 捕获并入库的同群 0.01 元群红包（70个红包，9秒被抢光，手气最佳为另一人）
+        val yesterday160210 = LocalDateTime.of(2026, 11, 30, 16, 2, 10)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val yesterdaySnap = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyNewDetailUI",
+            texts = listOf(
+                "红包记录",
+                "不只是面筋（满15免费配送）的拼手气红包",
+                "恭喜发财，大吉大利",
+                "0.01",
+                "元",
+                "已存入零钱，可直接消费",
+                "回复表情到聊天",
+                "70个红包，9秒被抢光",
+                "路人甲",
+                "0.08元",
+                "16:02",
+                "手气最佳",
+                "我",
+                "0.01元",
+                "16:02"
+            ),
+            capturedAtMillis = yesterday160210
+        )
+        val yesterdayOutcome = screenParser.parse(yesterdaySnap, aliases, accounts, categories)
+        val rYesterday = orchestrator.handleScreenCapture(yesterdaySnap, yesterdayOutcome)
+        assertEquals(ParseStatus.MATCHED_LOCAL, rYesterday.status)
+        assertEquals(1, promptTriggerCount)
+
+        // 今天 16:20（delta > 2 min）补看今天 16:02 抢到的新群红包（70个红包，6秒被抢光，手气最佳为 永远快乐）
+        val today1620 = LocalDateTime.of(2026, 12, 1, 16, 20, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val todaySnap = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyNewDetailUI",
+            texts = listOf(
+                "红包记录",
+                "不只是面筋（满15免费配送）的拼手气红包",
+                "恭喜发财，大吉大利",
+                "0.01",
+                "元",
+                "已存入零钱，可直接消费",
+                "回复表情到聊天",
+                "70个红包，6秒被抢光",
+                "永远快乐",
+                "0.07元",
+                "16:02",
+                "手气最佳",
+                "我",
+                "0.01元",
+                "16:02"
+            ),
+            capturedAtMillis = today1620
+        )
+        val todayOutcome = screenParser.parse(todaySnap, aliases, accounts, categories)
+        val rToday = orchestrator.handleScreenCapture(todaySnap, todayOutcome)
+        assertEquals(ParseStatus.MATCHED_LOCAL, rToday.status)
+        assertFalse(rToday.mergedIntoExisting)
+        assertNotEquals(rYesterday.transactionId, rToday.transactionId)
+        assertEquals(2, transactionDao.getAll().size)
+        assertEquals(2, promptTriggerCount)
+    }
+
+    @Test
+    fun recordsDistinctGroupRedPacketsWithinTwoMinutesRegardlessOfSmallAmountOrSameAmount() = runTest {
+        val testZone = ZoneId.of("Asia/Shanghai")
+        val orchestrator = buildOrchestrator(zoneId = testZone)
+        val screenParser = ScreenBillParser(zoneId = testZone)
+        val accounts = accountDao.getAll()
+        val aliases = aliasDao.getEnabled()
+        val categories = categoryDao.getAll()
+
+        // 1. 16:02:10 抢到第一笔 0.02 元群红包
+        val t1 = LocalDateTime.of(2026, 12, 1, 16, 2, 10)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val snap1 = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyNewDetailUI",
+            texts = listOf(
+                "红包记录",
+                "不只是面筋（满15免费配送）的拼手气红包",
+                "恭喜发财，大吉大利",
+                "0.02",
+                "元",
+                "已存入零钱，可直接消费",
+                "70个红包，5秒被抢光",
+                "路人甲",
+                "0.09元",
+                "16:02",
+                "手气最佳",
+                "我",
+                "0.02元",
+                "16:02"
+            ),
+            capturedAtMillis = t1
+        )
+        val r1 = orchestrator.handleScreenCapture(snap1, screenParser.parse(snap1, aliases, accounts, categories))
+        assertEquals(ParseStatus.MATCHED_LOCAL, r1.status)
+        assertFalse(r1.mergedIntoExisting)
+
+        // 2. 30 秒后抢到第二笔 0.01 元群红包（仅差 0.01 元，绝不因同币种容差被吞并）
+        val t2 = t1 + 30_000L
+        val snap2 = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyNewDetailUI",
+            texts = listOf(
+                "红包记录",
+                "不只是面筋（满15免费配送）的拼手气红包",
+                "恭喜发财，大吉大利",
+                "0.01",
+                "元",
+                "已存入零钱，可直接消费",
+                "70个红包，6秒被抢光",
+                "永远快乐",
+                "0.07元",
+                "16:02",
+                "手气最佳",
+                "我",
+                "0.01元",
+                "16:02"
+            ),
+            capturedAtMillis = t2
+        )
+        val r2 = orchestrator.handleScreenCapture(snap2, screenParser.parse(snap2, aliases, accounts, categories))
+        assertEquals(ParseStatus.MATCHED_LOCAL, r2.status)
+        assertFalse(r2.mergedIntoExisting)
+        assertNotEquals(r1.transactionId, r2.transactionId)
+
+        // 3. 再过 35 秒抢到第三笔同样是 0.01 元但不同抢光耗时与手气最佳的群红包 -> 同样独立记账
+        val t3 = t2 + 35_000L
+        val snap3 = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyNewDetailUI",
+            texts = listOf(
+                "红包记录",
+                "不只是面筋（满15免费配送）的拼手气红包",
+                "恭喜发财，大吉大利",
+                "0.01",
+                "元",
+                "已存入零钱，可直接消费",
+                "70个红包，8秒被抢光",
+                "幸运星",
+                "0.06元",
+                "16:03",
+                "手气最佳",
+                "我",
+                "0.01元",
+                "16:03"
+            ),
+            capturedAtMillis = t3
+        )
+        val r3 = orchestrator.handleScreenCapture(snap3, screenParser.parse(snap3, aliases, accounts, categories))
+        assertEquals(ParseStatus.MATCHED_LOCAL, r3.status)
+        assertFalse(r3.mergedIntoExisting)
+        assertNotEquals(r1.transactionId, r3.transactionId)
+        assertNotEquals(r2.transactionId, r3.transactionId)
+
+        assertEquals(3, transactionDao.getAll().size)
+        assertEquals(3, promptTriggerCount)
+    }
 }

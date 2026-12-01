@@ -646,7 +646,7 @@ class CaptureOrchestrator(
                                 parserUsed = finalDraft.parserUsed,
                                 extractedJson = draftJson,
                                 linkedTransactionId = existingTx.id,
-                                errorMessage = ""
+                                errorMessage = dedupMsg
                             )
                         )
                         return@withLock CaptureHandleResult(
@@ -706,7 +706,7 @@ class CaptureOrchestrator(
                                     parserUsed = finalDraft.parserUsed,
                                     extractedJson = draftJson,
                                     linkedTransactionId = updatedTx.id,
-                                    errorMessage = ""
+                                    errorMessage = histDedupMatch.reason
                                 )
                             )
                             return@withLock CaptureHandleResult(
@@ -731,7 +731,7 @@ class CaptureOrchestrator(
                             parserUsed = finalDraft.parserUsed,
                             extractedJson = draftJson,
                             linkedTransactionId = existingHistoricalTx.id,
-                            errorMessage = ""
+                            errorMessage = dedupMsg
                         )
                     )
                     return@withLock CaptureHandleResult(
@@ -799,6 +799,11 @@ class CaptureOrchestrator(
                         accountsById = accountsById,
                         allowRichEnrichment = allowRichEnrichment
                     )
+                    val dedupMessage = if (isPaySuccess) {
+                        "同笔支付成功页重复刷新，已合并至交易 #$enrichedTxId"
+                    } else {
+                        "与刚捕获的支付成功页交易 #$enrichedTxId 自动融合"
+                    }
                     rawCaptureLogDao.update(
                         initialLog.copy(
                             id = logId,
@@ -806,14 +811,9 @@ class CaptureOrchestrator(
                             parserUsed = finalDraft.parserUsed,
                             extractedJson = draftJson,
                             linkedTransactionId = enrichedTxId,
-                            errorMessage = ""
+                            errorMessage = dedupMessage
                         )
                     )
-                    val dedupMessage = if (isPaySuccess) {
-                        "同笔支付成功页重复刷新，已合并至交易 #$enrichedTxId"
-                    } else {
-                        "与刚捕获的支付成功页交易 #$enrichedTxId 自动融合"
-                    }
                     return@withLock CaptureHandleResult(
                         logId = logId,
                         status = ParseStatus.MERGED_DEDUP,
@@ -871,7 +871,7 @@ class CaptureOrchestrator(
                                 parserUsed = finalDraft.parserUsed,
                                 extractedJson = draftJson,
                                 linkedTransactionId = updatedTx.id,
-                                errorMessage = ""
+                                errorMessage = dedupMatch.reason
                             )
                         )
                         CaptureHandleResult(
@@ -1701,13 +1701,14 @@ class CaptureOrchestrator(
             )
         val deltaFromCapture = abs(capturedAtMillis - finalDraft.timestamp)
         val hasTimeOnlyLine = hasStandaloneTimeOfDayLine(rawText)
-        val hasOnlyTimeOfDayHint = timestampInfo.explicitTextTimestamps.isEmpty() && (
-            hasTimeOnlyLine ||
-                (deltaFromCapture > HISTORICAL_BILL_THRESHOLD_MILLIS &&
-                    deltaFromCapture <= RED_PACKET_TIME_ONLY_MAX_DELTA_MILLIS)
-            )
+        val hasYesterdayTimeLine = hasYesterdayTimeOfDayLine(rawText)
+        val hasOnlyTimeOfDayHint = timestampInfo.explicitTextTimestamps.isEmpty() &&
+            !hasYesterdayTimeLine &&
+            deltaFromCapture > HISTORICAL_BILL_THRESHOLD_MILLIS &&
+            (hasTimeOnlyLine || deltaFromCapture <= RED_PACKET_TIME_ONLY_MAX_DELTA_MILLIS)
         val hasNoExplicitDateTime = timestampInfo.explicitTextTimestamps.isEmpty() &&
             !hasTimeOnlyLine &&
+            !hasYesterdayTimeLine &&
             deltaFromCapture <= HISTORICAL_BILL_THRESHOLD_MILLIS
         if (!isWeChatRedPacket || (!hasNoExplicitDateTime && !hasOnlyTimeOfDayHint)) {
             return null
@@ -1748,6 +1749,9 @@ class CaptureOrchestrator(
             if (deduplicator.hasConflictingOrderNo(tx, existingLog, finalDraft, sourcePackage)) {
                 return@firstOrNull false
             }
+            if (existingLog != null && hasConflictingGroupRedPacketDetail(existingLog.content, rawText)) {
+                return@firstOrNull false
+            }
             if (hasOnlyTimeOfDayHint &&
                 !isSameLocalTimeOfDayWithin(tx.timestamp, finalDraft.timestamp, HISTORICAL_DEDUP_WINDOW_MILLIS)
             ) {
@@ -1786,6 +1790,19 @@ class CaptureOrchestrator(
             val trimmed = line.trim()
             if (trimmed.isEmpty()) return@any false
             val match = TIME_ONLY_LINE_REGEX.matchEntire(trimmed) ?: return@any false
+            val hour = match.groupValues[1].toIntOrNull() ?: return@any false
+            val minute = match.groupValues[2].toIntOrNull() ?: return@any false
+            val second = match.groupValues[3].toIntOrNull() ?: 0
+            hour in 0..23 && minute in 0..59 && second in 0..59
+        }
+    }
+
+    private fun hasYesterdayTimeOfDayLine(rawText: String): Boolean {
+        if (rawText.isBlank()) return false
+        return rawText.lineSequence().any { line ->
+            val trimmed = line.trim()
+            if (trimmed.isEmpty()) return@any false
+            val match = YESTERDAY_TIME_LINE_REGEX.matchEntire(trimmed) ?: return@any false
             val hour = match.groupValues[1].toIntOrNull() ?: return@any false
             val minute = match.groupValues[2].toIntOrNull() ?: return@any false
             val second = match.groupValues[3].toIntOrNull() ?: 0
@@ -2086,6 +2103,9 @@ class CaptureOrchestrator(
         )
         private val TIME_ONLY_LINE_REGEX = Regex(
             "^(?:(?:昨天|今天)\\s*)?(\\d{1,2}):(\\d{2})(?::(\\d{2}))?$"
+        )
+        private val YESTERDAY_TIME_LINE_REGEX = Regex(
+            "^昨天\\s*(\\d{1,2}):(\\d{2})(?::(\\d{2}))?$"
         )
 
         private val FALLBACK_CATEGORY_NAMES = setOf("其他支出", "其他收入")

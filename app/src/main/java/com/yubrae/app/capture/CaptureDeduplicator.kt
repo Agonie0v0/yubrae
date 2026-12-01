@@ -27,6 +27,31 @@ private val RED_PACKET_OWNER_PREFIX_REGEX =
     Regex("^(.{1,24}?)\\s*(?:发出)?的(?:微信)?(?:拼手气|专属|拜年|普通)?红包$")
 private val RED_PACKET_SENDER_LEADING_VERB_REGEX = Regex("^(?:来自|收到|领取)\\s*")
 private val PURE_NUMBER_REGEX = Regex("^\\d+(?:\\.\\d+)?$")
+private val GROUP_RP_FINISHED_SUMMARY_REGEX =
+    Regex("(\\d+)个红包[，,\\s]*(\\d+(?:\\.\\d+)?(?:秒|分钟|分|小时)被抢光)")
+private val GROUP_RP_IN_PROGRESS_REGEX =
+    Regex("(?:已领取|领取)\\s*\\d+\\s*/\\s*\\d+\\s*个")
+private val GROUP_RP_CLAIM_DECIMAL_AMOUNT_REGEX =
+    Regex("^(?:[¥￥]\\s*)?(\\d+\\.\\d{1,2})\\s*元?$")
+private val GROUP_RP_CLAIM_YUAN_AMOUNT_REGEX =
+    Regex("^(?:[¥￥]\\s*)?(\\d+(?:\\.\\d{1,2})?)\\s*元$")
+private val GROUP_RP_TIME_ONLY_LINE_REGEX =
+    Regex("^(?:(?:昨天|今天)\\s*)?\\d{1,2}:\\d{2}(?::\\d{2})?$")
+private val GROUP_RP_DATE_TIME_LINE_REGEX =
+    Regex("^\\d{1,2}[-/.月]\\d{1,2}日?\\s*\\d{1,2}:\\d{2}(?::\\d{2})?$")
+private val GROUP_RP_CLAIM_UI_WORDS = setOf(
+    "手气最佳",
+    "回复表情到聊天",
+    "查看零钱明细",
+    "查看红包记录",
+    "红包记录",
+    "查看领取详情",
+    "已存入零钱",
+    "已存入零钱，可直接消费",
+    "已存入零钱，可直接用于消费",
+    "已存入零钱通",
+    "未领取的红包，将于24小时后发起退款"
+)
 private val RED_PACKET_SENDER_EXCLUSIONS = setOf(
     "微信", "我", "本人", "自己", "他", "她", "ta", "对方", "朋友", "好友",
     "群", "群里", "未领取", "已领取", "收到", "发出", "一个", "1个", "来自", "该红包", "查看"
@@ -52,6 +77,160 @@ internal fun extractRedPacketSender(vararg texts: String): String {
         }
     }
     return ""
+}
+
+private data class GroupRedPacketIdentity(
+    val finishedSummary: String,
+    val isInProgress: Boolean,
+    val bestLuckWinner: Pair<String, Long>?,
+    val claimers: Set<Pair<String, Long>>
+)
+
+private fun parseGroupRedPacketClaimAmountMicros(line: String): Long? {
+    val trimmed = line.trim()
+    val match = GROUP_RP_CLAIM_DECIMAL_AMOUNT_REGEX.matchEntire(trimmed)
+        ?: GROUP_RP_CLAIM_YUAN_AMOUNT_REGEX.matchEntire(trimmed)
+        ?: return null
+    val numText = match.groupValues.getOrNull(1)?.trim().orEmpty()
+    val micros = MoneyAmount.parseToMicros(numText) ?: return null
+    return micros.takeIf { it > 0L }
+}
+
+private fun isGroupRedPacketTimeLine(line: String): Boolean {
+    val trimmed = line.trim()
+    return GROUP_RP_TIME_ONLY_LINE_REGEX.matches(trimmed) ||
+        GROUP_RP_DATE_TIME_LINE_REGEX.matches(trimmed)
+}
+
+private fun isValidGroupRedPacketClaimerName(line: String): Boolean {
+    val trimmed = line.trim()
+    if (trimmed.isEmpty()) return false
+    if (trimmed in GROUP_RP_CLAIM_UI_WORDS) return false
+    if (trimmed.contains("已存入零钱") ||
+        trimmed.contains("回复表情到聊天") ||
+        trimmed.contains("查看零钱明细")
+    ) {
+        return false
+    }
+    if (GROUP_RP_FINISHED_SUMMARY_REGEX.containsMatchIn(trimmed) ||
+        GROUP_RP_IN_PROGRESS_REGEX.containsMatchIn(trimmed)
+    ) {
+        return false
+    }
+    if (isGroupRedPacketTimeLine(trimmed)) return false
+    if (parseGroupRedPacketClaimAmountMicros(trimmed) != null) return false
+    return true
+}
+
+private fun parseGroupRedPacketIdentity(rawText: String): GroupRedPacketIdentity {
+    if (rawText.isBlank()) {
+        return GroupRedPacketIdentity(
+            finishedSummary = "",
+            isInProgress = false,
+            bestLuckWinner = null,
+            claimers = emptySet()
+        )
+    }
+    val finishedMatch = GROUP_RP_FINISHED_SUMMARY_REGEX.find(rawText)
+    val finishedSummary = if (finishedMatch != null) {
+        "${finishedMatch.groupValues[1]}|${finishedMatch.groupValues[2]}"
+    } else {
+        ""
+    }
+    val isInProgress = finishedSummary.isBlank() && GROUP_RP_IN_PROGRESS_REGEX.containsMatchIn(rawText)
+
+    val lines = rawText.lineSequence()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .toList()
+    val headerLimit = minOf(12, lines.size)
+    var boundaryIdx = -1
+    for (idx in 0 until headerLimit) {
+        val line = lines[idx]
+        if (GROUP_RP_FINISHED_SUMMARY_REGEX.containsMatchIn(line) ||
+            GROUP_RP_IN_PROGRESS_REGEX.containsMatchIn(line) ||
+            line.contains("已存入零钱") ||
+            line.contains("回复表情到聊天")
+        ) {
+            boundaryIdx = idx
+        }
+    }
+    if (boundaryIdx < 0 || boundaryIdx + 1 >= lines.size) {
+        return GroupRedPacketIdentity(
+            finishedSummary = finishedSummary,
+            isInProgress = isInProgress,
+            bestLuckWinner = null,
+            claimers = emptySet()
+        )
+    }
+
+    val claimers = LinkedHashSet<Pair<String, Long>>()
+    var bestLuckWinner: Pair<String, Long>? = null
+    for (idx in (boundaryIdx + 1) until lines.size) {
+        val amountMicros = parseGroupRedPacketClaimAmountMicros(lines[idx]) ?: continue
+        val prev1Idx = idx - 1
+        val prev2Idx = idx - 2
+        val rawName = when {
+            prev1Idx > boundaryIdx && isValidGroupRedPacketClaimerName(lines[prev1Idx]) -> lines[prev1Idx]
+            prev1Idx > boundaryIdx &&
+                isGroupRedPacketTimeLine(lines[prev1Idx]) &&
+                prev2Idx > boundaryIdx &&
+                isValidGroupRedPacketClaimerName(lines[prev2Idx]) -> lines[prev2Idx]
+            else -> continue
+        }
+        val normalizedName = rawName.trim().lowercase(Locale.ROOT)
+        val next1 = lines.getOrNull(idx + 1)
+        val next2 = lines.getOrNull(idx + 2)
+        val isBestLuck = next1 == "手气最佳" ||
+            (next1 != null && parseGroupRedPacketClaimAmountMicros(next1) == null && next2 == "手气最佳")
+        val entry = normalizedName to amountMicros
+        claimers.add(entry)
+        if (isBestLuck) {
+            bestLuckWinner = entry
+        }
+    }
+
+    return GroupRedPacketIdentity(
+        finishedSummary = finishedSummary,
+        isInProgress = isInProgress,
+        bestLuckWinner = bestLuckWinner,
+        claimers = claimers
+    )
+}
+
+/**
+ * 检测两条群红包明细截图是否明确属于不同群红包（不同抢光耗时、不同手气最佳或领取人完全无交集）。
+ */
+internal fun hasConflictingGroupRedPacketDetail(
+    existingRawText: String,
+    incomingRawText: String
+): Boolean {
+    val a = parseGroupRedPacketIdentity(existingRawText)
+    val b = parseGroupRedPacketIdentity(incomingRawText)
+
+    if (a.isInProgress || b.isInProgress) return false
+    if (a.finishedSummary.isBlank() && b.finishedSummary.isBlank() &&
+        (a.claimers.size < 2 || b.claimers.size < 2)
+    ) {
+        return false
+    }
+    if (a.finishedSummary.isNotBlank() && b.finishedSummary.isNotBlank() &&
+        a.finishedSummary != b.finishedSummary
+    ) {
+        return true
+    }
+    if (a.bestLuckWinner != null && b.bestLuckWinner != null &&
+        a.bestLuckWinner != b.bestLuckWinner
+    ) {
+        return true
+    }
+    if (a.finishedSummary.isNotBlank() && b.finishedSummary.isNotBlank() &&
+        a.claimers.size >= 2 && b.claimers.size >= 2 &&
+        (a.claimers intersect b.claimers).isEmpty()
+    ) {
+        return true
+    }
+    return false
 }
 
 private fun isValidRedPacketSender(candidate: String): Boolean {
@@ -139,7 +318,15 @@ class CaptureDeduplicator(
             ) {
                 continue
             }
-            if (!isAmountMatching(tx, incomingDraft, rateResolver)) {
+            val isRedPacket = isRedPacketHintText(
+                tx.merchant,
+                tx.note,
+                incomingDraft.merchant,
+                incomingDraft.note,
+                incomingDraft.categoryName,
+                incomingRawText
+            )
+            if (!isAmountMatching(tx, incomingDraft, rateResolver, isRedPacket = isRedPacket)) {
                 continue
             }
 
@@ -386,9 +573,15 @@ class CaptureDeduplicator(
     private fun isAmountMatching(
         existing: TransactionEntity,
         incoming: ParsedBillDraft,
-        rateResolver: (String, String) -> Long
+        rateResolver: (String, String) -> Long,
+        isRedPacket: Boolean = false
     ): Boolean {
         if (existing.origCurrency.equals(incoming.origCurrency, ignoreCase = true)) {
+            if (isRedPacket ||
+                minOf(existing.origAmountMicros, incoming.origAmountMicros) < SMALL_EXACT_AMOUNT_THRESHOLD_MICROS
+            ) {
+                return existing.origAmountMicros == incoming.origAmountMicros
+            }
             return abs(existing.origAmountMicros - incoming.origAmountMicros) <= SAME_CURRENCY_TOLERANCE_MICROS
         }
 
@@ -652,6 +845,15 @@ class CaptureDeduplicator(
             }
         }
 
+        // 若双方均含明确的群红包明细且身份特征冲突（抢光摘要/手气最佳/领取人集合无交集），严禁误并
+        if (existingLog != null &&
+            existingLog.content.isNotBlank() &&
+            incomingRawText.isNotBlank() &&
+            hasConflictingGroupRedPacketDetail(existingLog.content, incomingRawText)
+        ) {
+            return false
+        }
+
         // 若一方是明确带发送者的红包，另一方带有非泛化商户名（如另一人名或真实商业门店）且与发送者完全无关，则不误并
         val existingIsRedPacket = isRedPacketHintText(existing.merchant, existing.note)
         val incomingIsRedPacket = isRedPacketHintText(
@@ -716,6 +918,7 @@ class CaptureDeduplicator(
         private const val SAME_PACKAGE_ORDER_UPGRADE_WINDOW_MILLIS = 120_000L
         const val DEFAULT_FX_TOLERANCE_BPS = 500 // 5.00%
         private const val SAME_CURRENCY_TOLERANCE_MICROS = 100L // 0.01 元容差
+        private const val SMALL_EXACT_AMOUNT_THRESHOLD_MICROS = 10_000L // 1.00 元以下必须精确匹配
         private const val MIN_FX_TOLERANCE_MICROS = 1_000L // 0.10 元最低容差
 
         private val CARD_HINT_REGEX = Regex("(?:尾号|末四位|ending\\s+in)\\s*\\d{4}", RegexOption.IGNORE_CASE)
