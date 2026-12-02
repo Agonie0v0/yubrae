@@ -1870,7 +1870,7 @@ class ScreenBillParserTest {
         assertTrue(eleDraft.note.contains("香辣鸡腿堡套餐"))
         assertTrue(eleDraft.note.contains("上校鸡块"))
         assertEquals("外卖", eleDraft.categoryName)
-        assertEquals(emptyList<String>(), TagTextCodec.parse(eleDraft.tags))
+        assertEquals(listOf("饿了么"), TagTextCodec.parse(eleDraft.tags))
     }
 
     @Test
@@ -5096,5 +5096,586 @@ class ScreenBillParserTest {
             )
         )
         assertEquals(MoneyAmount.parseToMicros("1.35"), realSummaryDiscount!!.discountAmountMicros)
+    }
+
+    @Test
+    fun validatesGenericGoodsPlaceholderAndChoosePreferredGoodsSummaryContracts() {
+        val genericSamples = listOf(
+            "",
+            "   ",
+            "---",
+            "京东商品",
+            "京东订单",
+            "淘宝订单",
+            "淘宝商品",
+            "拼多多订单",
+            "拼多多商品",
+            "抖音商城订单",
+            "美团订单",
+            "饿了么订单",
+            "小红书订单",
+            "得物订单",
+            "唯品会订单",
+            "盒马订单",
+            "山姆订单",
+            "线上购物订单",
+            "在线支付",
+            "在线下单",
+            "购物车结算",
+            "合并付款",
+            "待付款订单",
+            "商场订单",
+            "购买商品",
+            "12345678",
+            "241123998877665544",
+            "订单编号:394857102938475601",
+            "商户单号XP2126113016101580645375000548",
+            "SF1234567890123",
+            "88VIP专享",
+            "先鉴别后发货",
+            "点击领百元券、以旧换新、立即领取",
+            "7天无理由 · 运费险"
+        )
+        for (sample in genericSamples) {
+            assertTrue("Expected placeholder for '$sample'", ScreenBillParser.isGenericGoodsPlaceholder(sample))
+        }
+
+        val realSamples = listOf(
+            "绿联Type-C数据线 1米 x1",
+            "皇家猫粮全价成猫粮2kg",
+            "Member's Mark 原味瑞士卷 16枚",
+            "Nike Dunk Low 熊猫配色",
+            "一木记账永久会员",
+            "基础软件服务费(3316597899024007575)扣款",
+            "收到口令红包"
+        )
+        for (sample in realSamples) {
+            assertFalse("Expected real goods for '$sample'", ScreenBillParser.isGenericGoodsPlaceholder(sample))
+        }
+
+        // Stage 0 已有真实商品时不被泛化壳词覆盖
+        assertEquals(
+            "绿联Type-C数据线 1米 x1",
+            ScreenBillParser.choosePreferredGoodsSummary("绿联Type-C数据线 1米 x1", "京东订单")
+        )
+        assertEquals(
+            "绿联Type-C数据线 1米 x1",
+            ScreenBillParser.choosePreferredGoodsSummary("绿联Type-C数据线 1米 x1", "淘宝商品")
+        )
+        assertEquals(
+            "绿联Type-C数据线 1米 x1",
+            ScreenBillParser.choosePreferredGoodsSummary("绿联Type-C数据线 1米 x1", "在线支付")
+        )
+        assertEquals(
+            "绿联Type-C数据线 1米 x1",
+            ScreenBillParser.choosePreferredGoodsSummary("绿联Type-C数据线 1米 x1", "")
+        )
+
+        // existing 为空或泛化占位而 incoming 为真实商品 -> 返回 incoming
+        assertEquals(
+            "维达抽纸24包",
+            ScreenBillParser.choosePreferredGoodsSummary("", "维达抽纸24包")
+        )
+        assertEquals(
+            "维达抽纸24包",
+            ScreenBillParser.choosePreferredGoodsSummary("京东商品", "维达抽纸24包")
+        )
+
+        // 两者均为真实商品 -> 保留更有信息量的非促销文本
+        assertEquals(
+            "优衣库男士法兰绒格子衬衫",
+            ScreenBillParser.choosePreferredGoodsSummary("优衣库衬衫", "优衣库男士法兰绒格子衬衫")
+        )
+        assertEquals(
+            "优衣库男士法兰绒格子衬衫",
+            ScreenBillParser.choosePreferredGoodsSummary("优衣库男士法兰绒格子衬衫", "【百亿补贴】优衣库衬衫")
+        )
+        assertEquals(
+            "",
+            ScreenBillParser.choosePreferredGoodsSummary("京东订单", "在线支付")
+        )
+    }
+
+    @Test
+    fun coversFiveNewShoppingAppsPackagesPowerPolicyAndFeedWindowBlocking() {
+        val blockedCases = mapOf(
+            "com.xingin.xhs" to listOf(
+                "com.xingin.xhs.index.v2.IndexActivityV2",
+                "com.xingin.xhs.community.NoteDetailActivity",
+                "com.xingin.xhs.search.SearchResultActivity",
+                "com.xingin.xhs.goods.GoodsDetailActivity",
+                "com.xingin.xhs.im.ChatActivity"
+            ),
+            "com.shizhuang.duapp" to listOf(
+                "com.shizhuang.duapp.modules.home.ui.HomeActivity",
+                "com.shizhuang.duapp.community.CommunityActivity",
+                "com.shizhuang.duapp.modules.product.ProductDetailActivity",
+                "com.shizhuang.duapp.trend.TrendDetailActivity",
+                "com.shizhuang.duapp.identify.IdentifyActivity"
+            ),
+            "com.achievo.vipshop" to listOf(
+                "com.achievo.vipshop.activity.MainActivity",
+                "com.achievo.vipshop.brand.BrandDetailActivity",
+                "com.achievo.vipshop.sale.SpecialSaleActivity",
+                "com.achievo.vipshop.product.ProductDetailActivity",
+                "com.achievo.vipshop.cart.CartActivity"
+            ),
+            "com.wudaokou.hippo" to listOf(
+                "com.wudaokou.hippo.home.MainActivity",
+                "com.wudaokou.hippo.category.CategoryActivity",
+                "com.wudaokou.hippo.detail.GoodsDetailActivity",
+                "com.wudaokou.hippo.cart.CartActivity"
+            ),
+            "cn.samsclub.app" to listOf(
+                "cn.samsclub.app.ui.MainActivity",
+                "cn.samsclub.app.product.ProductDetailActivity",
+                "cn.samsclub.app.cart.CartActivity",
+                "cn.samsclub.app.member.MemberCodeActivity"
+            )
+        )
+        val allowedCases = mapOf(
+            "com.xingin.xhs" to listOf(
+                "com.xingin.xhs.order.ConfirmOrderActivity",
+                "com.xingin.xhs.order.OrderDetailActivity",
+                "com.xingin.xhs.pay.PaySuccessActivity",
+                "com.xingin.xhs.cashier.XhsCashierActivity",
+                "com.xingin.xhs.bill.BillDetailActivity"
+            ),
+            "com.shizhuang.duapp" to listOf(
+                "com.shizhuang.duapp.trade.OrderDetailActivity",
+                "com.shizhuang.duapp.order.ConfirmOrderActivity",
+                "com.shizhuang.duapp.pay.PayActivity",
+                "com.shizhuang.duapp.cashier.CashierActivity"
+            ),
+            "com.achievo.vipshop" to listOf(
+                "com.achievo.vipshop.order.ConfirmOrderActivity",
+                "com.achievo.vipshop.order.OrderDetailActivity",
+                "com.achievo.vipshop.pay.PayResultActivity"
+            ),
+            "com.wudaokou.hippo" to listOf(
+                "com.wudaokou.hippo.order.ConfirmOrderActivity",
+                "com.wudaokou.hippo.order.OrderDetailActivity",
+                "com.alipay.android.msp.ui.views.MspContainerActivity",
+                "com.wudaokou.hippo.pay.PaySuccessActivity"
+            ),
+            "cn.samsclub.app" to listOf(
+                "cn.samsclub.app.checkout.CheckoutActivity",
+                "cn.samsclub.app.order.ConfirmOrderActivity",
+                "cn.samsclub.app.order.OrderDetailActivity",
+                "cn.samsclub.app.pay.PayActivity"
+            )
+        )
+
+        val watchedExact = ScreenBillParser.watchedExactPackages()
+        val ecommerceOnly = ScreenBillParser.ecommerceOnlyPackages()
+
+        for ((pkg, blockedClasses) in blockedCases) {
+            assertTrue("Missing $pkg in watchedExactPackages", pkg in watchedExact)
+            assertTrue("Missing $pkg in ecommerceOnlyPackages", pkg in ecommerceOnly)
+            assertTrue("Expected isEcommerceOrDeliveryPackage=true for $pkg", ScreenBillParser.isEcommerceOrDeliveryPackage(pkg))
+            for (cls in blockedClasses) {
+                assertTrue("Expected blocked window $pkg / $cls", ScreenBillParser.isBlockedChatOrFeedWindow(pkg, cls))
+            }
+            assertTrue(
+                "Expected scroll event dropped for $pkg",
+                KairoAccessibilityService.shouldDropNonStage1EcommerceEvent(
+                    packageName = pkg,
+                    eventType = android.view.accessibility.AccessibilityEvent.TYPE_VIEW_SCROLLED,
+                    isStage1Active = false,
+                    isDiagnosticCaptureEnabled = false,
+                    nowMillis = 10_000L,
+                    lastContentScanAtMillis = 0L
+                )
+            )
+        }
+        for ((pkg, allowedClasses) in allowedCases) {
+            for (cls in allowedClasses) {
+                assertFalse("Expected allowed window $pkg / $cls", ScreenBillParser.isBlockedChatOrFeedWindow(pkg, cls))
+            }
+        }
+    }
+
+    @Test
+    fun purifiesNotesGoodsAndTagsAcrossTaobaoJdPddMeituanAndElemeWithAddressAndPromoNoise() = runTest {
+        val (fullAliases, fullAccounts, fullCategories) = loadFullSeedCatalog()
+
+        // 1. 淘宝：剥离 88VIP/售后贴片/收货地址/物流单号，截断 看了又看/发现更多好物 等推荐流，防地铁/机场地址误标通勤/差旅
+        val taobaoNoisyOrder = ScreenSnapshot(
+            packageName = "com.taobao.taobao",
+            className = "com.taobao.order.detail.OrderDetailActivity",
+            texts = listOf(
+                "订单详情",
+                "买家已付款",
+                "默认地址",
+                "收货人：张三 138****1234",
+                "收货地址：上海市浦东新区地铁2号线张江高科站旁机场酒店88号",
+                "包裹等待揽收",
+                "物流单号：SF1234567890123",
+                "优衣库官方旗舰店 >",
+                "88VIP专享",
+                "先用后付",
+                "官方立减",
+                "官方补贴",
+                "跨店满减",
+                "男装 法兰绒格子衬衫 长袖",
+                "7天无理由",
+                "退货宝 · 运费险 · 极速退款",
+                "晚发必赔 · 晚到必赔 · 价保",
+                "假一赔十 正品保障 公益宝贝",
+                "破损包退 坏果包赔 过敏包退",
+                "实付款 ¥129.00",
+                "订单编号：394857102938475601",
+                "看了又看",
+                "发现更多好物",
+                "直播间爆款",
+                "同店推荐",
+                "更多精选",
+                "拼多多百亿补贴同款外套 ¥199.00"
+            )
+        )
+        val tbOutcome = parser.parse(taobaoNoisyOrder, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.ORDER_DETAIL, tbOutcome.pageKind)
+        val tbDraft = tbOutcome.draft!!
+        assertEquals("优衣库官方旗舰店", tbDraft.merchant)
+        assertEquals("服饰鞋包", tbDraft.categoryName)
+        assertTrue(tbDraft.note.contains("男装 法兰绒格子衬衫 长袖"))
+        for (noise in listOf(
+            "88VIP专享", "先用后付", "官方立减", "官方补贴", "跨店满减", "7天无理由", "退货宝",
+            "运费险", "极速退款", "晚发必赔", "晚到必赔", "价保", "假一赔十", "正品保障", "公益宝贝",
+            "破损包退", "坏果包赔", "过敏包退", "收货地址", "默认地址", "包裹等待揽收", "SF1234567890123", "外套"
+        )) {
+            assertFalse("Taobao note leaked $noise: ${tbDraft.note}", tbDraft.note.contains(noise))
+        }
+        assertEquals(listOf("淘宝"), TagTextCodec.parse(tbDraft.tags))
+
+        // 2a. 京东实测报错样本（ORDER_DETAIL 形态）：不产出「线」，不把领券/以旧换新抓入备注
+        val jdReportedOrderDetail = ScreenSnapshot(
+            packageName = "com.jingdong.app.mall",
+            className = "com.jd.lib.ordercenter.detail.OrderDetailActivity",
+            texts = listOf(
+                "支付成功",
+                "在线支付¥0",
+                "点击领百元券",
+                "以旧换新",
+                "本单可享以旧换新，最高补贴1000元",
+                "立即领取",
+                "实付款 ¥199.00",
+                "订单号：293847561029"
+            )
+        )
+        val jdReportedOutcome = parser.parse(jdReportedOrderDetail, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.ORDER_DETAIL, jdReportedOutcome.pageKind)
+        val jdReportedDraft = jdReportedOutcome.draft!!
+        assertNotEquals("线", jdReportedDraft.merchant)
+        assertEquals("", jdReportedDraft.merchant)
+        assertEquals("单号:293847561029", jdReportedDraft.note)
+        assertEquals(listOf("京东"), TagTextCodec.parse(jdReportedDraft.tags))
+
+        // 2b. 京东正常订单过滤 211限时达/京东物流/京东自营/白条免息/白条分期/闪电退款/上门换新，同时保留自营旗舰店名
+        val jdCleanOrder = ScreenSnapshot(
+            packageName = "com.jingdong.app.mall",
+            className = "com.jd.lib.ordercenter.detail.OrderDetailActivity",
+            texts = listOf(
+                "订单详情",
+                "已完成",
+                "Logitech罗技京东自营旗舰店 >",
+                "京东自营 · 211限时达 · 京东物流",
+                "白条免息",
+                "白条分期",
+                "闪电退款 · 上门换新",
+                "点击领50元神券",
+                "以旧换新",
+                "立即领取",
+                "罗技 MX Master 3S 无线蓝牙鼠标",
+                "实付款：¥549.00",
+                "订单号：293847561099",
+                "猜你喜欢",
+                "淘宝爆款鼠标 ¥99.00"
+            )
+        )
+        val jdCleanDraft = parser.parse(jdCleanOrder, fullAliases, fullAccounts, fullCategories).draft!!
+        assertEquals("Logitech罗技京东自营旗舰店", jdCleanDraft.merchant)
+        assertTrue(jdCleanDraft.note.contains("罗技 MX Master 3S"))
+        for (noise in listOf("211限时达", "京东物流", "白条免息", "白条分期", "闪电退款", "上门换新", "以旧换新", "立即领取", "神券")) {
+            assertFalse("JD note leaked $noise: ${jdCleanDraft.note}", jdCleanDraft.note.contains(noise))
+        }
+        assertEquals(listOf("京东"), TagTextCodec.parse(jdCleanDraft.tags))
+
+        // 3. 拼多多：过滤 百亿补贴/多多买菜/降价提醒/拼单成功/极速发货/顺丰包邮/坏了包赔 及 百亿补贴精选 推荐流
+        val pddCleanOrder = ScreenSnapshot(
+            packageName = "com.xunmeng.pinduoduo",
+            className = "com.xunmeng.pinduoduo.activity.NewPageActivity",
+            texts = listOf(
+                "订单详情",
+                "拼单成功",
+                "南极人家纺旗舰店 >",
+                "多多买菜",
+                "降价提醒",
+                "极速发货 · 顺丰包邮 · 坏了包赔",
+                "【百亿补贴】纯棉四件套全棉床上用品",
+                "实付款 ¥99.00",
+                "订单编号：241123-123456789099999",
+                "百亿补贴精选",
+                "推荐商品 ¥19.90"
+            )
+        )
+        val pddDraft = parser.parse(pddCleanOrder, fullAliases, fullAccounts, fullCategories).draft!!
+        assertEquals("南极人家纺旗舰店", pddDraft.merchant)
+        assertTrue(pddDraft.note.contains("纯棉四件套全棉床上用品"))
+        for (noise in listOf("百亿补贴", "多多买菜", "降价提醒", "拼单成功", "极速发货", "顺丰包邮", "坏了包赔")) {
+            assertFalse("PDD note leaked $noise: ${pddDraft.note}", pddDraft.note.contains(noise))
+        }
+        assertEquals(listOf("拼多多"), TagTextCodec.parse(pddDraft.tags))
+
+        // 4. 美团 / 饿了么：过滤 放心吃/准时宝/准时达/骑手已接单/预计送达/商家配送/超时赔付/免配送费/会员专属
+        val meituanOrder = ScreenSnapshot(
+            packageName = "com.sankuai.meituan.takeoutnew",
+            className = "com.sankuai.waimai.bussiness.order.detail.WMOrderDetailActivity",
+            texts = listOf(
+                "订单详情",
+                "骑手已接单",
+                "预计18:30-19:00送达",
+                "放心吃 · 准时宝 · 准时达 · 超时赔付",
+                "商家配送 · 免配送费 · 会员专属",
+                "蜜雪冰城(观音桥店) >",
+                "冰鲜柠檬水 x1",
+                "实付 ¥8.00",
+                "订单号：10293847561099",
+                "今日必买",
+                "推荐奶茶 ¥18.00"
+            )
+        )
+        val mtDraft = parser.parse(meituanOrder, fullAliases, fullAccounts, fullCategories).draft!!
+        assertEquals("蜜雪冰城(观音桥店)", mtDraft.merchant)
+        assertEquals("外卖", mtDraft.categoryName)
+        assertTrue(mtDraft.note.contains("冰鲜柠檬水"))
+        for (noise in listOf("放心吃", "准时宝", "准时达", "骑手已接单", "预计", "商家配送", "超时赔付", "免配送费", "会员专属")) {
+            assertFalse("Meituan note leaked $noise: ${mtDraft.note}", mtDraft.note.contains(noise))
+        }
+        assertEquals(listOf("美团"), TagTextCodec.parse(mtDraft.tags))
+
+        val elemeOrder = ScreenSnapshot(
+            packageName = "me.ele",
+            className = "me.ele.order.detail.OrderDetailActivity",
+            texts = listOf(
+                "订单详情",
+                "骑手已接单",
+                "预计送达 12:15",
+                "放心吃",
+                "准时达",
+                "超时赔付",
+                "免配送费",
+                "肯德基宅急送（中关村店）",
+                "香辣鸡腿堡套餐 x1",
+                "合计实付 ¥29.00",
+                "订单号：8829103847560001"
+            )
+        )
+        val eleDraft = parser.parse(elemeOrder, fullAliases, fullAccounts, fullCategories).draft!!
+        assertEquals("肯德基宅急送（中关村店）", eleDraft.merchant)
+        assertEquals("外卖", eleDraft.categoryName)
+        assertTrue(eleDraft.note.contains("香辣鸡腿堡套餐"))
+        assertFalse(eleDraft.note.contains("放心吃"))
+        assertFalse(eleDraft.note.contains("骑手已接单"))
+        assertEquals(listOf("饿了么"), TagTextCodec.parse(eleDraft.tags))
+    }
+
+    @Test
+    fun parsesDouyinXhsDewuVipshopHemaAndSamsOrdersWithCleanGoodsNotesAndTruncation() = runTest {
+        val (fullAliases, fullAccounts, fullCategories) = loadFullSeedCatalog()
+
+        // 1. 抖音
+        val douyinOrder = ScreenSnapshot(
+            packageName = "com.ss.android.ugc.aweme",
+            className = "com.ss.android.ugc.aweme.commerce.order.OrderDetailActivity",
+            texts = listOf(
+                "订单详情",
+                "买家已付款",
+                "三只松鼠官方旗舰店 >",
+                "买手推荐",
+                "达人推荐",
+                "每日坚果大礼包 750g x1",
+                "运费险",
+                "实付款 ¥69.90",
+                "订单编号：DY202612020001",
+                "直播间爆款",
+                "推荐零食 ¥29.90"
+            )
+        )
+        val dyDraft = parser.parse(douyinOrder, fullAliases, fullAccounts, fullCategories).draft!!
+        assertEquals("三只松鼠官方旗舰店", dyDraft.merchant)
+        assertTrue(dyDraft.note.contains("每日坚果大礼包"))
+        assertFalse(dyDraft.note.contains("买手推荐"))
+        assertFalse(dyDraft.note.contains("达人推荐"))
+        assertEquals(listOf("抖音"), TagTextCodec.parse(dyDraft.tags))
+
+        // 2. 小红书
+        val xhsOrder = ScreenSnapshot(
+            packageName = "com.xingin.xhs",
+            className = "com.xingin.xhs.order.OrderDetailActivity",
+            texts = listOf(
+                "订单详情",
+                "买家已付款",
+                "收货地址：上海市静安区地铁站旁100号",
+                "兰蔻官方旗舰店 >",
+                "买手推荐",
+                "达人推荐",
+                "兰蔻极光水精华 150ml",
+                "7天无理由",
+                "实付款 ¥420.00",
+                "订单编号：XHS202612020002",
+                "热卖推荐",
+                "推荐面霜 ¥280.00"
+            )
+        )
+        val xhsDraft = parser.parse(xhsOrder, fullAliases, fullAccounts, fullCategories).draft!!
+        assertEquals("兰蔻官方旗舰店", xhsDraft.merchant)
+        assertTrue(xhsDraft.note.contains("兰蔻极光水精华"))
+        assertFalse(xhsDraft.note.contains("买手推荐"))
+        assertFalse(xhsDraft.note.contains("达人推荐"))
+        assertFalse(xhsDraft.note.contains("收货地址"))
+        assertFalse(xhsDraft.note.contains("面霜"))
+        assertEquals(listOf("小红书"), TagTextCodec.parse(xhsDraft.tags))
+
+        // 3. 得物
+        val dewuOrder = ScreenSnapshot(
+            packageName = "com.shizhuang.duapp",
+            className = "com.shizhuang.duapp.trade.OrderDetailActivity",
+            texts = listOf(
+                "订单详情",
+                "已付款",
+                "默认地址",
+                "物流单号：YT9876543210",
+                "得物",
+                "先鉴别后发货 · 逐件查验 · 多重鉴别",
+                "得物鉴别 · 官方保真 · 闪电直发 · 正品险",
+                "Nike Dunk Low 熊猫配色",
+                "尺码:42 x1",
+                "实付款 ¥699.00",
+                "订单号：DW202612020003",
+                "大家都在买",
+                "推荐潮鞋 ¥899.00"
+            )
+        )
+        val dwDraft = parser.parse(dewuOrder, fullAliases, fullAccounts, fullCategories).draft!!
+        assertEquals("得物", dwDraft.merchant)
+        assertTrue(dwDraft.note.contains("Nike Dunk Low 熊猫配色"))
+        for (noise in listOf("先鉴别后发货", "逐件查验", "多重鉴别", "得物鉴别", "官方保真", "闪电直发", "正品险", "默认地址", "YT9876543210")) {
+            assertFalse("Dewu note leaked $noise: ${dwDraft.note}", dwDraft.note.contains(noise))
+        }
+        assertEquals(listOf("得物"), TagTextCodec.parse(dwDraft.tags))
+
+        // 4. 唯品会
+        val vipOrder = ScreenSnapshot(
+            packageName = "com.achievo.vipshop",
+            className = "com.achievo.vipshop.order.OrderDetailActivity",
+            texts = listOf(
+                "订单详情",
+                "买家已付款",
+                "波司登官方旗舰店 >",
+                "品牌特卖",
+                "限时特卖",
+                "唯品快抢 · 正品险 · 极速退款",
+                "波司登极寒鹅绒羽绒服",
+                "实付款 ¥899.00",
+                "订单号：VIP202612020004",
+                "更多精选",
+                "推荐大衣 ¥599.00"
+            )
+        )
+        val vipDraft = parser.parse(vipOrder, fullAliases, fullAccounts, fullCategories).draft!!
+        assertEquals("波司登官方旗舰店", vipDraft.merchant)
+        assertEquals("服饰鞋包", vipDraft.categoryName)
+        assertTrue(vipDraft.note.contains("波司登极寒鹅绒羽绒服"))
+        for (noise in listOf("品牌特卖", "限时特卖", "唯品快抢", "正品险", "极速退款")) {
+            assertFalse("Vipshop note leaked $noise: ${vipDraft.note}", vipDraft.note.contains(noise))
+        }
+        assertEquals(listOf("唯品会"), TagTextCodec.parse(vipDraft.tags))
+
+        // 5. 盒马
+        val hemaOrder = ScreenSnapshot(
+            packageName = "com.wudaokou.hippo",
+            className = "com.wudaokou.hippo.order.OrderDetailActivity",
+            texts = listOf(
+                "订单详情",
+                "已付款",
+                "盒马鲜生",
+                "盒马日日鲜 · 小时达 · 冷链配送 · 免配送费",
+                "预计12:30送达",
+                "挪威三文鱼切片 200g x1",
+                "配送费 ¥0.00",
+                "实付款 ¥49.90",
+                "订单号：HM202612020005",
+                "今日必买",
+                "推荐牛排 ¥79.00"
+            )
+        )
+        val hmDraft = parser.parse(hemaOrder, fullAliases, fullAccounts, fullCategories).draft!!
+        assertEquals("盒马鲜生", hmDraft.merchant)
+        assertEquals("水果生鲜", hmDraft.categoryName)
+        assertTrue(hmDraft.note.contains("挪威三文鱼切片 200g x1"))
+        for (noise in listOf("盒马日日鲜", "小时达", "冷链配送", "免配送费", "预计")) {
+            assertFalse("Hema note leaked $noise: ${hmDraft.note}", hmDraft.note.contains(noise))
+        }
+        assertEquals(listOf("盒马"), TagTextCodec.parse(hmDraft.tags))
+
+        // 6. 山姆（同时验证 Stage 0 与 PAY_SUCCESS）
+        val samsOrder = ScreenSnapshot(
+            packageName = "cn.samsclub.app",
+            className = "cn.samsclub.app.order.OrderDetailActivity",
+            texts = listOf(
+                "订单详情",
+                "买家已付款",
+                "山姆会员商店",
+                "山姆极速达 · 半日达 · 次日达 · 会员专属 · 冷链配送",
+                "Member's Mark 原味瑞士卷 16枚 x1",
+                "实付款 ¥68.00",
+                "订单号：SM202612020006",
+                "逛逛更多",
+                "推荐牛肉卷 ¥39.00"
+            )
+        )
+        val smDraft = parser.parse(samsOrder, fullAliases, fullAccounts, fullCategories).draft!!
+        assertEquals("山姆会员商店", smDraft.merchant)
+        assertEquals("水果生鲜", smDraft.categoryName)
+        assertTrue(smDraft.note.contains("Member's Mark 原味瑞士卷 16枚 x1"))
+        for (noise in listOf("山姆极速达", "半日达", "次日达", "会员专属", "冷链配送")) {
+            assertFalse("Sams note leaked $noise: ${smDraft.note}", smDraft.note.contains(noise))
+        }
+        assertEquals(listOf("山姆"), TagTextCodec.parse(smDraft.tags))
+
+        val samsStage0 = parser.extractPendingCheckout(
+            ScreenSnapshot(
+                packageName = "cn.samsclub.app",
+                className = "cn.samsclub.app.order.ConfirmOrderActivity",
+                texts = listOf(
+                    "确认订单",
+                    "山姆会员商店",
+                    "山姆极速达",
+                    "Member's Mark 进口车厘子 2kg x1",
+                    "配送费 ¥0.00",
+                    "实付 ¥128.00",
+                    "提交订单"
+                )
+            )
+        )
+        assertNotNull(samsStage0)
+        assertFalse(samsStage0!!.isCashierStage)
+        assertFalse(samsStage0.isTakeout)
+        assertEquals("山姆会员商店", samsStage0.merchant)
+        assertEquals("Member's Mark 进口车厘子 2kg x1", samsStage0.goodsSummary)
+
+        val dewuPaySuccess = parser.parse(
+            ScreenSnapshot(
+                packageName = "com.shizhuang.duapp",
+                className = "com.shizhuang.duapp.pay.PayActivity",
+                texts = listOf("支付成功", "得物", "¥699.00", "查看订单")
+            ),
+            fullAliases,
+            fullAccounts,
+            fullCategories
+        )
+        assertEquals(ScreenPageKind.PAY_SUCCESS, dewuPaySuccess.pageKind)
+        assertEquals(listOf("得物"), TagTextCodec.parse(dewuPaySuccess.draft!!.tags))
     }
 }

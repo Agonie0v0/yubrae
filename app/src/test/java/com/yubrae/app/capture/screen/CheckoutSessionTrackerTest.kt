@@ -1724,4 +1724,162 @@ class CheckoutSessionTrackerTest {
             assertFalse(tracker.hasActivePendingCheckout(baseTime + 24_500L))
         }
     }
+
+    @Test
+    fun protectsRealStage0GoodsAndMerchantFromStage1ShellsAndAllowsBlankGoodsCompletion() {
+        val baseTime = 1_732_940_000_000L
+
+        // 1. Stage 0 有真实商品与真实门店；Stage 1 与后续 Stage 0 刷新带有壳词（京东订单/淘宝商品/在线支付）与无意义商户（线/在线支付/支付成功）时，绝不覆盖
+        run {
+            val tracker = CheckoutSessionTracker()
+            tracker.recordCheckout(
+                PendingCheckoutContext(
+                    sourcePackage = "com.jingdong.app.mall",
+                    merchant = "京东自营数码旗舰店",
+                    goodsSummary = "绿联Type-C数据线 1米 x1",
+                    origAmountMicros = 91100L,
+                    capturedAtMillis = baseTime,
+                    isCashierStage = false
+                )
+            )
+            tracker.recordCheckout(
+                PendingCheckoutContext(
+                    sourcePackage = "com.jingdong.app.mall",
+                    merchant = "在线支付",
+                    goodsSummary = "京东订单",
+                    origAmountMicros = 91100L,
+                    paymentMethodText = "花呗",
+                    capturedAtMillis = baseTime + 2_000L,
+                    isCashierStage = true
+                )
+            )
+            tracker.recordCheckout(
+                PendingCheckoutContext(
+                    sourcePackage = "com.jingdong.app.mall",
+                    merchant = "线",
+                    goodsSummary = "淘宝商品",
+                    origAmountMicros = 91100L,
+                    paymentMethodText = "花呗",
+                    capturedAtMillis = baseTime + 3_000L,
+                    isCashierStage = true
+                )
+            )
+            // 收银台活跃期间底层 Stage 0 刷新带来壳词也不破坏已有真实商品/商户
+            tracker.recordCheckout(
+                PendingCheckoutContext(
+                    sourcePackage = "com.jingdong.app.mall",
+                    merchant = "支付成功",
+                    goodsSummary = "在线支付",
+                    origAmountMicros = 91100L,
+                    capturedAtMillis = baseTime + 3_500L,
+                    isCashierStage = false
+                )
+            )
+
+            val active = tracker.peekActivePendingCheckout(baseTime + 4_000L)!!
+            assertTrue(active.isCashierStage)
+            assertEquals("京东自营数码旗舰店", active.merchant)
+            assertEquals("绿联Type-C数据线 1米 x1", active.goodsSummary)
+
+            val paySuccessSnap = ScreenSnapshot(
+                packageName = "com.jingdong.app.mall",
+                className = "com.jd.lib.pay.PaySuccessActivity",
+                texts = listOf("支付成功", "在线支付¥0", "点击领百元券", "以旧换新", "立即领取"),
+                capturedAtMillis = baseTime + 5_000L
+            )
+            val signal = parser.detectCheckoutCompletionSignal(paySuccessSnap)!!
+            val outcome = tracker.consumeIfConfirmed(paySuccessSnap, signal, parser, aliases, accounts, categories)
+            assertNotNull(outcome)
+            val draft = outcome!!.draft!!
+            assertEquals("京东自营数码旗舰店", draft.merchant)
+            assertTrue("Expected real goods in note, got: ${draft.note}", draft.note.contains("绿联Type-C数据线"))
+            assertFalse("Placeholder leaked into note: ${draft.note}", draft.note.contains("京东订单"))
+            assertFalse("Placeholder leaked into note: ${draft.note}", draft.note.contains("淘宝商品"))
+            assertFalse("Placeholder leaked into note: ${draft.note}", draft.note.contains("在线支付"))
+        }
+
+        // 2. 空白或壳词 Stage 0 可被真实 Stage 1 商品补全；且 Stage 0 之间刷新亦保护真实商品与平台商户
+        run {
+            val tracker = CheckoutSessionTracker()
+            tracker.recordCheckout(
+                PendingCheckoutContext(
+                    sourcePackage = "com.taobao.taobao",
+                    merchant = "淘宝",
+                    goodsSummary = "",
+                    origAmountMicros = 29_900_000L,
+                    capturedAtMillis = baseTime + 10_000L,
+                    isCashierStage = false
+                )
+            )
+            tracker.recordCheckout(
+                PendingCheckoutContext(
+                    sourcePackage = "com.eg.android.AlipayGphone",
+                    merchant = "罗技官方旗舰店",
+                    goodsSummary = "罗技 MX Master 3S 鼠标",
+                    origAmountMicros = 29_900_000L,
+                    paymentMethodText = "网商银行",
+                    capturedAtMillis = baseTime + 12_000L,
+                    isCashierStage = true
+                )
+            )
+            val active = tracker.peekActivePendingCheckout(baseTime + 13_000L)!!
+            assertEquals("罗技官方旗舰店", active.merchant)
+            assertEquals("罗技 MX Master 3S 鼠标", active.goodsSummary)
+        }
+
+        // 3. Stage 1 先到但只有壳词商品，底层 Stage 0 随后补全真实商品与门店；以及 Stage 0 -> Stage 0 噪声防退化
+        run {
+            val tracker = CheckoutSessionTracker()
+            tracker.recordCheckout(
+                PendingCheckoutContext(
+                    sourcePackage = "com.jingdong.app.mall",
+                    merchant = "在线支付",
+                    goodsSummary = "京东订单",
+                    origAmountMicros = 19_900_000L,
+                    paymentMethodText = "花呗",
+                    capturedAtMillis = baseTime + 20_000L,
+                    isCashierStage = true
+                )
+            )
+            tracker.recordCheckout(
+                PendingCheckoutContext(
+                    sourcePackage = "com.jingdong.app.mall",
+                    merchant = "京东自营文具旗舰店",
+                    goodsSummary = "得力中性笔 12支装",
+                    origAmountMicros = 19_900_000L,
+                    capturedAtMillis = baseTime + 21_000L,
+                    isCashierStage = false
+                )
+            )
+            val active = tracker.peekActivePendingCheckout(baseTime + 22_000L)!!
+            assertTrue(active.isCashierStage)
+            assertEquals("京东自营文具旗舰店", active.merchant)
+            assertEquals("得力中性笔 12支装", active.goodsSummary)
+
+            val stage0OnlyTracker = CheckoutSessionTracker()
+            stage0OnlyTracker.recordCheckout(
+                PendingCheckoutContext(
+                    sourcePackage = "com.taobao.taobao",
+                    merchant = "淘宝闪购",
+                    goodsSummary = "霸王茶姬伯牙绝弦 x1",
+                    origAmountMicros = 18_800_000L,
+                    capturedAtMillis = baseTime + 30_000L,
+                    isCashierStage = false
+                )
+            )
+            stage0OnlyTracker.recordCheckout(
+                PendingCheckoutContext(
+                    sourcePackage = "com.taobao.taobao",
+                    merchant = "支付成功",
+                    goodsSummary = "淘宝商品",
+                    origAmountMicros = 18_800_000L,
+                    capturedAtMillis = baseTime + 31_000L,
+                    isCashierStage = false
+                )
+            )
+            val stage0Active = stage0OnlyTracker.peekActivePendingCheckout(baseTime + 32_000L)!!
+            assertEquals("淘宝闪购", stage0Active.merchant)
+            assertEquals("霸王茶姬伯牙绝弦 x1", stage0Active.goodsSummary)
+        }
+    }
 }

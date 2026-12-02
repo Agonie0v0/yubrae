@@ -3,6 +3,7 @@ package com.yubrae.app.capture.screen
 import com.yubrae.app.data.db.AccountAliasEntity
 import com.yubrae.app.data.db.AccountEntity
 import com.yubrae.app.data.db.CategoryEntity
+import java.util.Locale
 
 /**
  * 纯 JVM、线程安全的「电商/外卖提交订单(Stage 0) -> 支付收银台(Stage 1) -> 支付/履约确认」内存状态机。
@@ -23,38 +24,40 @@ class CheckoutSessionTracker {
             val existing = peekActiveLocked(nowMillis)
 
             if (context.isCashierStage) {
-                if (context.origAmountMicros <= 0L) return
+                val incoming = sanitizeIncomingContext(context)
+                if (incoming.origAmountMicros <= 0L) return
                 pendingContext = if (existing != null) {
                     if (!existing.isCashierStage && ScreenBillParser.isEcommerceOrDeliveryPackage(existing.sourcePackage)) {
                         originEcommercePackage = existing.sourcePackage
                     }
-                    mergeIntoCashierContext(existing = existing, incoming = context)
+                    mergeIntoCashierContext(existing = existing, incoming = incoming)
                 } else {
-                    originEcommercePackage = if (ScreenBillParser.isEcommerceOrDeliveryPackage(context.sourcePackage)) {
-                        context.sourcePackage
+                    originEcommercePackage = if (ScreenBillParser.isEcommerceOrDeliveryPackage(incoming.sourcePackage)) {
+                        incoming.sourcePackage
                     } else {
                         ""
                     }
-                    context
+                    incoming
                 }
                 return
             }
 
             // Stage 0（提交订单 / 确认订单）
+            val incoming = sanitizeIncomingContext(context)
             if (existing != null && existing.isCashierStage) {
                 // 收银台弹窗仍处于有效期内，防止底层电商页面内容刷新把 Stage 1 降级为 Stage 0；仅补充更具体的门店/商品/外卖线索
-                if (originEcommercePackage.isBlank() && ScreenBillParser.isEcommerceOrDeliveryPackage(context.sourcePackage)) {
-                    originEcommercePackage = context.sourcePackage
+                if (originEcommercePackage.isBlank() && ScreenBillParser.isEcommerceOrDeliveryPackage(incoming.sourcePackage)) {
+                    originEcommercePackage = incoming.sourcePackage
                 }
-                val enrichedMerchant = if (ScreenBillParser.isGenericCheckoutMerchant(existing.merchant) &&
-                    !ScreenBillParser.isGenericCheckoutMerchant(context.merchant)
-                ) {
-                    context.merchant
-                } else {
-                    existing.merchant
-                }
-                val enrichedGoods = existing.goodsSummary.ifBlank { context.goodsSummary }
-                val enrichedTakeout = existing.isTakeout || context.isTakeout
+                val enrichedMerchant = chooseEnrichedMerchantForActiveCashier(
+                    existing = existing.merchant,
+                    incomingStage0 = incoming.merchant
+                )
+                val enrichedGoods = ScreenBillParser.choosePreferredGoodsSummary(
+                    existing = existing.goodsSummary,
+                    incoming = incoming.goodsSummary
+                )
+                val enrichedTakeout = existing.isTakeout || incoming.isTakeout
                 pendingContext = existing.copy(
                     merchant = enrichedMerchant,
                     goodsSummary = enrichedGoods,
@@ -63,35 +66,38 @@ class CheckoutSessionTracker {
                 return
             }
 
-            originEcommercePackage = context.sourcePackage
+            originEcommercePackage = incoming.sourcePackage
             pendingContext = if (existing != null &&
                 !existing.isCashierStage &&
-                existing.sourcePackage.equals(context.sourcePackage, ignoreCase = true) &&
-                isSameOrRefiningMerchant(existing.merchant, context.merchant)
+                existing.sourcePackage.equals(incoming.sourcePackage, ignoreCase = true) &&
+                isSameOrRefiningMerchant(existing.merchant, incoming.merchant)
             ) {
                 PendingCheckoutContext(
-                    sourcePackage = context.sourcePackage,
-                    merchant = choosePreferredMerchant(existing.merchant, context.merchant),
-                    goodsSummary = context.goodsSummary.ifBlank { existing.goodsSummary },
-                    origAmountMicros = if (context.origAmountMicros > 0L) context.origAmountMicros else existing.origAmountMicros,
-                    origCurrency = context.origCurrency.ifBlank { existing.origCurrency },
-                    discountAmountMicros = if (context.discountAmountMicros > 0L) {
-                        context.discountAmountMicros
+                    sourcePackage = incoming.sourcePackage,
+                    merchant = choosePreferredMerchant(existing.merchant, incoming.merchant),
+                    goodsSummary = ScreenBillParser.choosePreferredGoodsSummary(
+                        existing = existing.goodsSummary,
+                        incoming = incoming.goodsSummary
+                    ),
+                    origAmountMicros = if (incoming.origAmountMicros > 0L) incoming.origAmountMicros else existing.origAmountMicros,
+                    origCurrency = incoming.origCurrency.ifBlank { existing.origCurrency },
+                    discountAmountMicros = if (incoming.discountAmountMicros > 0L) {
+                        incoming.discountAmountMicros
                     } else {
                         existing.discountAmountMicros
                     },
-                    paymentMethodText = context.paymentMethodText.ifBlank { existing.paymentMethodText },
-                    accountHint = if (context.paymentMethodText.isNotBlank()) {
-                        context.accountHint
+                    paymentMethodText = incoming.paymentMethodText.ifBlank { existing.paymentMethodText },
+                    accountHint = if (incoming.paymentMethodText.isNotBlank()) {
+                        incoming.accountHint
                     } else {
-                        context.accountHint.ifBlank { existing.accountHint }
+                        incoming.accountHint.ifBlank { existing.accountHint }
                     },
-                    isTakeout = existing.isTakeout || context.isTakeout,
-                    capturedAtMillis = context.capturedAtMillis,
+                    isTakeout = existing.isTakeout || incoming.isTakeout,
+                    capturedAtMillis = incoming.capturedAtMillis,
                     isCashierStage = false
                 )
             } else {
-                context
+                incoming
             }
         }
     }
@@ -196,7 +202,10 @@ class CheckoutSessionTracker {
         incoming: PendingCheckoutContext
     ): PendingCheckoutContext {
         val mergedMerchant = choosePreferredMerchant(existing.merchant, incoming.merchant)
-        val mergedGoods = incoming.goodsSummary.ifBlank { existing.goodsSummary }
+        val mergedGoods = ScreenBillParser.choosePreferredGoodsSummary(
+            existing = existing.goodsSummary,
+            incoming = incoming.goodsSummary
+        )
         val mergedTakeout = existing.isTakeout || incoming.isTakeout
         val mergedDiscount = if (incoming.discountAmountMicros > 0L) {
             incoming.discountAmountMicros
@@ -229,23 +238,78 @@ class CheckoutSessionTracker {
         )
     }
 
-    private fun choosePreferredMerchant(existing: String, incoming: String): String {
-        val incomingSpecific = !ScreenBillParser.isGenericCheckoutMerchant(incoming)
-        val existingSpecific = !ScreenBillParser.isGenericCheckoutMerchant(existing)
-        return when {
-            incomingSpecific -> incoming
-            existingSpecific -> existing
-            incoming.isNotBlank() -> incoming
-            else -> existing
+    private fun sanitizeIncomingContext(context: PendingCheckoutContext): PendingCheckoutContext {
+        val sanitizedMerchant = sanitizeCheckoutMerchant(context.merchant)
+        val sanitizedGoods = ScreenBillParser.choosePreferredGoodsSummary("", context.goodsSummary)
+        return if (sanitizedMerchant == context.merchant && sanitizedGoods == context.goodsSummary) {
+            context
+        } else {
+            context.copy(
+                merchant = sanitizedMerchant,
+                goodsSummary = sanitizedGoods
+            )
         }
     }
 
+    private fun sanitizeCheckoutMerchant(merchant: String): String {
+        val trimmed = merchant.trim()
+        if (trimmed.isEmpty() || isMeaninglessCheckoutMerchant(trimmed)) return ""
+        return trimmed
+    }
+
+    private fun chooseEnrichedMerchantForActiveCashier(existing: String, incomingStage0: String): String {
+        val cleanExisting = sanitizeCheckoutMerchant(existing)
+        val cleanIncoming = sanitizeCheckoutMerchant(incomingStage0)
+        return if (merchantSpecificityTier(cleanIncoming) > merchantSpecificityTier(cleanExisting)) {
+            cleanIncoming
+        } else {
+            cleanExisting
+        }
+    }
+
+    private fun choosePreferredMerchant(existing: String, incoming: String): String {
+        val cleanExisting = sanitizeCheckoutMerchant(existing)
+        val cleanIncoming = sanitizeCheckoutMerchant(incoming)
+        val existingTier = merchantSpecificityTier(cleanExisting)
+        val incomingTier = merchantSpecificityTier(cleanIncoming)
+        return when {
+            incomingTier > existingTier -> cleanIncoming
+            existingTier > incomingTier -> cleanExisting
+            cleanIncoming.isNotBlank() -> cleanIncoming
+            else -> cleanExisting
+        }
+    }
+
+    private fun merchantSpecificityTier(merchant: String): Int {
+        val trimmed = merchant.trim()
+        if (trimmed.isEmpty() || isMeaninglessCheckoutMerchant(trimmed)) return 0
+        if (ScreenBillParser.isGenericCheckoutMerchant(trimmed) ||
+            PAYMENT_INSTRUMENT_MERCHANT_REGEX.matches(trimmed)
+        ) {
+            return 1
+        }
+        return 2
+    }
+
+    private fun isMeaninglessCheckoutMerchant(merchant: String): Boolean {
+        val trimmed = merchant.trim()
+        if (trimmed.length < 2) return true
+        val lower = trimmed.lowercase(Locale.ROOT)
+        if (lower in MEANINGLESS_CHECKOUT_MERCHANTS) return true
+        if (GENERIC_ORDER_OR_GOODS_SHELL_MERCHANT_REGEX.matches(lower)) return true
+        return PROMO_MERCHANT_NOISE_REGEX.containsMatchIn(lower)
+    }
+
     private fun isSameOrRefiningMerchant(existing: String, incoming: String): Boolean {
-        if (existing.isBlank() || incoming.isBlank()) return true
-        if (ScreenBillParser.isGenericCheckoutMerchant(existing) || ScreenBillParser.isGenericCheckoutMerchant(incoming)) {
+        val cleanExisting = sanitizeCheckoutMerchant(existing)
+        val cleanIncoming = sanitizeCheckoutMerchant(incoming)
+        if (cleanExisting.isBlank() || cleanIncoming.isBlank()) return true
+        if (ScreenBillParser.isGenericCheckoutMerchant(cleanExisting) ||
+            ScreenBillParser.isGenericCheckoutMerchant(cleanIncoming)
+        ) {
             return true
         }
-        return existing.equals(incoming, ignoreCase = true)
+        return cleanExisting.equals(cleanIncoming, ignoreCase = true)
     }
 
     companion object {
@@ -253,5 +317,31 @@ class CheckoutSessionTracker {
         const val STAGE1_TTL_MILLIS: Long = 35_000L
         const val STAGE0_DIRECT_CONFIRM_TTL_MILLIS: Long = 35_000L
         private const val MAX_BACKWARD_CLOCK_SKEW_MILLIS: Long = 5_000L
+
+        private val MEANINGLESS_CHECKOUT_MERCHANTS = setOf(
+            "在线支付", "在线付款", "在线下单", "线上支付", "线上付款",
+            "货到付款", "免密支付", "快捷支付", "扫码支付", "组合支付", "分期付款",
+            "白条支付", "京东支付", "支付宝支付", "银行卡支付", "信用卡支付", "零钱支付", "余额支付",
+            "支付成功", "付款成功", "下单成功", "交易成功", "交易完成", "支付完成", "付款完成",
+            "确认付款", "确认支付", "立即支付", "立即付款", "去支付", "去付款",
+            "付款详情", "收银台", "待付款", "等待买家付款", "确认订单", "提交订单",
+            "使用密码", "无可用优惠", "享优惠", "购物车结算", "合并付款", "合并支付",
+            "待付款订单", "待支付订单", "商场订单", "平台订单", "购买商品", "商品购买",
+            "默认商品", "未知商品", "暂无商品", "无商品",
+            "点击领百元券", "以旧换新", "立即领取"
+        )
+
+        private val GENERIC_ORDER_OR_GOODS_SHELL_MERCHANT_REGEX = Regex(
+            "^(?:拼多多|淘宝|天猫|淘宝闪购|京东|京东商城|京东自营|美团|美团外卖|饿了么|抖音|抖音商城|小红书|得物|唯品会|盒马|山姆|线上购物|网上购物|在线购物|网购|普通|默认)?(?:平台|商城)?(?:订单|商品|订单商品|消费|结算)$",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val PROMO_MERCHANT_NOISE_REGEX = Regex(
+            "(?:点击领|领百元券|立即领取|以旧换新|最高补贴|本单可享)"
+        )
+
+        private val PAYMENT_INSTRUMENT_MERCHANT_REGEX = Regex(
+            "^(?:蚂蚁花呗|花呗支付|花呗|网商银行|余额宝|余利宝|支付宝余额|账户余额|微信零钱|零钱通|零钱|微众银行|(?:中国)?[\\u4e00-\\u9fa5]{2,8}银行)(?:储蓄卡|借记卡|信用卡|快捷支付|支付)?(?:\\s*[(（](?:尾号)?\\d{4}[)）])?$"
+        )
     }
 }
