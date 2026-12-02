@@ -375,7 +375,10 @@ class LocalRuleParser {
             return true
         }
         val escaped = Regex.escape(cleanPattern)
-        val cardRegex = Regex("(?:尾号|末四位|卡号[*xX]*|[*]{2,}|\\(|（|ending\\s+in)\\s*$escaped\\b", RegexOption.IGNORE_CASE)
+        val cardRegex = Regex(
+            "(?:$CARD_LAST4_PREFIX_PATTERN|[*]{2,}|[（(])\\s*$escaped$CARD_LAST4_LOOKAHEAD_PATTERN",
+            RegexOption.IGNORE_CASE
+        )
         return cardRegex.containsMatchIn(fullText)
     }
 
@@ -549,9 +552,25 @@ class LocalRuleParser {
 
         val cleanTitle = cleanMerchant(title)
         if (cleanTitle.isNotBlank() &&
+            !PURE_SHORTCODE_REGEX.matches(cleanTitle) &&
             !GENERIC_TITLES.any { cleanTitle.equals(it, ignoreCase = true) || cleanTitle.startsWith("短信 (") }
         ) {
             return cleanTitle
+        }
+
+        for (text in candidates) {
+            for (match in SMS_SIGNATURE_REGEX.findAll(text)) {
+                val rawSig = match.groupValues.getOrNull(1).orEmpty().trim()
+                if (rawSig.isBlank()) continue
+                if (MEANINGLESS_SMS_SIGNATURES.any { rawSig.equals(it, ignoreCase = true) }) continue
+                val cleaned = cleanMerchant(rawSig)
+                if (cleaned.isNotBlank() &&
+                    !MEANINGLESS_SMS_SIGNATURES.any { cleaned.equals(it, ignoreCase = true) } &&
+                    !PURE_SHORTCODE_REGEX.matches(cleaned)
+                ) {
+                    return cleaned
+                }
+            }
         }
         return ""
     }
@@ -780,29 +799,54 @@ class LocalRuleParser {
             "差旅住宿", "机票船票", "酒店民宿"
         )
 
+        private val SMS_SIGNATURE_REGEX = Regex("[【\\[]\\s*([^】\\]\\n]{2,16}?)\\s*[】\\]]")
+
+        private val PURE_SHORTCODE_REGEX = Regex("^\\+?\\d{3,15}$")
+
+        private val MEANINGLESS_SMS_SIGNATURES = setOf(
+            "提醒", "通知", "短信", "信息", "温馨提示", "重要提醒", "重要提示",
+            "安全提醒", "安全提示", "系统通知", "银行通知", "服务通知", "系统提示",
+            "温馨提醒", "风险提示", "交易提醒", "动账提醒", "消费提醒"
+        )
+
+        private const val CARD_LAST4_PREFIX_PATTERN =
+            "(?:尾号|末四位|卡号[*xX]*|卡[（(]|ending\\s+in|card\\s*[*xX]*|\\([*]{2,}|(?:信用|储蓄|借记|贷记|银行)卡(?:尾号)?|(?:账户|账号)(?:尾号)?)"
+
+        private const val CARD_LAST4_LOOKAHEAD_PATTERN =
+            "(?!\\d|\\.|元|块|人民币|美元|美金|欧元|英镑|港币|港元|日元|新加坡元|新元|澳元|加元|瑞士法郎|瑞郎|新台币|韩元|USD|EUR|GBP|HKD|JPY|SGD|AUD|CAD|CHF|TWD|KRW|CNY|RMB)"
+
+        private const val PREFIX_CURRENCY_PATTERN =
+            "USD|EUR|GBP|HKD|JPY|SGD|AUD|CAD|CHF|TWD|KRW|CNY|RMB|US\\$|HK\\$|NT\\$|S\\$|A\\$|C\\$|JP¥|人民币|美元|美金|欧元|英镑|港币|港元|日元|新加坡元|新元|澳元|加元|瑞士法郎|瑞郎|新台币|韩元|\\$|€|£|¥|￥"
+
+        private const val SUFFIX_CURRENCY_PATTERN =
+            "元|美元|美金|欧元|英镑|港币|港元|日元|新加坡元|新元|澳元|加元|瑞士法郎|瑞郎|新台币|韩元|USD|EUR|GBP|HKD|JPY|SGD|AUD|CAD|CHF|TWD|KRW|CNY|RMB"
+
+        private const val AMOUNT_NUMBER_PATTERN =
+            "([0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?)(?![0-9.])(?!\\s*(?:年|月|日|号|时|分|秒|路|线|号线|次|站|-|/|:\\d))"
+
         private val CARD_LAST4_REGEX = Regex(
-            "(?:尾号|末四位|卡号[*xX]*|卡[（(]|ending\\s+in|card\\s*[*xX]*|\\([*]{2,})\\s*(\\d{4})\\b",
+            "$CARD_LAST4_PREFIX_PATTERN\\s*(\\d{4})$CARD_LAST4_LOOKAHEAD_PATTERN",
             RegexOption.IGNORE_CASE
         )
 
         private val BALANCE_CLAUSE_REGEX = Regex(
-            "(?:当前余额|可用余额|账户余额|卡内余额|卡余额|卡上余额|剩余金额|剩余余额|余额|可用额度|剩余额度)(?:为|：|:|\\s)*(?:人民币|RMB|CNY|USD|EUR|GBP|[¥￥$€£])?\\s*[0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?\\s*(?:元|美元|欧元|英镑)?",
+            "(?:当前余额|可用余额|账户余额|卡内余额|卡余额|卡上余额|剩余金额|剩余余额|余额|可用额度|剩余额度)(?:为|：|:|\\s)*(?:人民币|RMB|CNY|USD|EUR|GBP|HKD|JPY|SGD|AUD|CAD|CHF|TWD|KRW|US\\$|HK\\$|NT\\$|S\\$|A\\$|C\\$|JP¥|美元|美金|欧元|英镑|港币|港元|日元|新加坡元|新元|澳元|加元|瑞士法郎|瑞郎|新台币|韩元|[¥￥$€£])?\\s*[0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?\\s*(?:$SUFFIX_CURRENCY_PATTERN)?",
             RegexOption.IGNORE_CASE
         )
 
         private val VERB_AMOUNT_REGEX = Regex(
             "(?:出站扣费|乘车扣费|刷卡消费|刷卡扣费|本次消费|本次扣费|本次扣款|刷卡|扣费|实扣|车费|消费|支出|扣款|付款|支付|转出|代扣|收入|入账|转入|到账|收款|退款|退回|报销|spent|paid|charged|payment\\s+of|received|credited|debited)(?:成功|完成)?\\s*" +
-                "(?:为|：|:)?\\s*(?:金额(?:为|：|:)?|人民币|RMB)?\\s*" +
-                "(USD|EUR|GBP|HKD|JPY|SGD|AUD|CAD|CHF|TWD|KRW|CNY|RMB|US\\$|HK\\$|NT\\$|S\\$|A\\$|C\\$|JP¥|\\$|€|£|¥|￥)?\\s*" +
-                "([0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?)(?![0-9.])(?!\\s*(?:年|月|日|号|时|分|秒|路|线|号线|次|站|-|/|:\\d))\\s*" +
-                "(元|美元|美金|欧元|英镑|港币|港元|日元|新元|新加坡元|澳元|加元|瑞郎|新台币|韩元|USD|EUR|GBP|HKD|JPY|SGD|CNY|RMB)?",
+                "(?:为|：|:)?\\s*(?:金额(?:为|：|:)?)?\\s*" +
+                "($PREFIX_CURRENCY_PATTERN)?\\s*" +
+                "$AMOUNT_NUMBER_PATTERN\\s*" +
+                "($SUFFIX_CURRENCY_PATTERN)?",
             RegexOption.IGNORE_CASE
         )
 
         private val CURRENCY_AMOUNT_REGEX = Regex(
-            "(USD|EUR|GBP|HKD|JPY|SGD|AUD|CAD|CHF|TWD|KRW|CNY|RMB|US\\$|HK\\$|NT\\$|S\\$|A\\$|C\\$|JP¥|\\$|€|£|¥|￥)?\\s*" +
-                "([0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?)\\s*" +
-                "(元|美元|美金|欧元|英镑|港币|港元|日元|新元|新加坡元|澳元|加元|瑞郎|新台币|韩元|USD|EUR|GBP|HKD|JPY|SGD|CNY|RMB)?",
+            "($PREFIX_CURRENCY_PATTERN)?\\s*" +
+                "$AMOUNT_NUMBER_PATTERN\\s*" +
+                "($SUFFIX_CURRENCY_PATTERN)?",
             RegexOption.IGNORE_CASE
         )
 

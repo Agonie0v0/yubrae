@@ -4,6 +4,8 @@ import com.yubrae.app.core.contract.CaptureInput
 import com.yubrae.app.core.model.MoneyAmount
 import com.yubrae.app.data.db.AccountAliasEntity
 import com.yubrae.app.data.db.AccountEntity
+import com.yubrae.app.data.db.AccountGroup
+import com.yubrae.app.data.db.AliasMatchType
 import com.yubrae.app.data.db.CaptureChannel
 import com.yubrae.app.data.db.CategoryEntity
 import com.yubrae.app.data.db.DefaultSeedData
@@ -496,5 +498,208 @@ class LocalRuleParserTest {
             categories = fullCategories
         )
         assertEquals("红包礼金", wechatSendRedPacketCat?.name)
+    }
+
+    @Test
+    fun parsesSpdbForeignCurrencySmsAndNotificationWithSignatureMerchantAndCardLast4() = runTest {
+        val fullAccDao = FakeAccountDao()
+        val fullAliasDao = FakeAccountAliasDao()
+        val fullCatDao = FakeCategoryDao()
+        val fullRuleDao = FakeParseRuleDao()
+        DefaultSeedData.ensureAccountsAndTransitCard(fullAccDao, fullAliasDao)
+        DefaultSeedData.ensurePresetCategories(fullCatDao)
+        DefaultSeedData.ensurePresetParseRules(fullRuleDao)
+
+        val spdbCreditId = fullAccDao.insert(
+            AccountEntity(
+                name = "浦发信用卡1277",
+                groupType = AccountGroup.CREDIT,
+                currencyCode = "CNY"
+            )
+        )
+        fullAliasDao.insert(
+            AccountAliasEntity(
+                accountId = spdbCreditId,
+                matchType = AliasMatchType.CARD_LAST4,
+                pattern = "1277",
+                priority = 50
+            )
+        )
+        // 同时存在 SGD 外币账户时，仍必须优先命中物理卡尾号 1277
+        fullAccDao.insert(
+            AccountEntity(
+                name = "新加坡元账户 (SGD)",
+                groupType = AccountGroup.FOREIGN,
+                currencyCode = "SGD"
+            )
+        )
+
+        val fullAccounts = fullAccDao.getAll()
+        val fullAliases = fullAliasDao.getEnabled()
+        val fullCategories = fullCatDao.getAll()
+        val fullRules = fullRuleDao.getEnabled()
+
+        val smsContent =
+            "信用卡1277于12月2日2:11通过MASTER线路消费新加坡元0.38,记账金额以账单显示为准，详情 https://pf1.cn/A/DcU7Q【浦发银行】"
+        val inputs = listOf(
+            CaptureInput(
+                channel = CaptureChannel.SMS,
+                sourcePackage = "95528",
+                title = "短信 (95528)",
+                content = smsContent
+            ),
+            CaptureInput(
+                channel = CaptureChannel.NOTIFICATION,
+                sourcePackage = "com.android.mms",
+                title = "95528",
+                content = smsContent
+            )
+        )
+
+        for (input in inputs) {
+            for ((label, ruleSet) in listOf("fullRules" to fullRules, "heuristic" to emptyList())) {
+                val draft = parser.parse(input, ruleSet, fullAliases, fullAccounts, fullCategories)
+                assertNotNull("Expected draft for ${input.channel}/$label", draft)
+                assertEquals(TransactionType.EXPENSE, draft!!.type)
+                assertEquals(MoneyAmount.parseToMicros("0.38"), draft.origAmountMicros)
+                assertEquals("SGD", draft.origCurrency)
+                assertEquals("1277", draft.accountHint)
+                assertEquals(spdbCreditId, draft.accountId)
+                assertEquals("浦发银行", draft.merchant)
+                assertTrue(
+                    "Expected 跨境 tag in ${draft.tags}",
+                    TagTextCodec.parse(draft.tags).contains("跨境")
+                )
+            }
+        }
+    }
+
+    @Test
+    fun parsesChinesePrefixedIntegerForeignCurrencySmsAndCardVariants() = runTest {
+        val fullAccDao = FakeAccountDao()
+        val fullAliasDao = FakeAccountAliasDao()
+        val fullCatDao = FakeCategoryDao()
+        val fullRuleDao = FakeParseRuleDao()
+        DefaultSeedData.ensureAccountsAndTransitCard(fullAccDao, fullAliasDao)
+        DefaultSeedData.ensurePresetCategories(fullCatDao)
+        DefaultSeedData.ensurePresetParseRules(fullRuleDao)
+
+        val spdbCreditId = fullAccDao.insert(
+            AccountEntity(name = "浦发信用卡1277", groupType = AccountGroup.CREDIT, currencyCode = "CNY")
+        )
+        val cmbDebitId = fullAccDao.insert(
+            AccountEntity(name = "招商储蓄卡8899", groupType = AccountGroup.DEBIT, currencyCode = "CNY")
+        )
+        fullAliasDao.insertAll(
+            listOf(
+                AccountAliasEntity(accountId = spdbCreditId, matchType = AliasMatchType.CARD_LAST4, pattern = "1277", priority = 50),
+                AccountAliasEntity(accountId = cmbDebitId, matchType = AliasMatchType.CARD_LAST4, pattern = "8899", priority = 50)
+            )
+        )
+
+        val fullAccounts = fullAccDao.getAll()
+        val fullAliases = fullAliasDao.getEnabled()
+        val fullCategories = fullCatDao.getAll()
+        val fullRules = fullRuleDao.getEnabled()
+
+        val usdInput = CaptureInput(
+            channel = CaptureChannel.SMS,
+            sourcePackage = "95528",
+            title = "短信 (95528)",
+            content = "信用卡1277于12月2日消费美元20【浦发银行】"
+        )
+        val hkdInput = CaptureInput(
+            channel = CaptureChannel.NOTIFICATION,
+            sourcePackage = "com.android.mms",
+            title = "95555",
+            content = "储蓄卡8899消费港币100【招商银行】"
+        )
+
+        for (ruleSet in listOf(fullRules, emptyList())) {
+            val usdDraft = parser.parse(usdInput, ruleSet, fullAliases, fullAccounts, fullCategories)
+            assertNotNull(usdDraft)
+            assertEquals(TransactionType.EXPENSE, usdDraft!!.type)
+            assertEquals(MoneyAmount.parseToMicros("20.00"), usdDraft.origAmountMicros)
+            assertEquals("USD", usdDraft.origCurrency)
+            assertEquals("1277", usdDraft.accountHint)
+            assertEquals(spdbCreditId, usdDraft.accountId)
+            assertEquals("浦发银行", usdDraft.merchant)
+            assertTrue(TagTextCodec.parse(usdDraft.tags).contains("跨境"))
+
+            val hkdDraft = parser.parse(hkdInput, ruleSet, fullAliases, fullAccounts, fullCategories)
+            assertNotNull(hkdDraft)
+            assertEquals(TransactionType.EXPENSE, hkdDraft!!.type)
+            assertEquals(MoneyAmount.parseToMicros("100.00"), hkdDraft.origAmountMicros)
+            assertEquals("HKD", hkdDraft.origCurrency)
+            assertEquals("8899", hkdDraft.accountHint)
+            assertEquals(cmbDebitId, hkdDraft.accountId)
+            assertEquals("招商银行", hkdDraft.merchant)
+            assertTrue(TagTextCodec.parse(hkdDraft.tags).contains("跨境"))
+        }
+
+        // 其他卡种前缀与无意义签名跳过、纯数字短号过滤
+        assertEquals("2345", parser.extractAccountHint("借记卡2345消费人民币10元"))
+        assertEquals("3456", parser.extractAccountHint("贷记卡3456消费10元"))
+        assertEquals("4567", parser.extractAccountHint("银行卡4567消费10元"))
+        assertEquals("5678", parser.extractAccountHint("账户5678消费10元"))
+        assertEquals("6789", parser.extractAccountHint("账号6789消费10元"))
+        assertEquals("浦发银行", parser.extractMerchant("95528", "[温馨提示] 信用卡1277消费新台币300【浦发银行】"))
+        assertEquals("", parser.extractMerchant("10690000", "消费瑞士法郎50"))
+    }
+
+    @Test
+    fun doesNotMistakeAmountAfterCardWordOrLongDigitsAsCardLast4() = runTest {
+        assertEquals("", parser.extractAccountHint("信用卡1277元"))
+        assertEquals("", parser.extractAccountHint("消费信用卡1277元"))
+        assertEquals("", parser.extractAccountHint("信用卡1277.50"))
+        assertEquals("", parser.extractAccountHint("信用卡12778"))
+        assertEquals("", parser.extractAccountHint("信用卡1277美元"))
+
+        val accDao = FakeAccountDao()
+        val aliasDao = FakeAccountAliasDao()
+        val catDao = FakeCategoryDao()
+        val ruleDao = FakeParseRuleDao()
+        val walletId = accDao.insert(AccountEntity(name = "微信零钱", groupType = AccountGroup.WALLET, currencyCode = "CNY"))
+        val credit1277Id = accDao.insert(AccountEntity(name = "浦发信用卡1277", groupType = AccountGroup.CREDIT, currencyCode = "CNY"))
+        aliasDao.insert(
+            AccountAliasEntity(accountId = credit1277Id, matchType = AliasMatchType.CARD_LAST4, pattern = "1277", priority = 50)
+        )
+        DefaultSeedData.ensurePresetCategories(catDao)
+        DefaultSeedData.ensurePresetParseRules(ruleDao)
+
+        val testAccounts = accDao.getAll()
+        val testAliases = aliasDao.getEnabled()
+        val testCategories = catDao.getAll()
+        val fullRules = ruleDao.getEnabled()
+
+        val input = CaptureInput(
+            channel = CaptureChannel.SMS,
+            sourcePackage = "95528",
+            title = "95528",
+            content = "【浦发银行】消费信用卡1277元"
+        )
+        for (ruleSet in listOf(fullRules, emptyList())) {
+            val draft = parser.parse(input, ruleSet, testAliases, testAccounts, testCategories)
+            assertNotNull(draft)
+            assertEquals(MoneyAmount.parseToMicros("1277.00"), draft!!.origAmountMicros)
+            assertEquals("CNY", draft.origCurrency)
+            assertEquals("", draft.accountHint)
+            assertEquals(walletId, draft.accountId)
+            assertEquals("浦发银行", draft.merchant)
+        }
+
+        val mixedInput = CaptureInput(
+            channel = CaptureChannel.SMS,
+            sourcePackage = "95528",
+            title = "95528",
+            content = "【浦发银行】信用卡1277元消费50元"
+        )
+        for (ruleSet in listOf(fullRules, emptyList())) {
+            val mixedDraft = parser.parse(mixedInput, ruleSet, testAliases, testAccounts, testCategories)
+            assertNotNull(mixedDraft)
+            assertEquals(MoneyAmount.parseToMicros("50.00"), mixedDraft!!.origAmountMicros)
+            assertEquals("", mixedDraft.accountHint)
+            assertEquals(walletId, mixedDraft.accountId)
+        }
     }
 }

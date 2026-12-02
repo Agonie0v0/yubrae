@@ -20,6 +20,10 @@ import kotlin.math.abs
 private val TRAILING_MASKED_MERCHANT_SUFFIX_REGEX =
     Regex("(?:\\s*[（(][^()（）]*[*＊][^()（）]*[）)])+\\s*$")
 
+private val BANK_ISSUER_SHELL_REGEX = Regex(
+    "^(?:中国)?[\\u4e00-\\u9fa5]{2,8}(?:银行|信用社|农信社)(?:信用卡|储蓄卡|借记卡|贷记卡|信用卡中心|账单|通知|电子银行)?$|^(?:工行|农行|中行|建行|交行|招行|浦发|中信|兴业|光大|民生|广发|平安|华夏|邮储)(?:信用卡|储蓄卡|借记卡|银行)?$"
+)
+
 private val RED_PACKET_SEGMENT_SPLIT_REGEX = Regex("[\\n\\r|·,，;；]+")
 private val RED_PACKET_FROM_SENDER_REGEX =
     Regex("来自\\s*([^\\s|·,，;；:：]{1,24}?)\\s*的(?:微信)?(?:拼手气|专属|拜年|普通)?红包")
@@ -264,6 +268,11 @@ internal fun normalizeMerchantForMatch(raw: String): String {
     if (trimmed.isEmpty()) return ""
     val stripped = TRAILING_MASKED_MERCHANT_SUFFIX_REGEX.replace(trimmed, "").trim()
     return (if (stripped.isNotEmpty()) stripped else trimmed).lowercase(Locale.ROOT)
+}
+
+internal fun isBankIssuerShellMerchant(raw: String): Boolean {
+    val norm = normalizeMerchantForMatch(raw)
+    return norm.isNotBlank() && BANK_ISSUER_SHELL_REGEX.matches(norm)
 }
 
 data class DedupMatch(
@@ -740,25 +749,31 @@ class CaptureDeduplicator(
         )
     }
 
+    private fun merchantSpecificityTier(merchant: String): Int = when {
+        isBankIssuerShellMerchant(merchant) -> 0
+        GENERIC_MERCHANTS.any { merchant.contains(it, ignoreCase = true) } -> 1
+        else -> 2
+    }
+
     private fun chooseBetterMerchant(existing: String, incoming: String): String {
         val a = existing.trim()
         val b = incoming.trim()
         if (a.isBlank()) return b
         if (b.isBlank()) return a
-        val aGeneric = GENERIC_MERCHANTS.any { a.contains(it, ignoreCase = true) }
-        val bGeneric = GENERIC_MERCHANTS.any { b.contains(it, ignoreCase = true) }
-        if (!aGeneric && !bGeneric && normalizeMerchantForMatch(a) == normalizeMerchantForMatch(b)) {
+        val aTier = merchantSpecificityTier(a)
+        val bTier = merchantSpecificityTier(b)
+        if (aTier != bTier) {
+            return if (aTier > bTier) a else b
+        }
+        val normA = normalizeMerchantForMatch(a)
+        val normB = normalizeMerchantForMatch(b)
+        if (normA.length >= 2 && normA == normB) {
             val aMasked = hasMaskedMerchantSuffix(a)
             val bMasked = hasMaskedMerchantSuffix(b)
             if (aMasked && !bMasked) return b
             if (!aMasked && bMasked) return a
         }
-        return when {
-            aGeneric && !bGeneric -> b
-            !aGeneric && bGeneric -> a
-            b.length > a.length && !b.contains("尾号") -> b
-            else -> a
-        }
+        return if (b.length > a.length && !b.contains("尾号")) b else a
     }
 
     private fun chooseBetterCategoryId(
@@ -882,6 +897,7 @@ class CaptureDeduplicator(
         if (na.isBlank() || nb.isBlank()) return true
         if (na == nb || na.contains(nb) || nb.contains(na)) return true
         if (GENERIC_MERCHANTS.any { na.contains(it) || nb.contains(it) }) return true
+        if (isBankIssuerShellMerchant(na) xor isBankIssuerShellMerchant(nb)) return true
 
         // 兼容对方名称记录在备注中的场景（如手工记账把具体商户/对方写在备注中）
         val existingNoteLower = existing.note.trim().lowercase(Locale.ROOT)
@@ -921,7 +937,10 @@ class CaptureDeduplicator(
         private const val SMALL_EXACT_AMOUNT_THRESHOLD_MICROS = 10_000L // 1.00 元以下必须精确匹配
         private const val MIN_FX_TOLERANCE_MICROS = 1_000L // 0.10 元最低容差
 
-        private val CARD_HINT_REGEX = Regex("(?:尾号|末四位|ending\\s+in)\\s*\\d{4}", RegexOption.IGNORE_CASE)
+        private val CARD_HINT_REGEX = Regex(
+            "(?:尾号|末四位|ending\\s+in|(?:信用|储蓄|借记|贷记|银行)卡(?:尾号)?|(?:账户|账号)(?:尾号)?)\\s*\\d{4}(?!\\d|\\.|元|块)",
+            RegexOption.IGNORE_CASE
+        )
         private val NOTE_PART_SPLIT_REGEX = Regex("\\s*(?:·|\\|)\\s*")
         private val CONCRETE_STORE_SUFFIX_REGEX = Regex("(?:旗舰店|专卖店|专营店|官方店|自营店|大药房|便利店|门店|店[)）]?)$")
 
