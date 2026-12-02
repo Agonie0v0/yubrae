@@ -132,8 +132,10 @@ PKG='__PKG__'
 IS_XIAOMI='__IS_XIAOMI__'
 dumpsys deviceidle whitelist +"$PKG" >/dev/null 2>&1 || true
 am set-standby-bucket "$PKG" active >/dev/null 2>&1 || true
+pm grant "$PKG" android.permission.RECEIVE_SMS >/dev/null 2>&1 || true
+pm grant "$PKG" android.permission.READ_SMS >/dev/null 2>&1 || true
 
-for OP in SYSTEM_ALERT_WINDOW RUN_IN_BACKGROUND RUN_ANY_IN_BACKGROUND ACCESS_RESTRICTED_SETTINGS RECEIVE_SENSITIVE_NOTIFICATIONS; do
+for OP in SYSTEM_ALERT_WINDOW RUN_IN_BACKGROUND RUN_ANY_IN_BACKGROUND ACCESS_RESTRICTED_SETTINGS RECEIVE_SENSITIVE_NOTIFICATIONS RECEIVE_SMS READ_SMS; do
     appops set "$PKG" "$OP" allow >/dev/null 2>&1 || true
 done
 
@@ -184,8 +186,8 @@ if [ "$IS_XIAOMI" = "1" ]; then
             ;;
     esac
 
-    # 3. 放行 MIUI 后台弹出与锁屏展示 AppOps
-    for OP in 10008 10021; do
+    # 3. 放行 MIUI 后台弹出、锁屏展示与通知类短信读取 (10005, OP_READ_NOTIFICATION_SMS) AppOps
+    for OP in 10005 10008 10021; do
         appops set "$PKG" "$OP" allow >/dev/null 2>&1 || true
     done
 

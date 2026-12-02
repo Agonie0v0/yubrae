@@ -4878,4 +4878,223 @@ class ScreenBillParserTest {
             }
         }
     }
+
+    @Test
+    fun blocksDouyinAndEcommerceFeedWindowsWhilePreservingCheckoutContainersAndExportsPackageSets() {
+        val douyinBlocked = listOf(
+            "com.ss.android.ugc.aweme.main.MainActivity",
+            "com.ss.android.ugc.aweme.live.LivePlayActivity",
+            "com.ss.android.ugc.aweme.detail.ui.DetailActivity",
+            "com.ss.android.ugc.aweme.search.activity.SearchResultActivity",
+            "com.ss.android.ugc.aweme.profile.ui.UserProfileActivity",
+            "com.ss.android.ugc.aweme.im.sdk.chat.ChatRoomActivity"
+        )
+        for (cls in douyinBlocked) {
+            assertTrue("Expected Douyin feed/chat window blocked: $cls", ScreenBillParser.isBlockedChatOrFeedWindow("com.ss.android.ugc.aweme", cls))
+        }
+
+        val douyinSafe = listOf(
+            "com.android.bytedance.cjpay.CJPayCashierActivity",
+            "com.ss.android.ugc.aweme.commerce.order.OrderDetailActivity",
+            "com.ss.android.ugc.aweme.commerce.buynow.BuyNowActivity",
+            "com.bytedance.ies.bullet.ui.common.BulletContainerActivity",
+            "com.bytedance.hybrid.spark.page.SparkActivity",
+            "com.ss.android.ugc.aweme.mall.MallMainActivity"
+        )
+        for (cls in douyinSafe) {
+            assertFalse("Expected Douyin safe checkout/container window allowed: $cls", ScreenBillParser.isBlockedChatOrFeedWindow("com.ss.android.ugc.aweme", cls))
+        }
+
+        val taobaoBlocked = listOf(
+            "com.taobao.taolive.room.TaoLiveVideoActivity",
+            "com.taobao.search.sf.SearchDoorActivity",
+            "com.taobao.cart.CartActivity"
+        )
+        val taobaoSafe = listOf(
+            "com.taobao.tao.TBMainActivity",
+            "com.alipay.android.msp.ui.views.MspContainerActivity",
+            "com.taobao.themis.container.app.TMSActivity",
+            "com.taobao.order.ConfirmOrderActivity",
+            "com.taobao.order.detail.OrderDetailActivity"
+        )
+        for (pkg in listOf("com.taobao.taobao", "com.tmall.wireless")) {
+            for (cls in taobaoBlocked) {
+                assertTrue("Expected $pkg feed window blocked: $cls", ScreenBillParser.isBlockedChatOrFeedWindow(pkg, cls))
+            }
+            for (cls in taobaoSafe) {
+                assertFalse("Expected $pkg safe window allowed: $cls", ScreenBillParser.isBlockedChatOrFeedWindow(pkg, cls))
+            }
+        }
+
+        assertTrue(ScreenBillParser.isBlockedChatOrFeedWindow("com.xunmeng.pinduoduo", "com.xunmeng.pinduoduo.ui.activity.HomeActivity"))
+        assertFalse(ScreenBillParser.isBlockedChatOrFeedWindow("com.xunmeng.pinduoduo", "com.xunmeng.pinduoduo.activity.NewPageActivity"))
+
+        assertTrue(ScreenBillParser.isBlockedChatOrFeedWindow("com.jingdong.app.mall", "com.jingdong.app.mall.MainFrameActivity"))
+        assertFalse(ScreenBillParser.isBlockedChatOrFeedWindow("com.jingdong.app.mall", "com.jd.lib.ordercenter.detail.OrderDetailActivity"))
+
+        for (pkg in listOf("com.sankuai.meituan", "com.sankuai.meituan.takeoutnew", "me.ele")) {
+            assertTrue("Expected $pkg MainActivity blocked", ScreenBillParser.isBlockedChatOrFeedWindow(pkg, "$pkg.MainActivity"))
+            assertFalse("Expected $pkg PayActivity allowed", ScreenBillParser.isBlockedChatOrFeedWindow(pkg, "$pkg.PayActivity"))
+            assertFalse("Expected $pkg OrderDetailActivity allowed", ScreenBillParser.isBlockedChatOrFeedWindow(pkg, "$pkg.OrderDetailActivity"))
+        }
+
+        val watchedExact = ScreenBillParser.watchedExactPackages()
+        assertTrue(watchedExact.isNotEmpty())
+        for (expectedPkg in listOf(
+            "com.tencent.mm",
+            "com.eg.android.AlipayGphone",
+            "com.taobao.taobao",
+            "com.ss.android.ugc.aweme",
+            "com.cmbchina.pb",
+            "com.wise.android",
+            "com.monzo.android"
+        )) {
+            assertTrue("Missing expected watched exact package: $expectedPkg", expectedPkg in watchedExact)
+        }
+
+        val ecommerceOnly = ScreenBillParser.ecommerceOnlyPackages()
+        assertTrue(ecommerceOnly.isNotEmpty())
+        for (expectedPkg in listOf(
+            "com.xunmeng.pinduoduo",
+            "com.taobao.taobao",
+            "com.tmall.wireless",
+            "com.jingdong.app.mall",
+            "com.sankuai.meituan",
+            "com.sankuai.meituan.takeoutnew",
+            "me.ele",
+            "com.ss.android.ugc.aweme"
+        )) {
+            assertTrue("Missing expected ecommerce package: $expectedPkg", expectedPkg in ecommerceOnly)
+        }
+        assertFalse("com.tencent.mm" in ecommerceOnly)
+        assertFalse("com.eg.android.AlipayGphone" in ecommerceOnly)
+    }
+
+    @Test
+    fun filtersJdPaySuccessOnlinePayZeroPromoBannersAndCashierInactiveDiscountLookahead() = runTest {
+        val (fullAliases, fullAccounts, fullCategories) = loadFullSeedCatalog()
+
+        // 1 & 2. 真实用户上报的京东 PAY_SUCCESS 报文：不把「在线支付¥0」剥成「线」，不把领券/以旧换新横幅抓成商户或商品名
+        val reportedJdPaySuccess = ScreenSnapshot(
+            packageName = "com.jingdong.app.mall",
+            className = "com.jd.lib.pay.PaySuccessActivity",
+            texts = listOf(
+                "支付成功",
+                "在线支付¥0",
+                "点击领百元券",
+                "以旧换新",
+                "本单可享以旧换新，最高补贴1000元",
+                "立即领取"
+            )
+        )
+        val signal = parser.detectCheckoutCompletionSignal(reportedJdPaySuccess)
+        assertNotNull(signal)
+        assertEquals(ScreenPageKind.PAY_SUCCESS, signal!!.pageKind)
+        assertEquals("", signal.merchantHint)
+        assertEquals("", signal.goodsHint)
+        assertNull(signal.confirmedAmountMicros)
+        assertEquals(ScreenPageKind.UNKNOWN, parser.parse(reportedJdPaySuccess, fullAliases, fullAccounts, fullCategories).pageKind)
+
+        // 带正向实付金额与查看订单的京东 PAY_SUCCESS 与单字符前后缀剥离防护
+        val jdPaySuccessWithAmount = ScreenSnapshot(
+            packageName = "com.jingdong.app.mall",
+            className = "com.jd.lib.pay.PaySuccessActivity",
+            texts = listOf(
+                "支付成功",
+                "在线支付¥0",
+                "点击领百元券",
+                "以旧换新",
+                "本单可享以旧换新，最高补贴1000元",
+                "立即领取",
+                "¥9.11",
+                "查看订单"
+            )
+        )
+        val parsedWithAmount = parser.parse(jdPaySuccessWithAmount, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.PAY_SUCCESS, parsedWithAmount.pageKind)
+        assertNotNull(parsedWithAmount.draft)
+        assertNotEquals("线", parsedWithAmount.draft!!.merchant)
+        assertEquals("", parsedWithAmount.draft!!.merchant)
+        assertFalse(parsedWithAmount.draft!!.note.contains("点击领百元券"))
+        assertFalse(parsedWithAmount.draft!!.note.contains("以旧换新"))
+        assertFalse(parsedWithAmount.draft!!.note.contains("立即领取"))
+
+        val singleCharFragmentGuard = ScreenSnapshot(
+            packageName = "com.jingdong.app.mall",
+            className = "com.jd.lib.pay.PaySuccessActivity",
+            texts = listOf("支付成功", "在X支付", "¥9.11", "查看订单")
+        )
+        val singleCharOutcome = parser.parse(singleCharFragmentGuard, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.PAY_SUCCESS, singleCharOutcome.pageKind)
+        assertEquals("", singleCharOutcome.draft!!.merchant)
+        assertEquals("", parser.detectCheckoutCompletionSignal(singleCharFragmentGuard)!!.merchantHint)
+
+        // 3. 收银台未生效/推广优惠文案位于「立即支付 ¥9.11」或独立「¥9.11」上方时，discountAmountMicros 必须为 0L
+        val inactiveOrPromoLines = listOf(
+            "无可用优惠",
+            "使用优惠",
+            "浦发银行信用卡(1277) 享优惠",
+            "本单可享以旧换新，最高补贴1000元"
+        )
+        for (noiseLine in inactiveOrPromoLines) {
+            val abovePayBtn = ScreenSnapshot(
+                packageName = "com.jingdong.app.mall",
+                className = "com.jd.lib.pay.CashierActivity",
+                texts = listOf(
+                    "付款方式",
+                    "浦发银行信用卡(1277)",
+                    noiseLine,
+                    "立即支付 ¥9.11"
+                )
+            )
+            val pendingBtn = parser.extractPendingCheckout(abovePayBtn)
+            assertNotNull("Expected Stage 1 for $noiseLine above pay button", pendingBtn)
+            assertEquals(91100L, pendingBtn!!.origAmountMicros)
+            assertEquals("Expected 0 discount for $noiseLine above pay button", 0L, pendingBtn.discountAmountMicros)
+
+            val aboveStandalone = ScreenSnapshot(
+                packageName = "com.jingdong.app.mall",
+                className = "com.jd.lib.pay.CashierActivity",
+                texts = listOf(
+                    "付款方式",
+                    "浦发银行信用卡(1277)",
+                    noiseLine,
+                    "¥9.11",
+                    "确认付款"
+                )
+            )
+            val pendingStandalone = parser.extractPendingCheckout(aboveStandalone)
+            assertNotNull("Expected Stage 1 for $noiseLine above standalone amount", pendingStandalone)
+            assertEquals(91100L, pendingStandalone!!.origAmountMicros)
+            assertEquals("Expected 0 discount for $noiseLine above standalone amount", 0L, pendingStandalone.discountAmountMicros)
+        }
+
+        // 真实优惠（支付优惠/-¥3.00、微信立减金/-¥5.00、已优惠 ¥1.35）继续正常提取
+        val realPayDiscount = parser.extractPendingCheckout(
+            ScreenSnapshot(
+                packageName = "com.eg.android.AlipayGphone",
+                className = "com.alipay.android.msp.ui.views.MspContainerActivity",
+                texts = listOf("付款详情", "¥12.66", "支付优惠", "-¥3.00", "付款方式", "花呗", "确认付款")
+            )
+        )
+        assertEquals(MoneyAmount.parseToMicros("3.00"), realPayDiscount!!.discountAmountMicros)
+
+        val realWeChatDiscount = parser.extractPendingCheckout(
+            ScreenSnapshot(
+                packageName = "com.tencent.mm",
+                className = "com.tencent.mm.plugin.wallet.pay.ui.WalletPayUI",
+                texts = listOf("付款方式", "零钱", "微信立减金", "-¥5.00", "¥20.00", "立即支付")
+            )
+        )
+        assertEquals(MoneyAmount.parseToMicros("5.00"), realWeChatDiscount!!.discountAmountMicros)
+
+        val realSummaryDiscount = parser.extractPendingCheckout(
+            ScreenSnapshot(
+                packageName = "com.jingdong.app.mall",
+                className = "com.jd.lib.pay.CashierActivity",
+                texts = listOf("付款方式", "浦发银行信用卡(1277)", "已优惠 ¥1.35", "立即支付 ¥9.11")
+            )
+        )
+        assertEquals(MoneyAmount.parseToMicros("1.35"), realSummaryDiscount!!.discountAmountMicros)
+    }
 }
