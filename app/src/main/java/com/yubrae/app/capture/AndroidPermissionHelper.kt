@@ -538,7 +538,10 @@ object AndroidPermissionHelper {
             add("RUN_ANY_IN_BACKGROUND")
             add("ACCESS_RESTRICTED_SETTINGS")
             add("RECEIVE_SENSITIVE_NOTIFICATIONS")
+            add("RECEIVE_SMS")
+            add("READ_SMS")
             if (isXiaomiRom) {
+                add("10005")
                 add("10008")
                 add("10021")
             }

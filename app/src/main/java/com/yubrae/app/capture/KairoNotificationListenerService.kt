@@ -33,6 +33,7 @@ class KairoNotificationListenerService : NotificationListenerService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val screenBillParser = ScreenBillParser()
+    private val localRuleParser = LocalRuleParser()
     private val recentDispatchCache = ConcurrentHashMap<String, Long>()
     private val recentStage1DiagCache = ConcurrentHashMap<String, Long>()
 
@@ -97,6 +98,26 @@ class KairoNotificationListenerService : NotificationListenerService() {
             }
 
             if (isOngoing) return@launch
+
+            val isSmsNotifPkg = SmsNotificationFilter.isSmsNotificationPackage(pkg)
+            if (isSmsNotifPkg) {
+                if (settings != null && !settings.smsCaptureEnabled) return@launch
+                if (!SmsNotificationFilter.isLikelyFinancialSmsNotification(title, body, localRuleParser)) {
+                    return@launch
+                }
+                val engine = container.captureEngine ?: return@launch
+                engine.handleIncomingCapture(
+                    input = CaptureInput(
+                        channel = CaptureChannel.NOTIFICATION,
+                        sourcePackage = pkg,
+                        title = title,
+                        content = body,
+                        timestamp = timestamp
+                    ),
+                    showFloatingPrompt = true
+                )
+                return@launch
+            }
 
             if (!isPackageWatched(pkg, container)) return@launch
 

@@ -6,6 +6,9 @@ import com.yubrae.app.capture.screen.ScreenSnapshot
 import com.yubrae.app.core.contract.CaptureInput
 import com.yubrae.app.core.contract.ParsedBillDraft
 import com.yubrae.app.core.model.MoneyAmount
+import com.yubrae.app.data.db.AccountAliasEntity
+import com.yubrae.app.data.db.AccountEntity
+import com.yubrae.app.data.db.AccountGroup
 import com.yubrae.app.data.db.AliasMatchType
 import com.yubrae.app.data.db.CaptureChannel
 import com.yubrae.app.data.db.DefaultSeedData
@@ -1101,5 +1104,189 @@ class CaptureDeduplicatorTest {
         )
 
         assertNull(match)
+    }
+
+    @Test
+    fun mergesBankIssuerFallbackWithConcreteAndPlatformMerchantsAndUpgradesMerchant() = runTest {
+        assertTrue(isBankIssuerShellMerchant("招商银行"))
+        assertTrue(isBankIssuerShellMerchant("浦发银行"))
+        assertTrue(isBankIssuerShellMerchant("中国工商银行信用卡中心"))
+        assertTrue(isBankIssuerShellMerchant("招行信用卡"))
+        assertFalse(isBankIssuerShellMerchant("星巴克"))
+        assertFalse(isBankIssuerShellMerchant("OpenAI"))
+        assertFalse(isBankIssuerShellMerchant("美团外卖"))
+
+        val orchestrator = buildOrchestrator()
+        val baseTime = 1_733_000_000_000L
+        val cmbCard = accountDao.getByName("招商信用卡6688")!!
+
+        // 1. 银行外币短信（商户仅签名“招商银行”）先到，Apple Pay（商户“OpenAI”）后到 -> 合并并升级为 OpenAI
+        val bankFirst = orchestrator.handleIncomingCapture(
+            CaptureInput(
+                channel = CaptureChannel.SMS,
+                sourcePackage = "95555",
+                title = "短信 (95555)",
+                content = "【招商银行】您尾号6688信用卡消费USD 15.00",
+                timestamp = baseTime
+            )
+        )
+        assertEquals(ParseStatus.MATCHED_LOCAL, bankFirst.status)
+
+        val openAiSecond = orchestrator.handleIncomingCapture(
+            CaptureInput(
+                channel = CaptureChannel.NOTIFICATION,
+                sourcePackage = "com.apple.wallet",
+                title = "Apple Pay",
+                content = "You spent $15.00 at OpenAI",
+                timestamp = baseTime + 10_000L
+            )
+        )
+        assertEquals(ParseStatus.MERGED_DEDUP, openAiSecond.status)
+        assertEquals(bankFirst.transactionId, openAiSecond.transactionId)
+        val mergedOpenAiTx = transactionDao.getById(bankFirst.transactionId!!)!!
+        assertEquals("OpenAI", mergedOpenAiTx.merchant)
+        assertEquals(cmbCard.id, mergedOpenAiTx.accountId)
+
+        // 2. 微信支付（商户“美团外卖”）先到，银行短信（“招商银行”）后到 -> 合并并保留“美团外卖”
+        val wechatFirst = orchestrator.handleIncomingCapture(
+            CaptureInput(
+                channel = CaptureChannel.NOTIFICATION,
+                sourcePackage = "com.tencent.mm",
+                title = "微信支付",
+                content = "微信支付：向美团外卖付款45.80元",
+                timestamp = baseTime + 120_000L
+            )
+        )
+        assertEquals(ParseStatus.MATCHED_LOCAL, wechatFirst.status)
+
+        val bankSecond = orchestrator.handleIncomingCapture(
+            CaptureInput(
+                channel = CaptureChannel.SMS,
+                sourcePackage = "95555",
+                title = "短信 (95555)",
+                content = "【招商银行】您尾号6688信用卡消费人民币45.80元",
+                timestamp = baseTime + 128_000L
+            )
+        )
+        assertEquals(ParseStatus.MERGED_DEDUP, bankSecond.status)
+        assertEquals(wechatFirst.transactionId, bankSecond.transactionId)
+        val mergedMeituanTx = transactionDao.getById(wechatFirst.transactionId!!)!!
+        assertEquals("美团外卖", mergedMeituanTx.merchant)
+        assertEquals(cmbCard.id, mergedMeituanTx.accountId)
+    }
+
+    @Test
+    fun doesNotMergeDifferentBankIssuersWithSameAmountWithin60Seconds() = runTest {
+        ruleDao.clearAll()
+        DefaultSeedData.ensurePresetParseRules(ruleDao)
+        val spdb1277Id = accountDao.insert(
+            AccountEntity(name = "浦发信用卡1277", groupType = AccountGroup.CREDIT, currencyCode = "CNY")
+        )
+        aliasDao.insert(
+            AccountAliasEntity(accountId = spdb1277Id, matchType = AliasMatchType.CARD_LAST4, pattern = "1277", priority = 60)
+        )
+
+        val orchestrator = buildOrchestrator()
+        val baseTime = 1_733_010_000_000L
+
+        val cmbRes = orchestrator.handleIncomingCapture(
+            CaptureInput(
+                channel = CaptureChannel.SMS,
+                sourcePackage = "95555",
+                title = "短信 (95555)",
+                content = "【招商银行】您尾号6688信用卡消费人民币66.00元",
+                timestamp = baseTime
+            )
+        )
+        val spdbRes = orchestrator.handleIncomingCapture(
+            CaptureInput(
+                channel = CaptureChannel.SMS,
+                sourcePackage = "95528",
+                title = "短信 (95528)",
+                content = "信用卡1277于12月2日消费人民币66.00元【浦发银行】",
+                timestamp = baseTime + 10_000L
+            )
+        )
+
+        assertEquals(ParseStatus.MATCHED_LOCAL, cmbRes.status)
+        assertEquals(ParseStatus.MATCHED_LOCAL, spdbRes.status)
+        assertFalse(spdbRes.mergedIntoExisting)
+
+        val txs = transactionDao.getAll()
+        assertEquals(2, txs.size)
+        assertEquals(setOf("招商银行", "浦发银行"), txs.map { it.merchant }.toSet())
+    }
+
+    @Test
+    fun upgradesWalletAccountToCreditCard1277WhenSmsUsesCreditCardLast4Prefix() = runTest {
+        ruleDao.clearAll()
+        DefaultSeedData.ensurePresetParseRules(ruleDao)
+        val spdb1277Id = accountDao.insert(
+            AccountEntity(name = "浦发信用卡1277", groupType = AccountGroup.CREDIT, currencyCode = "CNY")
+        )
+        aliasDao.insert(
+            AccountAliasEntity(accountId = spdb1277Id, matchType = AliasMatchType.CARD_LAST4, pattern = "1277", priority = 60)
+        )
+
+        val orchestrator = buildOrchestrator()
+        val baseTime = 1_733_020_000_000L
+
+        // 1. 微信零钱先入账，8s 后收到“信用卡1277”短信 -> 升级账户至浦发信用卡1277，回滚微信零钱余额
+        val r1 = orchestrator.handleIncomingCapture(
+            CaptureInput(
+                channel = CaptureChannel.NOTIFICATION,
+                sourcePackage = "com.tencent.mm",
+                title = "微信支付",
+                content = "微信支付：向星巴克付款32.00元",
+                timestamp = baseTime
+            )
+        )
+        val r2 = orchestrator.handleIncomingCapture(
+            CaptureInput(
+                channel = CaptureChannel.SMS,
+                sourcePackage = "95528",
+                title = "短信 (95528)",
+                content = "信用卡1277于12月2日2:11消费人民币32.00元【浦发银行】",
+                timestamp = baseTime + 8_000L
+            )
+        )
+        assertEquals(ParseStatus.MATCHED_LOCAL, r1.status)
+        assertEquals(ParseStatus.MERGED_DEDUP, r2.status)
+        assertEquals(r1.transactionId, r2.transactionId)
+
+        val tx1 = transactionDao.getById(r1.transactionId!!)!!
+        assertEquals(spdb1277Id, tx1.accountId)
+        assertEquals("星巴克", tx1.merchant)
+        assertEquals(0L, accountDao.getByName("微信零钱")!!.balanceMicros)
+        assertEquals(-MoneyAmount.parseToMicros("32.00")!!, accountDao.getById(spdb1277Id)!!.balanceMicros)
+
+        // 2. “信用卡1277”短信先入账，8s 后收到微信通知 -> CARD_HINT_REGEX 识别信用卡1277并锁定真实卡账户，同时升级商户为瑞幸咖啡
+        val r3 = orchestrator.handleIncomingCapture(
+            CaptureInput(
+                channel = CaptureChannel.SMS,
+                sourcePackage = "95528",
+                title = "短信 (95528)",
+                content = "信用卡1277于12月2日2:15消费人民币48.00元【浦发银行】",
+                timestamp = baseTime + 120_000L
+            )
+        )
+        val r4 = orchestrator.handleIncomingCapture(
+            CaptureInput(
+                channel = CaptureChannel.NOTIFICATION,
+                sourcePackage = "com.tencent.mm",
+                title = "微信支付",
+                content = "微信支付：向瑞幸咖啡付款48.00元",
+                timestamp = baseTime + 128_000L
+            )
+        )
+        assertEquals(ParseStatus.MATCHED_LOCAL, r3.status)
+        assertEquals(ParseStatus.MERGED_DEDUP, r4.status)
+        assertEquals(r3.transactionId, r4.transactionId)
+
+        val tx2 = transactionDao.getById(r3.transactionId!!)!!
+        assertEquals(spdb1277Id, tx2.accountId)
+        assertEquals("瑞幸咖啡", tx2.merchant)
+        assertEquals(0L, accountDao.getByName("微信零钱")!!.balanceMicros)
+        assertEquals(-MoneyAmount.parseToMicros("80.00")!!, accountDao.getById(spdb1277Id)!!.balanceMicros)
     }
 }
