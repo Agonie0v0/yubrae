@@ -589,56 +589,193 @@ class LocalRuleParser {
         currency: String = "CNY"
     ): String {
         val pkg = sourcePackage.trim().lowercase(Locale.ROOT)
-        val text = "$merchant $fullText $categoryName".lowercase(Locale.ROOT)
+        val rawMerchant = merchant.trim()
+        val rawFullText = fullText.trim()
         val cat = categoryName.trim()
         val cur = currency.trim().uppercase(Locale.ROOT)
         val tags = mutableListOf<String>()
 
-        val hasTransitCue = TRANSIT_CARD_NAMES.any { text.contains(it.lowercase(Locale.ROOT)) } ||
-            cat == "地铁公交" ||
-            text.contains("地铁") ||
-            text.contains("公交") ||
-            text.contains("乘车码") ||
-            text.contains("轨道交通") ||
-            text.contains("出站扣费") ||
-            text.contains("乘车扣费") ||
-            pkg in STRICT_TRANSIT_PACKAGES ||
-            (pkg in WALLET_TRANSIT_PACKAGES && (text.contains("刷卡") || text.contains("乘车") || text.contains("出站")))
-        if (hasTransitCue) {
+        val shoppingPlatformTag = resolveShoppingPlatformTag(
+            sourcePackageLower = pkg,
+            merchant = rawMerchant,
+            fullText = rawFullText
+        )
+
+        if (isCommuteScene(pkg, rawMerchant, rawFullText, cat, shoppingPlatformTag)) {
             tags.add("通勤")
         }
 
-        if (pkg == "com.xunmeng.pinduoduo" || text.contains("拼多多")) {
-            tags.add("拼多多")
-        }
-        if (pkg == "com.taobao.taobao" || pkg == "com.tmall.wireless" || text.contains("淘宝") || text.contains("天猫")) {
-            tags.add("淘宝")
-        }
-        if (pkg == "com.jingdong.app.mall" || text.contains("京东")) {
-            tags.add("京东")
+        if (shoppingPlatformTag != null) {
+            tags.add(shoppingPlatformTag)
         }
 
-        val isMeituan = pkg == "com.sankuai.meituan.takeoutnew" ||
-            pkg == "com.sankuai.meituan" ||
-            text.contains("美团") ||
-            text.contains("三快在线")
-        if (isMeituan) {
-            tags.add("美团")
-        }
-
-        if (cat in TRAVEL_TAG_CATEGORIES ||
-            text.contains("机票") ||
-            text.contains("酒店") ||
-            text.contains("航空") ||
-            text.contains("民宿")
-        ) {
+        if (isBusinessTripScene(rawMerchant, rawFullText, cat)) {
             tags.add("差旅")
         }
+
         if (cur.isNotBlank() && cur != CurrencyCatalog.DEFAULT_BASE_CURRENCY) {
             tags.add("跨境")
         }
 
         return TagTextCodec.format(tags)
+    }
+
+    private fun resolveShoppingPlatformTag(
+        sourcePackageLower: String,
+        merchant: String,
+        fullText: String
+    ): String? {
+        PACKAGE_TO_SHOPPING_PLATFORM[sourcePackageLower]?.let { return it }
+
+        val merchantLower = merchant.lowercase(Locale.ROOT)
+        if (merchantLower.isNotBlank()) {
+            matchShoppingPlatformInText(merchantLower)?.let { return it }
+        }
+
+        val fullTextLower = fullText.lowercase(Locale.ROOT)
+        if (fullTextLower.isNotBlank()) {
+            matchShoppingPlatformInText(fullTextLower)?.let { return it }
+        }
+        return null
+    }
+
+    private fun matchShoppingPlatformInText(lower: String): String? = when {
+        lower.contains("拼多多") ||
+            lower.contains("多多买菜") ||
+            lower.contains("寻梦") ||
+            lower.contains("pinduoduo") ||
+            PDD_WORD_REGEX.containsMatchIn(lower) -> "拼多多"
+
+        lower.contains("淘宝") ||
+            lower.contains("天猫") ||
+            lower.contains("闲鱼") ||
+            lower.contains("taobao") ||
+            lower.contains("tmall") ||
+            lower.contains("idlefish") -> "淘宝"
+
+        lower.contains("京东") ||
+            lower.contains("京喜") ||
+            lower.contains("网银在线") ||
+            lower.contains("jingdong") ||
+            JD_WORD_REGEX.containsMatchIn(lower) -> "京东"
+
+        lower.contains("美团") ||
+            lower.contains("大众点评") ||
+            lower.contains("三快在线") ||
+            lower.contains("meituan") ||
+            lower.contains("dianping") -> "美团"
+
+        lower.contains("饿了么") ||
+            lower.contains("拉扎斯") ||
+            ELEME_WORD_REGEX.containsMatchIn(lower) -> "饿了么"
+
+        lower.contains("抖音") ||
+            lower.contains("合众易宝") ||
+            DOUYIN_WORD_REGEX.containsMatchIn(lower) -> "抖音"
+
+        lower.contains("小红书") ||
+            lower.contains("行吟信息") ||
+            XHS_WORD_REGEX.containsMatchIn(lower) -> "小红书"
+
+        lower.contains("得物") ||
+            lower.contains("识装") ||
+            DUAPP_WORD_REGEX.containsMatchIn(lower) ||
+            DEWU_DU_ALIAS_REGEX.containsMatchIn(lower) -> "得物"
+
+        lower.contains("唯品会") ||
+            lower.contains("唯品") ||
+            VIPSHOP_WORD_REGEX.containsMatchIn(lower) -> "唯品会"
+
+        lower.contains("盒马") ||
+            FRESHIPPO_WORD_REGEX.containsMatchIn(lower) -> "盒马"
+
+        lower.contains("山姆") ||
+            lower.contains("sam's club") ||
+            SAMSCLUB_WORD_REGEX.containsMatchIn(lower) -> "山姆"
+
+        else -> null
+    }
+
+    private fun isCommuteScene(
+        pkg: String,
+        merchant: String,
+        fullText: String,
+        categoryName: String,
+        shoppingPlatformTag: String?
+    ): Boolean {
+        if (pkg in STRICT_TRANSIT_PACKAGES) return true
+
+        val rawCombined = "$merchant $fullText"
+        val cleanMerchant = TRANSIT_ADDRESS_OR_MERCH_NOISE_REGEX.replace(merchant, " ").lowercase(Locale.ROOT).trim()
+        val cleanFullText = TRANSIT_ADDRESS_OR_MERCH_NOISE_REGEX.replace(fullText, " ").lowercase(Locale.ROOT).trim()
+        val cleanCombined = "$cleanMerchant $cleanFullText".trim()
+
+        if (pkg in WALLET_TRANSIT_PACKAGES && (
+                cleanCombined.contains("刷卡") ||
+                    cleanCombined.contains("乘车") ||
+                    cleanCombined.contains("出站") ||
+                    cleanCombined.contains("扣费") ||
+                    TRANSIT_CARD_NAMES.any { cleanCombined.contains(it.lowercase(Locale.ROOT)) }
+                )
+        ) {
+            return true
+        }
+
+        val hasFalsePositiveNoise = TRANSIT_ADDRESS_OR_MERCH_NOISE_REGEX.containsMatchIn(rawCombined)
+        val hasShoppingItemNoise = COMMUTE_NON_RIDE_ITEM_MODIFIERS.any { rawCombined.lowercase(Locale.ROOT).contains(it) }
+        val hasExplicitOperatorOrFare =
+            TRANSIT_CARD_NAMES.any { cleanCombined.contains(it.lowercase(Locale.ROOT)) } ||
+                COMMUTE_EXPLICIT_PHRASES.any { cleanCombined.contains(it) } ||
+                COMMUTE_MERCHANT_KEYWORDS.any { cleanMerchant.contains(it) }
+
+        if (hasExplicitOperatorOrFare) {
+            return true
+        }
+
+        val isGoodsEcommerce = shoppingPlatformTag != null && shoppingPlatformTag != "美团" && shoppingPlatformTag != "饿了么"
+        if (!isGoodsEcommerce && !hasShoppingItemNoise && (
+                cleanCombined.contains("地铁") ||
+                    cleanCombined.contains("公交") ||
+                    cleanCombined.contains("轻轨") ||
+                    cleanCombined.contains("轨道交通")
+                )
+        ) {
+            return true
+        }
+
+        return categoryName in COMMUTE_TAG_CATEGORIES && !hasFalsePositiveNoise && !hasShoppingItemNoise
+    }
+
+    private fun isBusinessTripScene(
+        merchant: String,
+        fullText: String,
+        categoryName: String
+    ): Boolean {
+        val rawCombined = "$merchant $fullText"
+        val hasFalsePositiveNoise = TRAVEL_ADDRESS_OR_MERCH_NOISE_REGEX.containsMatchIn(rawCombined)
+        val cleanMerchant = TRAVEL_ADDRESS_OR_MERCH_NOISE_REGEX.replace(merchant, " ").lowercase(Locale.ROOT).trim()
+        val cleanFullText = TRAVEL_ADDRESS_OR_MERCH_NOISE_REGEX.replace(fullText, " ").lowercase(Locale.ROOT).trim()
+        val cleanCombined = "$cleanMerchant $cleanFullText".trim()
+
+        val hasExplicitBrand = TRAVEL_BOOKING_BRANDS.any { cleanCombined.contains(it) }
+        val hasExplicitBookingPhrase = TRAVEL_EXPLICIT_PHRASES.any { cleanCombined.contains(it) }
+        val hasMerchantTravelCue = TRAVEL_MERCHANT_KEYWORDS.any { cleanMerchant.contains(it) }
+        val hasHotelNonShoppingCue = !TRAVEL_NON_BOOKING_ITEM_MODIFIERS.any { cleanCombined.contains(it) } &&
+            (cleanCombined.contains("酒店") || cleanCombined.contains("民宿") || cleanCombined.contains("宾馆"))
+        val hasFlightNonShoppingCue = !TRAVEL_NON_BOOKING_ITEM_MODIFIERS.any { cleanCombined.contains(it) } &&
+            (cleanCombined.contains("机票") || cleanCombined.contains("航空"))
+
+        if (hasExplicitBrand || hasExplicitBookingPhrase || hasMerchantTravelCue ||
+            hasHotelNonShoppingCue || hasFlightNonShoppingCue
+        ) {
+            return true
+        }
+
+        val isTravelCategory = categoryName in TRAVEL_TAG_CATEGORIES ||
+            categoryName.contains("差旅") ||
+            categoryName.contains("住宿") ||
+            categoryName.contains("旅行")
+        return isTravelCategory && !hasFalsePositiveNoise
     }
 
     private fun cleanMerchant(raw: String): String {
@@ -795,8 +932,118 @@ class LocalRuleParser {
             "com.vivo.wallet", "com.samsung.android.spay"
         )
 
+        internal val SHOPPING_PLATFORM_TAGS: Set<String> = setOf(
+            "拼多多", "淘宝", "京东", "美团", "饿了么", "抖音", "小红书", "得物", "唯品会", "盒马", "山姆"
+        )
+
+        private val PACKAGE_TO_SHOPPING_PLATFORM: Map<String, String> = mapOf(
+            "com.xunmeng.pinduoduo" to "拼多多",
+            "com.taobao.taobao" to "淘宝",
+            "com.tmall.wireless" to "淘宝",
+            "com.taobao.idlefish" to "淘宝",
+            "com.jingdong.app.mall" to "京东",
+            "com.jd.jrapp" to "京东",
+            "com.sankuai.meituan" to "美团",
+            "com.sankuai.meituan.takeoutnew" to "美团",
+            "com.dianping.v1" to "美团",
+            "me.ele" to "饿了么",
+            "com.ss.android.ugc.aweme" to "抖音",
+            "com.ss.android.ugc.aweme.lite" to "抖音",
+            "com.xingin.xhs" to "小红书",
+            "com.shizhuang.duapp" to "得物",
+            "com.achievo.vipshop" to "唯品会",
+            "com.wudaokou.hippo" to "盒马",
+            "cn.samsclub.app" to "山姆"
+        )
+
+        private val PDD_WORD_REGEX = Regex("(?<![a-z0-9])pdd(?![a-z0-9])")
+        private val JD_WORD_REGEX = Regex("(?<![a-z0-9])jd(?![a-z0-9])")
+        private val ELEME_WORD_REGEX = Regex("(?<![a-z0-9])ele\\.?me(?![a-z0-9])")
+        private val DOUYIN_WORD_REGEX = Regex("(?<![a-z0-9])douyin(?![a-z0-9])")
+        private val XHS_WORD_REGEX = Regex("(?<![a-z0-9])(?:xiaohongshu|xhs)(?![a-z0-9])")
+        private val DUAPP_WORD_REGEX = Regex("(?<![a-z0-9])(?:duapp|poizon)(?![a-z0-9])")
+        private val VIPSHOP_WORD_REGEX = Regex("(?<![a-z0-9])vipshop(?![a-z0-9])")
+        private val FRESHIPPO_WORD_REGEX = Regex("(?<![a-z0-9])freshippo(?![a-z0-9])")
+        private val SAMSCLUB_WORD_REGEX = Regex("(?<![a-z0-9])samsclub(?![a-z0-9])")
+        private val DEWU_DU_ALIAS_REGEX = Regex(
+            "(?:^|[\\s:：,，。·(\\[]|[向在给])毒(?:\\s*app|商城|平台)?(?=$|[\\s:：,，。·)\\]]|付款|支付|消费|订单)",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val COMMUTE_TAG_CATEGORIES = setOf(
+            "地铁公交", "网约打车", "共享单车", "高铁火车", "交通出行", "交通", "通勤"
+        )
+
+        private val COMMUTE_EXPLICIT_PHRASES = listOf(
+            "乘车码", "扫码乘车", "刷码乘车", "出站扣费", "进站扣费", "乘车扣费", "地铁闸机", "地铁扣费",
+            "地铁车费", "地铁票", "地铁乘车", "地铁刷卡", "地铁出行", "公交扣费", "公交车费", "公交票",
+            "公交乘车", "公交刷卡", "公共交通", "公交出行", "轨道交通", "刷卡乘车", "车费",
+            "滴滴", "高德打车", "曹操出行", "t3出行", "花小猪", "享道出行", "如祺出行",
+            "首汽约车", "神州专车", "网约车", "出租车", "打车",
+            "共享单车", "哈啰单车", "青桔单车", "美团单车", "哈啰出行",
+            "12306", "中国铁路", "铁路购票", "火车票", "高铁票", "动车票", "高铁车票", "动车车票"
+        )
+
+        private val COMMUTE_MERCHANT_KEYWORDS = listOf(
+            "地铁", "公交", "轻轨", "轨道交通", "滴滴", "打车", "网约车", "出租车",
+            "共享单车", "12306", "铁路"
+        )
+
+        private val COMMUTE_NON_RIDE_ITEM_MODIFIERS = listOf(
+            "卡套", "保护套", "卡贴", "玩具", "模型", "积木", "手办", "摆件",
+            "拼图", "绘本", "贴纸", "挂件", "钥匙扣", "车模", "周边", "海报", "同款"
+        )
+
+        private val TRANSIT_ADDRESS_OR_MERCH_NOISE_REGEX = Regex(
+            "(?:收货地址|配送地址|收件地址|寄送地址|送货地址|联系地址|送达地址|收货人|收件人|地址)[:：]?\\s*[^\\n;；。·]*" +
+                "|(?:公交卡|交通卡|地铁卡|一卡通|乘车卡|门禁卡|公交|地铁|高铁|动车|火车)\\s*(?:保护)?(?:套|壳|贴纸|贴|挂件|挂绳|夹|袋)" +
+                "|(?:地铁|公交|公交车|高铁|动车|火车|轻轨|列车|轨道|铁路)\\s*(?:玩具|模型|积木|拼图|绘本|贴纸|摆件|手办|挂件|车模|抱枕|周边|海报|钥匙扣|同款|拼装)" +
+                "|(?:玩具|模型|积木|拼图|手办|摆件|挂件|钥匙扣|贴纸|周边)[^\\n,，。;；]{0,6}(?:地铁|公交|高铁|动车|火车|轻轨|列车)" +
+                "|(?:地铁|公交|轻轨|高铁|火车|汽车)站?(?:旁|边|附近|对面|门口|路口|出口|入口|[a-z0-9]+口)" +
+                "|(?:地铁站|公交站|高铁站|火车站)(?:台|牌)?(?![\\s\\S]{0,12}(?:进站|出站|乘车|扣费|闸机|购票|车票))",
+            RegexOption.IGNORE_CASE
+        )
+
         private val TRAVEL_TAG_CATEGORIES = setOf(
-            "差旅住宿", "机票船票", "酒店民宿"
+            "差旅住宿", "机票船票", "酒店民宿", "旅游门票", "差旅", "住宿", "旅行"
+        )
+
+        private val TRAVEL_BOOKING_BRANDS = listOf(
+            "携程", "飞猪", "去哪儿", "同程", "途牛", "马蜂窝", "航旅纵横",
+            "国航", "东航", "南航", "海航", "厦航", "川航", "深航", "山航",
+            "春秋航空", "吉祥航空", "航空公司", "airlines", "airways",
+            "华住", "亚朵", "全季", "汉庭", "如家", "桔子酒店", "桔子水晶",
+            "锦江之星", "维也纳酒店", "格林豪泰", "海友", "漫心",
+            "希尔顿", "万豪", "洲际", "喜来登", "凯悦", "香格里拉", "威斯汀",
+            "皇冠假日", "丽思卡尔顿", "悦榕庄", "airbnb", "booking", "agoda",
+            "expedia", "trip.com", "hilton", "marriott", "hyatt"
+        )
+
+        private val TRAVEL_EXPLICIT_PHRASES = listOf(
+            "机票预订", "机票订单", "往返机票", "单程机票", "登机牌", "电子客票", "航班", "船票",
+            "酒店预订", "酒店订单", "酒店住宿", "民宿预订", "民宿订单", "宾馆住宿",
+            "订房", "房费", "入住", "房晚", "大床房", "双床房", "标间", "钟点房",
+            "flight", "airline", "hotel"
+        )
+
+        private val TRAVEL_MERCHANT_KEYWORDS = listOf(
+            "酒店", "宾馆", "民宿", "客栈", "旅馆", "度假村", "航空", "航旅"
+        )
+
+        private val TRAVEL_NON_BOOKING_ITEM_MODIFIERS = listOf(
+            "同款", "风格", "风味", "铝合金", "水杯", "茶杯", "纸杯", "盲盒", "旅行装",
+            "分装", "玩具", "模型", "摆件", "手办", "香薰", "浴巾", "毛巾", "布草",
+            "收纳", "茶具", "枕头", "床单", "四件套", "拖鞋", "牙刷"
+        )
+
+        private val TRAVEL_ADDRESS_OR_MERCH_NOISE_REGEX = Regex(
+            "(?:收货地址|配送地址|收件地址|寄送地址|送货地址|联系地址|送达地址|收货人|收件人|地址)[:：]?\\s*[^\\n;；。·]*" +
+                "|航空(?:铝合金|铝|级|杯|水杯|箱|包|材质|材料|模型|玩具|件|配件|路|街|巷|大道|区|小区|大厦)" +
+                "|机票盲盒" +
+                "|(?:飞机|客机|航班)(?:模型|玩具|摆件|积木|周边)" +
+                "|(?:酒店|宾馆|民宿|客栈|旅馆)(?:同款|风|风格|专用|用品|布草|香薰|拖鞋|洗漱|毛巾|浴巾|枕头|床单|四件套|一次性|模型|玩具|旁|边|附近|对面|门口|楼下|大堂)" +
+                "|(?:便携|分装|迷你|小样|出差)?旅行(?:装|套装|分装|瓶|包|袋|盒|杯|壶|茶具|枕|收纳|箱|配件|用品)",
+            RegexOption.IGNORE_CASE
         )
 
         private val SMS_SIGNATURE_REGEX = Regex("[【\\[]\\s*([^】\\]\\n]{2,16}?)\\s*[】\\]]")

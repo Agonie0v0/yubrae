@@ -343,6 +343,7 @@ class CaptureDeduplicator(
                 existing = tx,
                 existingLog = existingLog,
                 incomingDraft = incomingDraft,
+                incomingChannel = incomingChannel,
                 incomingSourcePackage = incomingSourcePackage,
                 accountsById = accountsById,
                 categoriesById = categoriesById
@@ -616,6 +617,7 @@ class CaptureDeduplicator(
         existing: TransactionEntity,
         existingLog: RawCaptureLogEntity?,
         incomingDraft: ParsedBillDraft,
+        incomingChannel: String,
         incomingSourcePackage: String,
         accountsById: Map<Long, AccountEntity>,
         categoriesById: Map<Long, CategoryEntity>
@@ -725,7 +727,15 @@ class CaptureDeduplicator(
         val finalTags = if (isPaySuccessRefresh) {
             existing.tags
         } else {
-            TagTextCodec.merge(existing.tags, incomingDraft.tags)
+            mergeTagsWithPlatformExclusion(
+                existingTags = existing.tags,
+                incomingTags = incomingDraft.tags,
+                existing = existing,
+                existingLog = existingLog,
+                incomingDraft = incomingDraft,
+                incomingChannel = incomingChannel,
+                incomingSourcePackage = incomingSourcePackage
+            )
         }
 
         return RecordTransactionRequest(
@@ -800,29 +810,205 @@ class CaptureDeduplicator(
         }
     }
 
+    private fun mergeTagsWithPlatformExclusion(
+        existingTags: String,
+        incomingTags: String,
+        existing: TransactionEntity,
+        existingLog: RawCaptureLogEntity?,
+        incomingDraft: ParsedBillDraft,
+        incomingChannel: String,
+        incomingSourcePackage: String
+    ): String {
+        val existingList = TagTextCodec.parse(existingTags)
+        val incomingList = TagTextCodec.parse(incomingTags)
+        if (existingList.isEmpty() && incomingList.isEmpty()) return ""
+
+        val platformSet = LocalRuleParser.SHOPPING_PLATFORM_TAGS
+        val existingPlatforms = existingList.filter { it in platformSet }
+        val incomingPlatforms = incomingList.filter { it in platformSet }
+
+        val winningPlatform = when {
+            existingPlatforms.isEmpty() && incomingPlatforms.isEmpty() -> null
+            existingPlatforms.isNotEmpty() && incomingPlatforms.isEmpty() -> {
+                resolveShoppingPlatformAuthority(
+                    channel = existing.sourceType,
+                    sourcePackage = existingLog?.sourcePackage.orEmpty(),
+                    parserUsed = existingLog?.parserUsed.orEmpty(),
+                    merchant = existing.merchant,
+                    candidatePlatforms = existingPlatforms
+                ).first
+            }
+            existingPlatforms.isEmpty() && incomingPlatforms.isNotEmpty() -> {
+                resolveShoppingPlatformAuthority(
+                    channel = incomingChannel,
+                    sourcePackage = incomingSourcePackage,
+                    parserUsed = incomingDraft.parserUsed,
+                    merchant = incomingDraft.merchant,
+                    candidatePlatforms = incomingPlatforms
+                ).first
+            }
+            else -> {
+                val (existingWinner, existingAuthority) = resolveShoppingPlatformAuthority(
+                    channel = existing.sourceType,
+                    sourcePackage = existingLog?.sourcePackage.orEmpty(),
+                    parserUsed = existingLog?.parserUsed.orEmpty(),
+                    merchant = existing.merchant,
+                    candidatePlatforms = existingPlatforms
+                )
+                val (incomingWinner, incomingAuthority) = resolveShoppingPlatformAuthority(
+                    channel = incomingChannel,
+                    sourcePackage = incomingSourcePackage,
+                    parserUsed = incomingDraft.parserUsed,
+                    merchant = incomingDraft.merchant,
+                    candidatePlatforms = incomingPlatforms
+                )
+                if (incomingAuthority > existingAuthority) incomingWinner else existingWinner
+            }
+        }
+
+        val mergedList = buildList {
+            for (tag in existingList) {
+                if (tag !in platformSet || tag == winningPlatform) {
+                    add(tag)
+                }
+            }
+            for (tag in incomingList) {
+                if (tag !in platformSet || tag == winningPlatform) {
+                    add(tag)
+                }
+            }
+        }
+        return TagTextCodec.format(mergedList)
+    }
+
+    private fun resolveShoppingPlatformAuthority(
+        channel: String,
+        sourcePackage: String,
+        parserUsed: String,
+        merchant: String,
+        candidatePlatforms: List<String>
+    ): Pair<String, Int> {
+        val pkgLower = sourcePackage.trim().lowercase(Locale.ROOT)
+        val pkgPlatform = NATIVE_SHOPPING_PACKAGE_PLATFORMS[pkgLower]
+        val channelUpper = channel.trim().uppercase(Locale.ROOT)
+        val isSmsSource = channelUpper == CaptureChannel.SMS ||
+            SmsNotificationFilter.isSmsNotificationPackage(pkgLower) ||
+            NUMERIC_SMS_SENDER_REGEX.matches(pkgLower)
+        val isCheckoutOrOrderScreen = parserUsed == "SCREEN_CHECKOUT_CONFIRMED" ||
+            parserUsed == "SCREEN_ORDER_DETAIL"
+        val isPaymentWalletPkg = pkgLower in PAYMENT_WALLET_PACKAGES
+
+        var bestPlatform = candidatePlatforms.first()
+        var bestScore = Int.MIN_VALUE
+
+        for (platform in candidatePlatforms) {
+            val merchantMatches = merchantMatchesShoppingPlatform(merchant, platform)
+            val score = when {
+                pkgPlatform != null && pkgPlatform == platform -> 50
+                pkgPlatform != null -> 40
+                isCheckoutOrOrderScreen && !isPaymentWalletPkg && merchantMatches -> 45
+                isCheckoutOrOrderScreen && !isPaymentWalletPkg -> 40
+                channelUpper == CaptureChannel.MANUAL || channelUpper == CaptureChannel.IMPORT -> 35
+                !isSmsSource && merchantMatches -> 30
+                !isSmsSource && isCheckoutOrOrderScreen -> 25
+                !isSmsSource && channelUpper == CaptureChannel.SCREEN -> 22
+                !isSmsSource -> 20
+                merchantMatches -> 15
+                else -> 10
+            }
+            if (score > bestScore) {
+                bestScore = score
+                bestPlatform = platform
+            }
+        }
+        return bestPlatform to bestScore
+    }
+
+    private fun merchantMatchesShoppingPlatform(merchant: String, platform: String): Boolean {
+        val lower = merchant.trim().lowercase(Locale.ROOT)
+        if (lower.isBlank()) return false
+        return when (platform) {
+            "拼多多" -> lower.contains("拼多多") || lower.contains("多多买菜") || lower.contains("寻梦")
+            "淘宝" -> lower.contains("淘宝") || lower.contains("天猫") || lower.contains("闲鱼")
+            "京东" -> lower.contains("京东") || lower.contains("京喜") || lower.contains("网银在线")
+            "美团" -> lower.contains("美团") || lower.contains("大众点评") || lower.contains("三快在线")
+            "饿了么" -> lower.contains("饿了么") || lower.contains("拉扎斯")
+            "抖音" -> lower.contains("抖音") || lower.contains("合众易宝")
+            "小红书" -> lower.contains("小红书") || lower.contains("行吟信息")
+            "得物" -> lower.contains("得物") || lower.contains("识装")
+            "唯品会" -> lower.contains("唯品会") || lower.contains("唯品")
+            "盒马" -> lower.contains("盒马")
+            "山姆" -> lower.contains("山姆")
+            else -> lower.contains(platform.lowercase(Locale.ROOT))
+        }
+    }
+
     private fun mergeNotes(existingNote: String, incomingAccountHint: String, incomingNote: String): String {
         val base = existingNote.trim()
         val incoming = incomingNote.trim()
-        val hintTag = if (incomingAccountHint.isNotBlank() &&
-            !base.contains(incomingAccountHint) &&
-            !incoming.contains(incomingAccountHint)
-        ) {
-            "尾号$incomingAccountHint"
-        } else {
-            ""
+
+        val baseIsSmsOrNotif = isRawSmsOrGenericNotifBoilerplate(base)
+        val baseIsGenericScreen = isGenericScreenBoilerplate(base)
+        val baseIsBoilerplate = base.isNotBlank() && (baseIsSmsOrNotif || baseIsGenericScreen)
+
+        val incomingIsSmsOrNotif = isRawSmsOrGenericNotifBoilerplate(incoming)
+        val incomingIsGenericScreen = isGenericScreenBoilerplate(incoming)
+        val incomingIsBoilerplate = incoming.isNotBlank() && (incomingIsSmsOrNotif || incomingIsGenericScreen)
+
+        if (base.isBlank() && incoming.isBlank()) {
+            return appendFinancialHints("", incomingAccountHint)
         }
 
-        if (base.isBlank() && incoming.isBlank()) return hintTag
         if (base.isBlank()) {
-            return if (hintTag.isNotBlank()) "$incoming | $hintTag" else incoming
+            return if (incomingIsBoilerplate) {
+                appendFinancialHints("", incomingAccountHint, incoming)
+            } else {
+                appendFinancialHints(incoming, incomingAccountHint)
+            }
         }
 
-        val extraIncomingParts = if (incoming.isBlank() || base.contains(incoming, ignoreCase = true)) {
+        if (incoming.isBlank()) {
+            return if (baseIsGenericScreen) {
+                appendFinancialHints("", incomingAccountHint, base)
+            } else {
+                appendFinancialHints(base, incomingAccountHint)
+            }
+        }
+
+        if (!baseIsBoilerplate && incomingIsBoilerplate) {
+            return appendFinancialHints(base, incomingAccountHint, incoming)
+        }
+        if (baseIsBoilerplate && !incomingIsBoilerplate) {
+            return appendFinancialHints(incoming, incomingAccountHint, base)
+        }
+
+        if (baseIsBoilerplate && incomingIsBoilerplate) {
+            val preferredBoilerplate = when {
+                baseIsGenericScreen && !incomingIsGenericScreen -> {
+                    if (hasSmsUrlOrDisclaimer(incoming)) "" else incoming
+                }
+                !baseIsGenericScreen && incomingIsGenericScreen -> {
+                    if (hasSmsUrlOrDisclaimer(base)) "" else base
+                }
+                baseIsGenericScreen && incomingIsGenericScreen -> ""
+                hasSmsUrlOrDisclaimer(base) && !hasSmsUrlOrDisclaimer(incoming) -> incoming
+                else -> base
+            }
+            val discardedSource = if (preferredBoilerplate == incoming) base else incoming
+            return appendFinancialHints(preferredBoilerplate, incomingAccountHint, discardedSource)
+        }
+
+        val extraIncomingParts = if (base.contains(incoming, ignoreCase = true)) {
             emptyList()
         } else {
             incoming.split(NOTE_PART_SPLIT_REGEX)
                 .map { it.trim() }
-                .filter { it.isNotEmpty() && !base.contains(it, ignoreCase = true) }
+                .filter { part ->
+                    part.isNotEmpty() &&
+                        !base.contains(part, ignoreCase = true) &&
+                        !isRawSmsOrGenericNotifBoilerplate(part) &&
+                        !isGenericScreenBoilerplateSegment(part)
+                }
         }
 
         val combined = buildString {
@@ -831,12 +1017,103 @@ class CaptureDeduplicator(
                 append(" | ")
                 append(extraIncomingParts.joinToString(" · "))
             }
+        }
+        return appendFinancialHints(combined, incomingAccountHint, incoming)
+    }
+
+    private fun appendFinancialHints(
+        noteBody: String,
+        incomingAccountHint: String,
+        vararg discardedSources: String
+    ): String {
+        val base = noteBody.trim()
+        val cardDigits = incomingAccountHint.trim().takeIf { it.isNotBlank() }
+            ?: discardedSources.firstNotNullOfOrNull { extractCardLast4FromNote(it) }.orEmpty()
+        val hintTag = if (cardDigits.isNotBlank() && !base.contains(cardDigits, ignoreCase = true)) {
+            "尾号$cardDigits"
+        } else {
+            ""
+        }
+        val orderNo = discardedSources.firstNotNullOfOrNull { src ->
+            ORDER_NO_IN_NOTE_REGEX.find(src)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
+        }.orEmpty()
+        val orderTag = if (orderNo.isNotBlank() && !base.contains(orderNo, ignoreCase = true)) {
+            "单号:$orderNo"
+        } else {
+            ""
+        }
+
+        val combined = buildString {
+            append(base)
             if (hintTag.isNotBlank() && !contains(hintTag)) {
-                append(" | ")
+                if (isNotEmpty()) append(" | ")
                 append(hintTag)
+            }
+            if (orderTag.isNotBlank() && !contains(orderTag)) {
+                if (isNotEmpty()) append(" | ")
+                append(orderTag)
             }
         }
         return if (combined.length <= 200) combined else combined.take(197) + "..."
+    }
+
+    private fun extractCardLast4FromNote(note: String): String {
+        if (note.isBlank()) return ""
+        return CARD_LAST4_CAPTURE_REGEX.find(note)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+    }
+
+    private fun hasSmsUrlOrDisclaimer(note: String): Boolean {
+        if (note.isBlank()) return false
+        val lower = note.lowercase(Locale.ROOT)
+        return RAW_SMS_URL_REGEX.containsMatchIn(lower) ||
+            lower.contains("记账金额以账单显示为准") ||
+            lower.contains("以账单显示为准") ||
+            lower.contains("点击查看详情") ||
+            lower.contains("详情请查")
+    }
+
+    private fun isRawSmsOrGenericNotifBoilerplate(note: String): Boolean {
+        val trimmed = note.trim()
+        if (trimmed.isEmpty()) return false
+        val lower = trimmed.lowercase(Locale.ROOT)
+        if (RAW_SMS_URL_REGEX.containsMatchIn(lower)) return true
+        if (RAW_SMS_OR_NOTIF_BOILERPLATE_KEYWORDS.any { lower.contains(it) }) return true
+        if (RAW_BANK_SMS_TEMPLATE_REGEX.containsMatchIn(trimmed)) return true
+        return RAW_GENERIC_PAYMENT_NOTIF_REGEX.containsMatchIn(trimmed)
+    }
+
+    private fun isGenericScreenBoilerplate(note: String): Boolean {
+        val trimmed = note.trim()
+        if (trimmed.isEmpty()) return false
+        val parts = trimmed.split(NOTE_BOILERPLATE_PART_SPLIT_REGEX)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return true
+        var hasScreenBoilerplate = false
+        for (part in parts) {
+            when {
+                isGenericScreenBoilerplateSegment(part) -> hasScreenBoilerplate = true
+                isPaymentHintOnlySegment(part) || ORDER_NO_IN_NOTE_REGEX.matches(part) -> Unit
+                else -> return false
+            }
+        }
+        return hasScreenBoilerplate
+    }
+
+    private fun isGenericScreenBoilerplateSegment(segment: String): Boolean {
+        val stripped = TRAILING_SEGMENT_AMOUNT_REGEX.replace(segment.trim(), "").trim()
+        if (stripped.isEmpty()) return true
+        val lower = stripped.lowercase(Locale.ROOT)
+        if (lower in GENERIC_SCREEN_EXACT_BOILERPLATE) return true
+        if (GENERIC_SCREEN_ORDER_SHELL_REGEX.matches(lower)) return true
+        return GENERIC_SCREEN_PROMO_CONTAINS.any { lower.contains(it) }
+    }
+
+    private fun isPaymentHintOnlySegment(segment: String): Boolean {
+        val trimmed = segment.trim()
+        if (trimmed.isEmpty()) return false
+        return CARD_LAST4_CAPTURE_REGEX.matches(trimmed) ||
+            PAYMENT_METHOD_SEGMENT_REGEX.matches(trimmed)
     }
 
     internal fun isMerchantCompatible(
@@ -941,18 +1218,112 @@ class CaptureDeduplicator(
             "(?:尾号|末四位|ending\\s+in|(?:信用|储蓄|借记|贷记|银行)卡(?:尾号)?|(?:账户|账号)(?:尾号)?)\\s*\\d{4}(?!\\d|\\.|元|块)",
             RegexOption.IGNORE_CASE
         )
+        private val CARD_LAST4_CAPTURE_REGEX = Regex(
+            "(?:尾号|末四位|ending\\s+in|(?:信用|储蓄|借记|贷记|银行)卡(?:尾号)?|(?:账户|账号)(?:尾号)?)\\s*[(（]?\\s*(\\d{4})\\s*[)）]?(?!\\d|\\.|元|块)",
+            RegexOption.IGNORE_CASE
+        )
         private val NOTE_PART_SPLIT_REGEX = Regex("\\s*(?:·|\\|)\\s*")
+        private val NOTE_BOILERPLATE_PART_SPLIT_REGEX = Regex("\\s*(?:·|\\||、|,|，|;|；)\\s*")
+        private val TRAILING_SEGMENT_AMOUNT_REGEX = Regex(
+            "\\s*(?:[¥￥$€£₩]\\s*[0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?|[0-9]+(?:\\.[0-9]{1,2})?\\s*元)$",
+            RegexOption.IGNORE_CASE
+        )
         private val CONCRETE_STORE_SUFFIX_REGEX = Regex("(?:旗舰店|专卖店|专营店|官方店|自营店|大药房|便利店|门店|店[)）]?)$")
+        private val NUMERIC_SMS_SENDER_REGEX = Regex("^\\+?\\d{4,15}$")
+
+        private val RAW_SMS_URL_REGEX = Regex(
+            "(?:https?://|www\\.|\\b(?:pf1|t|dwz|url|u|mrw)\\.cn/)",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val RAW_SMS_OR_NOTIF_BOILERPLATE_KEYWORDS = listOf(
+            "记账金额以账单显示为准", "以账单显示为准",
+            "点击查看详情", "详情请查", "详情请见", "详情请登录", "详情点击",
+            "交易提醒", "动账提醒", "消费提醒", "账户变动提醒",
+            "账单提醒", "支出提醒", "扣款提醒", "入账提醒", "余额变动提醒",
+            "您尾号", "您账户", "可用余额", "当前余额", "账户余额", "卡内余额", "卡上余额", "剩余余额",
+            "回td退订", "退订回"
+        )
+
+        private val RAW_BANK_SMS_TEMPLATE_REGEX = Regex(
+            "(?:【[^】]{2,16}(?:银行|信用卡|农信社|邮储)[^】]*】.*(?:消费|支出|扣款|入账|退款|转出|转入|尾号|信用卡|储蓄卡|借记卡)|(?:信用卡|储蓄卡|借记卡|贷记卡|银行卡|尾号)\\s*\\d{4}.*(?:消费|支出|扣款|入账|退款|转出|转入|交易).*(?:元|rmb|cny|usd|sgd|eur|gbp|jpy|hkd|\\d+(?:\\.\\d{1,2})?))",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val RAW_GENERIC_PAYMENT_NOTIF_REGEX = Regex(
+            "(?:^微信支付\\s*[:：]\\s*向|^微信支付(?:收款|凭证|通知)|^支付宝交易提醒|^(?:微信支付|支付宝|云闪付)?\\s*[:：]?\\s*(?:你向|您已向|您已成功向|向)\\s*.{1,32}?付款\\s*[¥￥$]?\\d)",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val GENERIC_SCREEN_EXACT_BOILERPLATE = setOf(
+            "在线支付", "在线付款", "在线下单", "线上支付", "线上付款",
+            "货到付款", "免密支付", "快捷支付", "扫码支付", "组合支付", "分期付款",
+            "白条支付", "京东支付", "微信支付", "支付宝支付", "银行卡支付", "信用卡支付", "零钱支付", "余额支付",
+            "支付成功", "付款成功", "下单成功", "交易成功", "交易完成", "支付完成", "付款完成",
+            "确认付款", "确认支付", "立即支付", "立即付款", "去支付", "去付款",
+            "付款详情", "收银台", "等待买家付款", "待付款", "查看订单",
+            "点击去查看订单详情", "查看订单详情", "去查看订单", "返回首页", "回到首页",
+            "继续购物", "完成", "稍等一下", "稍等一下...", "正在支付", "使用密码",
+            "购物车结算", "合并付款", "合并支付", "待付款订单", "待支付订单",
+            "商场订单", "平台订单", "购买商品", "商品购买", "默认商品", "未知商品", "暂无商品", "无商品",
+            "无可用优惠", "享优惠", "立即领取", "点击领百元券", "以旧换新", "摇一摇有优惠", "摇一摇"
+        )
+
+        private val GENERIC_SCREEN_PROMO_CONTAINS = listOf(
+            "点击领", "立即领取", "去领取", "免费领", "马上领", "一键领取",
+            "领百元券", "领神券", "领优惠券", "领券", "立减金", "百元券", "优惠券", "代金券", "红包雨",
+            "以旧换新", "本单可享", "最高补贴", "国家补贴", "政府补贴", "换新补贴",
+            "摇一摇有优惠", "摇一摇", "去看看", "去抽奖", "抽免单",
+            "猜你喜欢", "为你推荐", "看了又看", "百亿补贴精选",
+            "开通plus", "开通省钱卡", "省钱卡", "邀请好友", "分享领"
+        )
+
+        private val GENERIC_SCREEN_ORDER_SHELL_REGEX = Regex(
+            "^(?:拼多多|淘宝|天猫|淘宝闪购|京东|京东商城|京东自营|美团|美团外卖|饿了么|抖音|抖音商城|小红书|得物|唯品会|盒马|盒马鲜生|山姆|山姆会员商店|线上购物|网上购物|在线购物|网购|普通|默认)?(?:平台|商城)?(?:订单|商品|订单商品|消费|购物|结算)$",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val PAYMENT_METHOD_SEGMENT_REGEX = Regex(
+            "^(?:蚂蚁花呗|花呗支付|花呗|网商银行|余额宝|余利宝|支付宝余额|账户余额|微信零钱|零钱通|零钱|微众银行|支付宝|微信支付|微信|云闪付|(?:中国)?[\\u4e00-\\u9fa5]{2,8}银行)(?:储蓄卡|借记卡|信用卡|快捷支付|支付)?(?:\\s*[(（](?:尾号)?\\d{4}[)）])?$"
+        )
+
+        private val NATIVE_SHOPPING_PACKAGE_PLATFORMS: Map<String, String> = mapOf(
+            "com.xunmeng.pinduoduo" to "拼多多",
+            "com.taobao.taobao" to "淘宝",
+            "com.tmall.wireless" to "淘宝",
+            "com.taobao.idlefish" to "淘宝",
+            "com.jingdong.app.mall" to "京东",
+            "com.jd.jrapp" to "京东",
+            "com.sankuai.meituan" to "美团",
+            "com.sankuai.meituan.takeoutnew" to "美团",
+            "com.dianping.v1" to "美团",
+            "me.ele" to "饿了么",
+            "com.ss.android.ugc.aweme" to "抖音",
+            "com.ss.android.ugc.aweme.lite" to "抖音",
+            "com.xingin.xhs" to "小红书",
+            "com.shizhuang.duapp" to "得物",
+            "com.achievo.vipshop" to "唯品会",
+            "com.wudaokou.hippo" to "盒马",
+            "cn.samsclub.app" to "山姆"
+        )
 
         private val NON_PAYMENT_ORDER_PACKAGES = setOf(
             "com.xunmeng.pinduoduo",
             "com.taobao.taobao",
             "com.tmall.wireless",
+            "com.taobao.idlefish",
             "com.jingdong.app.mall",
             "com.sankuai.meituan",
             "com.sankuai.meituan.takeoutnew",
+            "com.dianping.v1",
             "me.ele",
-            "com.ss.android.ugc.aweme"
+            "com.ss.android.ugc.aweme",
+            "com.ss.android.ugc.aweme.lite",
+            "com.xingin.xhs",
+            "com.shizhuang.duapp",
+            "com.achievo.vipshop",
+            "com.wudaokou.hippo",
+            "cn.samsclub.app"
         )
 
         private val PAYMENT_WALLET_PACKAGES = setOf(
@@ -969,11 +1340,16 @@ class CaptureDeduplicator(
             "微信支付", "微信转账", "微信红包", "转账", "红包",
             "支付宝", "网上消费", "银联消费", "快捷支付", "消费", "刷卡消费",
             "拼多多平台商户", "淘宝平台商户", "天猫平台商户", "京东平台商户", "美团平台商户",
+            "抖音平台商户", "饿了么平台商户", "小红书平台商户", "得物平台商户", "唯品会平台商户",
+            "盒马平台商户", "山姆平台商户",
             "北京三快在线", "三快在线", "上海拉扎斯", "拉扎斯", "财付通",
             "上海寻梦信息技术", "寻梦信息技术", "浙江淘宝网络", "浙江天猫技术", "北京京东世纪信息",
             "合众易宝", "网银在线", "抖音支付",
+            "行吟信息", "识装",
             "淘宝闪购", "美团外卖",
-            "拼多多", "淘宝", "天猫", "京东", "美团", "饿了么", "抖音商城"
+            "拼多多", "淘宝", "天猫", "闲鱼", "京东", "美团", "大众点评", "饿了么",
+            "抖音", "抖音商城", "小红书", "小红书商城", "得物", "得物app",
+            "唯品会", "盒马", "盒马鲜生", "山姆", "山姆会员商店", "山姆会员店"
         )
 
         internal fun isGenericPlatformMerchant(raw: String): Boolean {
@@ -982,8 +1358,8 @@ class CaptureDeduplicator(
             return GENERIC_MERCHANTS.any { norm.contains(it, ignoreCase = true) }
         }
 
-        private val PLATFORM_MATCH_TAGS = setOf(
-            "拼多多", "淘宝", "天猫", "京东", "美团", "外卖", "网购"
+        private val PLATFORM_MATCH_TAGS = LocalRuleParser.SHOPPING_PLATFORM_TAGS + setOf(
+            "天猫", "外卖", "网购"
         )
 
         private val FALLBACK_CATCHALL_CATEGORY_NAMES = setOf(

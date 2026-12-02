@@ -313,7 +313,7 @@ class ScreenBillParser(
                     val discountMicros = extractDiscountAmountMicros(lines, fields)
                     val merchant = resolveMerchant(lines, fields, TransactionType.EXPENSE, snapshot.packageName)
                     val goodsSummary = extractCashierGoodsSummary(lines, fields)
-                    val isTakeout = pkgLower in TAKEOUT_PACKAGES || hasTakeoutCue(lines)
+                    val isTakeout = pkgLower in TAKEOUT_PACKAGES || hasTakeoutCue(snapshot.packageName, lines)
                     return PendingCheckoutContext(
                         sourcePackage = snapshot.packageName,
                         merchant = merchant,
@@ -361,7 +361,9 @@ class ScreenBillParser(
             val merchant = orderInfo.merchant.ifBlank {
                 resolveMerchant(lines, fields, TransactionType.EXPENSE, snapshot.packageName)
             }
-            val goodsSummary = orderInfo.goodsSummary.ifBlank { extractGoods(fields) }
+            val goodsSummary = cleanNonGenericGoodsSummary(
+                orderInfo.goodsSummary.ifBlank { extractGoods(fields) }
+            )
             val resolvedAmount = extractCheckoutAmount(
                 lines = lines,
                 normalizedLines = effectiveLines,
@@ -378,7 +380,7 @@ class ScreenBillParser(
             } else {
                 extractAccountHint("", summaryText)
             }
-            val isTakeout = pkgLower in TAKEOUT_PACKAGES || hasTakeoutCue(lines)
+            val isTakeout = pkgLower in TAKEOUT_PACKAGES || hasTakeoutCue(snapshot.packageName, lines)
 
             return PendingCheckoutContext(
                 sourcePackage = snapshot.packageName,
@@ -551,7 +553,7 @@ class ScreenBillParser(
         }
 
         val orderNo = extractOrderNo(fields)
-        val isTakeout = pkgLower in TAKEOUT_PACKAGES || hasTakeoutCue(lines)
+        val isTakeout = pkgLower in TAKEOUT_PACKAGES || hasTakeoutCue(snapshot.packageName, lines)
         val merchantHint: String
         val goodsHint: String
         if (isEcommerce && resolvedKind == ScreenPageKind.ORDER_DETAIL) {
@@ -559,10 +561,10 @@ class ScreenBillParser(
             merchantHint = orderInfo.merchant.ifBlank {
                 resolveMerchant(lines, fields, TransactionType.EXPENSE, snapshot.packageName)
             }
-            goodsHint = orderInfo.goodsSummary.ifBlank { extractGoods(fields) }
+            goodsHint = cleanNonGenericGoodsSummary(orderInfo.goodsSummary.ifBlank { extractGoods(fields) })
         } else {
             merchantHint = resolveMerchant(lines, fields, TransactionType.EXPENSE, snapshot.packageName)
-            goodsHint = extractGoods(fields)
+            goodsHint = cleanNonGenericGoodsSummary(extractGoods(fields))
         }
 
         val confirmedAmountMicros = if (resolvedKind == ScreenPageKind.ORDER_DETAIL) {
@@ -690,7 +692,7 @@ class ScreenBillParser(
             !isGenericCheckoutMerchant(pending.merchant) -> pending.merchant.trim()
             else -> signal.merchantHint.trim().ifBlank { pending.merchant.trim() }
         }
-        val goodsDesc = signal.goodsHint.trim().ifBlank { pending.goodsSummary.trim() }
+        val goodsDesc = choosePreferredGoodsSummary(pending.goodsSummary, signal.goodsHint)
         val orderNo = signal.orderNo.trim()
         val summaryText = signal.summaryText.ifBlank { buildSummaryText(snapshot.texts) }
 
@@ -735,13 +737,16 @@ class ScreenBillParser(
         val summaryLines = summaryText.split('\n').filter { it.isNotBlank() }
         val cleanSummary = buildCleanClassificationSummary(summaryLines, signal.pageKind, snapshot.packageName)
         val extraCategoryHints = if (isTakeout) "外卖" else ""
-        val categoryContext = listOf(merchant, goodsDesc, cleanSummary, extraCategoryHints)
-            .filter { it.isNotBlank() }
-            .joinToString(" ")
+        val categoryMerchant = normalizeTextForCategoryLookup(merchant)
+        val categoryContext = normalizeTextForCategoryLookup(
+            listOf(categoryMerchant, goodsDesc, cleanSummary, extraCategoryHints)
+                .filter { it.isNotBlank() }
+                .joinToString(" ")
+        )
         val defaultCategory = if (isTakeout) "外卖" else "其他支出"
         val resolvedCategory = localRuleParser.resolveCategory(
             type = TransactionType.EXPENSE,
-            merchant = merchant,
+            merchant = categoryMerchant,
             fullText = categoryContext,
             ruleDefaultCategoryName = defaultCategory,
             categories = categories
@@ -754,16 +759,6 @@ class ScreenBillParser(
             isEcommerceOrDeliveryPackage(pending.sourcePackage) -> pending.sourcePackage
             else -> snapshot.packageName
         }
-        val tagFullText = listOf(goodsDesc, cleanSummary, if (isTakeout) "外卖" else "")
-            .filter { it.isNotBlank() }
-            .joinToString(" ")
-        val autoTags = localRuleParser.inferAutoTags(
-            sourcePackage = tagSourcePackage,
-            merchant = merchant,
-            fullText = tagFullText,
-            categoryName = resolvedCategoryName,
-            currency = origCurrency
-        )
 
         val timestamp = snapshot.capturedAtMillis
         val dedupFingerprint = if (orderNo.isNotBlank()) {
@@ -790,6 +785,23 @@ class ScreenBillParser(
             baseNote.length + discountSuffix.length + 3 <= 140 -> "$baseNote · $discountSuffix"
             else -> baseNote
         }
+
+        val tagFullText = buildAutoTagContextText(
+            packageName = tagSourcePackage,
+            merchant = merchant,
+            rawMerchant = "",
+            goodsDesc = goodsDesc,
+            rawGoods = "",
+            note = note,
+            extraHints = if (isTakeout) listOf("外卖") else emptyList()
+        )
+        val autoTags = localRuleParser.inferAutoTags(
+            sourcePackage = tagSourcePackage,
+            merchant = merchant,
+            fullText = tagFullText,
+            categoryName = resolvedCategoryName,
+            currency = origCurrency
+        )
 
         val draft = ParsedBillDraft(
             type = TransactionType.EXPENSE,
@@ -989,10 +1001,11 @@ class ScreenBillParser(
         var merchant: String
         var goodsDesc: String
         var rawGoodsForTags = ""
+        var rawMerchantForTags = ""
         if (pageKind == ScreenPageKind.ORDER_DETAIL) {
             val orderInfo = extractOrderDetailMerchantAndGoods(lines, fields)
             merchant = orderInfo.merchant.ifBlank { resolveMerchant(lines, fields, txType, snapshot.packageName) }
-            goodsDesc = orderInfo.goodsSummary.ifBlank { extractGoods(fields) }
+            goodsDesc = cleanNonGenericGoodsSummary(orderInfo.goodsSummary.ifBlank { extractGoods(fields) })
         } else {
             val baseMerchant = resolveMerchant(lines, fields, txType, snapshot.packageName)
             val baseGoods = extractGoods(fields)
@@ -1002,6 +1015,7 @@ class ScreenBillParser(
                 baseGoods.isNotBlank() &&
                 isPlatformShellMerchant(baseMerchant)
             ) {
+                rawMerchantForTags = baseMerchant
                 val unpacked = unpackPlatformShellGoods(baseMerchant, baseGoods)
                 merchant = unpacked.first
                 goodsDesc = unpacked.second
@@ -1081,12 +1095,15 @@ class ScreenBillParser(
                 categories = categories
             )
         } else {
-            val categoryContext = listOf(merchant, goodsDesc, rawGoodsForTags, cleanSummary, extraCategoryHints.joinToString(" "))
-                .filter { it.isNotBlank() }
-                .joinToString(" ")
+            val categoryMerchant = normalizeTextForCategoryLookup(merchant)
+            val categoryContext = normalizeTextForCategoryLookup(
+                listOf(categoryMerchant, goodsDesc, rawGoodsForTags, cleanSummary, extraCategoryHints.joinToString(" "))
+                    .filter { it.isNotBlank() }
+                    .joinToString(" ")
+            )
             localRuleParser.resolveCategory(
                 type = txType,
-                merchant = merchant,
+                merchant = categoryMerchant,
                 fullText = categoryContext,
                 ruleDefaultCategoryName = defaultCat,
                 categories = categories
@@ -1098,10 +1115,26 @@ class ScreenBillParser(
             defaultCat
         }
 
+        val note = buildCompactNote(
+            goodsDesc = goodsDesc,
+            merchant = merchant,
+            paymentMethodText = paymentMethodText,
+            orderNo = orderNo,
+            isOrderDetail = pageKind == ScreenPageKind.ORDER_DETAIL
+        )
+
         val autoTags = localRuleParser.inferAutoTags(
             sourcePackage = snapshot.packageName,
             merchant = merchant,
-            fullText = listOf(rawGoodsForTags, goodsDesc, cleanSummary).filter { it.isNotBlank() }.joinToString(" "),
+            fullText = buildAutoTagContextText(
+                packageName = snapshot.packageName,
+                merchant = merchant,
+                rawMerchant = rawMerchantForTags,
+                goodsDesc = goodsDesc,
+                rawGoods = rawGoodsForTags,
+                note = note,
+                extraHints = extraCategoryHints
+            ),
             categoryName = resolvedCategoryName,
             currency = resolvedAmount.origCurrency
         )
@@ -1111,14 +1144,6 @@ class ScreenBillParser(
         } else {
             "SCREEN:${snapshot.packageName}:$txType:${resolvedAmount.origCurrency}:${resolvedAmount.origAmountMicros}:${timestamp / 60_000L}:$merchant"
         }
-
-        val note = buildCompactNote(
-            goodsDesc = goodsDesc,
-            merchant = merchant,
-            paymentMethodText = paymentMethodText,
-            orderNo = orderNo,
-            isOrderDetail = pageKind == ScreenPageKind.ORDER_DETAIL
-        )
 
         val parserUsed = when (pageKind) {
             ScreenPageKind.BILL_DETAIL -> "SCREEN_BILL_DETAIL"
@@ -1556,10 +1581,18 @@ class ScreenBillParser(
         )
         val resolvedCategoryName = resolvedCategory?.name ?: preferredDefaultCat
 
+        val note = buildCompactNote(
+            goodsDesc = goodsDesc,
+            merchant = merchant,
+            paymentMethodText = rawPaymentMethod,
+            orderNo = orderNo,
+            isOrderDetail = false
+        )
+
         val autoTags = localRuleParser.inferAutoTags(
             sourcePackage = snapshot.packageName,
             merchant = merchant,
-            fullText = listOf(goodsDesc, cleanSummary).filter { it.isNotBlank() }.joinToString(" "),
+            fullText = listOf(goodsDesc, note).filter { it.isNotBlank() }.distinct().joinToString(" "),
             categoryName = resolvedCategoryName,
             currency = origCurrency
         )
@@ -1569,14 +1602,6 @@ class ScreenBillParser(
         } else {
             "SCREEN:${snapshot.packageName}:$txType:$origCurrency:$amountMicros:${timestamp / 60_000L}:$merchant"
         }
-
-        val note = buildCompactNote(
-            goodsDesc = goodsDesc,
-            merchant = merchant,
-            paymentMethodText = rawPaymentMethod,
-            orderNo = orderNo,
-            isOrderDetail = false
-        )
 
         val draft = ParsedBillDraft(
             type = txType,
@@ -3075,7 +3100,16 @@ class ScreenBillParser(
             ETA_DELIVERY_ANCHOR_REGEX.containsMatchIn(line)
     }
 
-    private fun hasTakeoutCue(lines: List<String>): Boolean = hasTaobaoTakeoutCue(lines)
+    private fun hasTakeoutCue(packageName: String, lines: List<String>): Boolean {
+        val pkgLower = packageName.trim().lowercase(Locale.ROOT)
+        if (pkgLower in TAKEOUT_PACKAGES || pkgLower == PKG_TAOBAO || pkgLower == "com.sankuai.meituan") {
+            return hasTaobaoTakeoutCue(lines)
+        }
+        return lines.any { line ->
+            val lower = line.lowercase(Locale.ROOT)
+            lower.contains("外卖") || lower.contains("餐盒费") || lower.contains("淘宝闪购")
+        }
+    }
 
     private fun isChatOrServiceFeedContext(
         packageName: String,
@@ -3779,7 +3813,7 @@ class ScreenBillParser(
         lines: List<String>,
         fields: List<ExtractedField>
     ): String {
-        val fromField = extractGoods(fields)
+        val fromField = cleanNonGenericGoodsSummary(extractGoods(fields))
         if (fromField.isNotBlank()) return fromField
         for ((idx, line) in lines.withIndex()) {
             val trimmed = line.trim()
@@ -3787,8 +3821,8 @@ class ScreenBillParser(
             if (colonIdx > 0) {
                 val label = trimmed.substring(0, colonIdx).trim()
                 if (label == "订单信息" || label == "商品信息") {
-                    val value = trimmed.substring(colonIdx + 1).trim()
-                    if (value.isNotEmpty() && !isPlaceholderFieldValue(value)) return value
+                    val cleaned = cleanNonGenericGoodsSummary(trimmed.substring(colonIdx + 1).trim())
+                    if (cleaned.isNotEmpty()) return cleaned
                 }
             } else if (trimmed == "订单信息" || trimmed == "商品信息") {
                 val next = lines.getOrNull(idx + 1)?.trim().orEmpty()
@@ -3797,9 +3831,12 @@ class ScreenBillParser(
                     !isStrictFieldLabelLine(next) &&
                     !isStandaloneAmountLine(next) &&
                     !isStandalonePaymentInstrumentLine(next) &&
-                    !isNonMerchantUiText(next.lowercase(Locale.ROOT))
+                    !isNonMerchantUiText(next.lowercase(Locale.ROOT)) &&
+                    !isOrderNoiseWord(next.lowercase(Locale.ROOT)) &&
+                    !ORDER_ADDRESS_OR_LOGISTICS_REGEX.containsMatchIn(next)
                 ) {
-                    return next
+                    val cleaned = cleanNonGenericGoodsSummary(next)
+                    if (cleaned.isNotEmpty()) return cleaned
                 }
             }
         }
@@ -4761,32 +4798,45 @@ class ScreenBillParser(
         return deferredShellMerchant
     }
 
-    private fun isNonMerchantUiText(lower: String): Boolean =
-        lower in UI_STOP_WORDS ||
-            lower in PLACEHOLDER_FIELD_VALUES ||
-            PLACEHOLDER_FIELD_PREFIXES.any { lower.startsWith(it) } ||
-            UI_STOP_PREFIXES.any { lower.startsWith(it) } ||
-            PAY_SUCCESS_PHRASES.any { lower == it } ||
-            IGNORED_STATUS_KEYWORDS.any { lower == it } ||
-            ORDER_PAID_STATUS_KEYWORDS.any {
-                lower == it || lower.startsWith("$it ") || lower.startsWith("$it，") ||
-                    lower.startsWith("$it!") || lower.startsWith("$it！")
-            } ||
-            COMPLETION_FULFILLMENT_KEYWORDS.any {
-                lower == it || lower.startsWith("$it ") || lower.startsWith("$it，")
-            } ||
-            ETA_DELIVERY_ANCHOR_REGEX.containsMatchIn(lower) ||
-            isStandaloneCartIconLine(lower) ||
-            isMarketingOrPromoNoiseLine(lower)
-
-    private fun isMarketingOrPromoNoiseLine(lower: String): Boolean {
+    private fun isNonMerchantUiText(lower: String): Boolean {
         val normalized = lower.trim()
-        if (normalized.isEmpty()) return false
-        if (MARKETING_PROMO_CONTAINS_KEYWORDS.any { normalized.contains(it) }) return true
-        return MARKETING_SHORT_CTA_BUTTONS.any { btn ->
-            normalized == btn || (normalized.length <= 10 && normalized.startsWith(btn))
+        if (normalized.isEmpty()) return true
+        return normalized in UI_STOP_WORDS ||
+            normalized in PLACEHOLDER_FIELD_VALUES ||
+            PLACEHOLDER_FIELD_PREFIXES.any { normalized.startsWith(it) } ||
+            UI_STOP_PREFIXES.any { normalized.startsWith(it) } ||
+            PAY_SUCCESS_PHRASES.any { normalized == it } ||
+            IGNORED_STATUS_KEYWORDS.any { normalized == it } ||
+            matchesPaidOrFulfillmentPrefix(normalized, includeExclamation = true) ||
+            COMPLETION_FULFILLMENT_KEYWORDS.any {
+                normalized == it || normalized.startsWith("$it ") || normalized.startsWith("$it，")
+            } ||
+            ETA_DELIVERY_ANCHOR_REGEX.containsMatchIn(normalized) ||
+            isStandaloneCartIconLine(normalized) ||
+            isMarketingOrPromoNoiseLine(normalized)
+    }
+
+    private fun isOrderNoiseWord(lower: String): Boolean {
+        val normalized = lower.trim()
+        if (normalized.isEmpty()) return true
+        return ORDER_NOISE_UI_WORDS.any {
+            normalized == it || normalized.startsWith("$it ") || normalized.endsWith(it)
         }
     }
+
+    private fun matchesPaidOrFulfillmentPrefix(lower: String, includeExclamation: Boolean): Boolean =
+        ORDER_PAID_STATUS_KEYWORDS.any { kw ->
+            lower == kw ||
+                lower.startsWith("$kw ") ||
+                lower.startsWith("$kw，") ||
+                lower.startsWith("$kw,") ||
+                lower.startsWith("$kw(") ||
+                lower.startsWith("$kw（") ||
+                (includeExclamation && (lower.startsWith("$kw!") || lower.startsWith("$kw！")))
+        }
+
+    private fun isMarketingOrPromoNoiseLine(lower: String): Boolean =
+        isMarketingOrPromoNoiseLineStatic(lower)
 
     private data class OrderDetailExtractedInfo(
         val merchant: String,
@@ -4799,21 +4849,35 @@ class ScreenBillParser(
     ): OrderDetailExtractedInfo {
         var merchant = ""
         var merchantLineIndex = -1
+        var fallbackPlatformShell: Pair<Int, String>? = null
 
         val explicitMerchant = fields
             .filter { it.key == FieldKey.MERCHANT }
             .mapNotNull { cleanOrderStoreName(it.value) }
-            .firstOrNull { !isGenericChannelMerchant(it) }
+            .firstOrNull { !isGenericChannelMerchant(it) && !isPlatformShellMerchant(it) }
         if (!explicitMerchant.isNullOrBlank()) {
             merchant = explicitMerchant
             merchantLineIndex = fields.firstOrNull { it.key == FieldKey.MERCHANT }?.lineIndex ?: -1
         }
 
         if (merchant.isBlank()) {
+            var skipNextAddressOrTracking = false
             for ((index, rawLine) in lines.withIndex()) {
                 val trimmed = rawLine.trim()
                 if (trimmed.isEmpty()) continue
                 if (isOrderMetadataBoundaryLine(trimmed)) break
+                if (isStandaloneAddressOrTrackingLabel(trimmed)) {
+                    skipNextAddressOrTracking = true
+                    continue
+                }
+                if (skipNextAddressOrTracking) {
+                    skipNextAddressOrTracking = false
+                    if (looksLikeStandaloneAddressOrTrackingValue(trimmed)) continue
+                }
+                val shellCandidate = extractPlatformShellLineIfApplicable(trimmed)
+                if (shellCandidate != null && fallbackPlatformShell == null) {
+                    fallbackPlatformShell = index to shellCandidate
+                }
                 if (isIgnoredOrderCandidateLine(trimmed)) continue
 
                 val hasStoreCue = trimmed.endsWith(">") ||
@@ -4832,25 +4896,58 @@ class ScreenBillParser(
         }
 
         if (merchant.isBlank()) {
+            var skipNextAddressOrTracking = false
+            val nonIgnoredCandidates = mutableListOf<Pair<Int, String>>()
             for ((index, rawLine) in lines.withIndex()) {
                 val trimmed = rawLine.trim()
                 if (trimmed.isEmpty()) continue
                 if (isOrderMetadataBoundaryLine(trimmed)) break
+                if (isStandaloneAddressOrTrackingLabel(trimmed)) {
+                    skipNextAddressOrTracking = true
+                    continue
+                }
+                if (skipNextAddressOrTracking) {
+                    skipNextAddressOrTracking = false
+                    if (looksLikeStandaloneAddressOrTrackingValue(trimmed)) continue
+                }
                 if (isIgnoredOrderCandidateLine(trimmed)) continue
-                if (ORDER_QTY_ONLY_REGEX.matches(trimmed) || ORDER_SKU_PREFIX_REGEX.containsMatchIn(trimmed)) continue
-
+                if (ORDER_QTY_ONLY_REGEX.matches(trimmed) ||
+                    ORDER_SKU_PREFIX_REGEX.containsMatchIn(trimmed) ||
+                    PURE_TRACKING_OR_ORDER_CODE_REGEX.matches(trimmed)
+                ) {
+                    continue
+                }
                 val cleaned = cleanOrderStoreName(trimmed)
                 if (!cleaned.isNullOrBlank() && cleaned.length <= 28) {
-                    merchant = cleaned
-                    merchantLineIndex = index
-                    break
+                    nonIgnoredCandidates.add(index to cleaned)
                 }
+            }
+
+            val firstCandidate = nonIgnoredCandidates.firstOrNull()
+            if (firstCandidate != null) {
+                val (firstIdx, firstText) = firstCandidate
+                val firstRaw = lines[firstIdx].trim()
+                val treatFirstAsProduct = fallbackPlatformShell != null && (
+                    looksLikeOrderProductLine(firstRaw, lines, firstIdx) ||
+                        (nonIgnoredCandidates.size == 1 && !hasCommercialEntityCue(firstText))
+                    )
+                if (treatFirstAsProduct) {
+                    merchant = fallbackPlatformShell!!.second
+                    merchantLineIndex = fallbackPlatformShell.first
+                } else {
+                    merchant = firstText
+                    merchantLineIndex = firstIdx
+                }
+            } else if (fallbackPlatformShell != null) {
+                merchant = fallbackPlatformShell.second
+                merchantLineIndex = fallbackPlatformShell.first
             }
         }
 
         val itemEntries = mutableListOf<String>()
         var lastItemHasQtyOrPrice = false
         val startIdx = if (merchantLineIndex >= 0) merchantLineIndex + 1 else 0
+        var skipNextAddressOrTracking = false
 
         for (index in startIdx until lines.size) {
             val trimmed = lines[index].trim()
@@ -4860,15 +4957,44 @@ class ScreenBillParser(
                 if (itemEntries.isNotEmpty()) lastItemHasQtyOrPrice = true
                 continue
             }
-            if (isIgnoredOrderCandidateLine(trimmed)) continue
+            if (isStandaloneAddressOrTrackingLabel(trimmed)) {
+                skipNextAddressOrTracking = true
+                continue
+            }
+            if (skipNextAddressOrTracking) {
+                skipNextAddressOrTracking = false
+                if (looksLikeStandaloneAddressOrTrackingValue(trimmed)) continue
+            }
 
-            val cleanedItem = trimmed
+            if (ORDER_QTY_ONLY_REGEX.matches(trimmed)) {
+                if (itemEntries.isNotEmpty()) {
+                    itemEntries[itemEntries.lastIndex] = "${itemEntries.last()} $trimmed"
+                    lastItemHasQtyOrPrice = true
+                }
+                continue
+            }
+
+            if (isOrderCandidateHardExcluded(trimmed, checkNoiseAmount = false)) continue
+
+            val rawWithoutPrice = trimmed
                 .replace(TRAILING_ITEM_PRICE_REGEX, "")
                 .replace(WHITESPACE_RUN_REGEX, " ")
                 .replace(ORDER_ITEM_EDGE_PUNCT_REGEX, "")
                 .trim()
+            if (rawWithoutPrice.isEmpty()) continue
+
+            val cleanedItem = if (ORDER_SKU_PREFIX_REGEX.containsMatchIn(rawWithoutPrice)) {
+                rawWithoutPrice
+            } else {
+                sanitizeGoodsSummaryText(rawWithoutPrice)
+            }
             if (cleanedItem.length < 2 || !cleanedItem.any { it.isLetterOrDigit() }) continue
             if (merchant.isNotBlank() && cleanedItem.equals(merchant, ignoreCase = true)) continue
+            if (!ORDER_SKU_PREFIX_REGEX.containsMatchIn(cleanedItem) &&
+                (isIgnoredOrderCandidateLine(cleanedItem) || isGenericGoodsPlaceholder(cleanedItem))
+            ) {
+                continue
+            }
 
             if (ORDER_QTY_ONLY_REGEX.matches(cleanedItem)) {
                 if (itemEntries.isNotEmpty()) {
@@ -4909,13 +5035,71 @@ class ScreenBillParser(
             }
         }
 
-        val fallbackGoods = extractGoods(fields)
+        val fallbackGoods = cleanNonGenericGoodsSummary(extractGoods(fields))
         val goodsSummary = when {
-            itemEntries.isNotEmpty() -> itemEntries.joinToString("、").take(110)
+            itemEntries.isNotEmpty() -> cleanNonGenericGoodsSummary(itemEntries.joinToString("、").take(110))
             else -> fallbackGoods
         }
         return OrderDetailExtractedInfo(merchant = merchant, goodsSummary = goodsSummary)
     }
+
+    private fun isStandaloneAddressOrTrackingLabel(trimmed: String): Boolean {
+        val normalized = trimmed.trim().trimEnd(':', '：', ' ').lowercase(Locale.ROOT)
+        return normalized in STANDALONE_ADDRESS_OR_TRACKING_LABELS
+    }
+
+    private fun looksLikeStandaloneAddressOrTrackingValue(trimmed: String): Boolean {
+        if (PURE_TRACKING_OR_ORDER_CODE_REGEX.matches(trimmed)) return true
+        if (ORDER_ADDRESS_OR_LOGISTICS_REGEX.containsMatchIn(trimmed) && !STORE_NAME_SUFFIX_REGEX.containsMatchIn(trimmed)) {
+            return true
+        }
+        return CHINESE_ADDRESS_FALLBACK_REGEX.containsMatchIn(trimmed) && !STORE_NAME_SUFFIX_REGEX.containsMatchIn(trimmed)
+    }
+
+    private fun extractPlatformShellLineIfApplicable(trimmed: String): String? {
+        val cleanChevrons = trimmed.replace(Regex("[>›＞»]+\\s*$"), "").trim()
+        val lower = cleanChevrons.lowercase(Locale.ROOT)
+        if (lower in ORDER_PLATFORM_SHELL_LINES) {
+            return cleanChevrons
+        }
+        return null
+    }
+
+    private fun looksLikeOrderProductLine(trimmed: String, lines: List<String>, lineIndex: Int): Boolean {
+        if (ITEM_QTY_SUFFIX_REGEX.containsMatchIn(trimmed) ||
+            ORDER_PRODUCT_UNIT_REGEX.containsMatchIn(trimmed)
+        ) {
+            return true
+        }
+        val next = lines.getOrNull(lineIndex + 1)?.trim().orEmpty()
+        return next.isNotEmpty() &&
+            (ORDER_QTY_ONLY_REGEX.matches(next) || ORDER_SKU_PREFIX_REGEX.containsMatchIn(next))
+    }
+
+    private fun isOrderCandidateHardExcluded(line: String, checkNoiseAmount: Boolean = true): Boolean {
+        if (isStrictFieldLabelLine(line) && !line.startsWith("商品") && !line.startsWith("店铺") && !line.startsWith("商家")) {
+            return true
+        }
+        if (matchFieldKey(line) == FieldKey.IGNORED_AMOUNT) return true
+        if (isMixedPaymentBreakdownLine(line)) return true
+        if (containsNoiseAmountKeyword(line) && (checkNoiseAmount || hasDecimalOrSymbolAmount(line))) {
+            return true
+        }
+        if (isStandaloneAmountLine(line) || AMOUNT_ONLY_LINE_REGEX.matches(line.replace(" ", ""))) return true
+        if (FULL_DATETIME_REGEX.containsMatchIn(line) || MONTH_DAY_TIME_REGEX.containsMatchIn(line) ||
+            TIME_ONLY_STRIP_REGEX.matches(line.trim())
+        ) {
+            return true
+        }
+        val trimmed = line.trim()
+        if (PURE_TRACKING_OR_ORDER_CODE_REGEX.matches(trimmed)) return true
+        if (ORDER_ADDRESS_OR_LOGISTICS_REGEX.containsMatchIn(trimmed) && !STORE_NAME_SUFFIX_REGEX.containsMatchIn(trimmed)) return true
+        if (MASKED_PHONE_REGEX.containsMatchIn(trimmed)) return true
+        return false
+    }
+
+    private fun normalizeTextForCategoryLookup(text: String): String =
+        text.replace(SAMS_CLUB_CATEGORY_ALIAS_REGEX, "山姆")
 
     private fun isOrderMetadataBoundaryLine(line: String): Boolean {
         val trimmed = line.trim()
@@ -4945,17 +5129,7 @@ class ScreenBillParser(
     }
 
     private fun isIgnoredOrderCandidateLine(line: String): Boolean {
-        if (isStrictFieldLabelLine(line) && !line.startsWith("商品") && !line.startsWith("店铺") && !line.startsWith("商家")) {
-            return true
-        }
-        if (matchFieldKey(line) == FieldKey.IGNORED_AMOUNT) return true
-        if (containsNoiseAmountKeyword(line) || isMixedPaymentBreakdownLine(line)) return true
-        if (isStandaloneAmountLine(line) || AMOUNT_ONLY_LINE_REGEX.matches(line.replace(" ", ""))) return true
-        if (FULL_DATETIME_REGEX.containsMatchIn(line) || MONTH_DAY_TIME_REGEX.containsMatchIn(line) ||
-            TIME_ONLY_STRIP_REGEX.matches(line.trim())
-        ) {
-            return true
-        }
+        if (isOrderCandidateHardExcluded(line)) return true
         val trimmed = line.trim()
         val lower = trimmed.lowercase(Locale.ROOT)
         if (isNonMerchantUiText(lower) ||
@@ -4965,31 +5139,21 @@ class ScreenBillParser(
         ) {
             return true
         }
-        if (ORDER_NOISE_UI_WORDS.any { lower == it || lower.startsWith("$it ") || lower.endsWith(it) }) return true
-        val trimmedNoAmount = trimmed.replace(TRAILING_GLUED_AMOUNT_REGEX, "").trim()
+        if (isOrderNoiseWord(lower)) return true
+        val trimmedNoAmount = stripTrailingGluedOrParenAmount(trimmed)
         if (trimmedNoAmount.isNotEmpty() && trimmedNoAmount != trimmed) {
             val lowerNoAmount = trimmedNoAmount.lowercase(Locale.ROOT)
             if (isNonMerchantUiText(lowerNoAmount) ||
                 isMarketingOrPromoNoiseLine(lowerNoAmount) ||
-                ORDER_NOISE_UI_WORDS.any {
-                    lowerNoAmount == it || lowerNoAmount.startsWith("$it ") || lowerNoAmount.endsWith(it)
-                }
+                isOrderNoiseWord(lowerNoAmount)
             ) {
                 return true
             }
         }
         val lowerNoChevron = lower.trimEnd('>', '›', '＞', '»', ' ')
-        if (ORDER_PAID_STATUS_KEYWORDS.any {
-                lowerNoChevron == it ||
-                    lowerNoChevron.startsWith("$it ") ||
-                    lowerNoChevron.startsWith("$it，") ||
-                    lowerNoChevron.startsWith("$it,")
-            }
-        ) {
+        if (matchesPaidOrFulfillmentPrefix(lowerNoChevron, includeExclamation = true)) {
             return true
         }
-        if (ORDER_ADDRESS_OR_LOGISTICS_REGEX.containsMatchIn(line) && !STORE_NAME_SUFFIX_REGEX.containsMatchIn(line)) return true
-        if (MASKED_PHONE_REGEX.containsMatchIn(line)) return true
         return false
     }
 
@@ -5054,20 +5218,30 @@ class ScreenBillParser(
             combined.contains("美团") || combined.contains("三快在线") -> "美团"
             combined.contains("饿了么") || combined.contains("拉扎斯") -> "饿了么"
             combined.contains("抖音") || combined.contains("合众易宝") -> "抖音"
+            combined.contains("小红书") || combined.contains("行吟信息") -> "小红书"
+            combined.contains("得物") || combined.contains("识装信息") -> "得物"
+            combined.contains("唯品会") -> "唯品会"
+            combined.contains("盒马") -> "盒马"
+            combined.contains("山姆") -> "山姆"
             else -> ""
         }
     }
+
+    private fun stripTrailingGluedOrParenAmount(text: String): String = text
+        .replace(TRAILING_PAREN_AMOUNT_REGEX, "")
+        .replace(TRAILING_GLUED_AMOUNT_REGEX, "")
+        .replace(Regex("[：:，,。\\-—>›＞\\s]+$"), "")
+        .trim()
 
     private fun cleanMerchantCandidate(raw: String): String? {
         var s = raw.trim()
         if (s.isEmpty()) return null
         if (isStrictFieldLabel(s) || isPlaceholderFieldValue(s)) return null
 
-        // 在剥离“向/给/在/付款/转账”等前后缀之前先检查原始文本，避免“在浏览器打开”等系统 UI 文案绕过停用词表
+        // 在剥离“向/给/在/付款/转账”等前后缀之前先检查原始文本，避免“在浏览器打开”或“在线支付：¥0”等绕过停用词表
         if (isNonMerchantUiText(s.lowercase(Locale.ROOT))) return null
 
-        // 若行尾粘连金额（如“逸民超市（两江名居桶装水）已收款¥16.00”），先剥离尾部粘连金额再做状态剥离
-        val withoutTrailingAmount = s.replace(TRAILING_GLUED_AMOUNT_REGEX, "").trim()
+        val withoutTrailingAmount = stripTrailingGluedOrParenAmount(s)
         if (withoutTrailingAmount.isNotEmpty() && withoutTrailingAmount != s) {
             s = withoutTrailingAmount
             if (isStrictFieldLabel(s) || isPlaceholderFieldValue(s)) return null
@@ -5084,7 +5258,6 @@ class ScreenBillParser(
             if (inner.isNotEmpty()) s = inner
         }
 
-        val beforeActionStrip = s
         s = s.replace(MERCHANT_ACTION_PREFIX_REGEX, "")
         repeat(2) {
             s = s.replace(MERCHANT_ACTION_SUFFIX_REGEX, "")
@@ -5097,13 +5270,13 @@ class ScreenBillParser(
             s = withoutMaskedRealName
         }
 
-        if (s != beforeActionStrip && s.length < 2) return null
-        if (s.isEmpty() || s.length > 40) return null
+        if (s.length < 2 || s.length > 40) return null
         if (isStrictFieldLabel(s) || isPlaceholderFieldValue(s)) return null
 
         val lower = s.lowercase(Locale.ROOT)
         if (isNonMerchantUiText(lower)) return null
-        if (PURE_NUMBER_OR_CARD_REGEX.matches(s)) return null
+        if (ORDER_ADDRESS_OR_LOGISTICS_REGEX.containsMatchIn(s) && !STORE_NAME_SUFFIX_REGEX.containsMatchIn(s)) return null
+        if (PURE_NUMBER_OR_CARD_REGEX.matches(s) || PURE_TRACKING_OR_ORDER_CODE_REGEX.matches(s)) return null
         if (AMOUNT_ONLY_LINE_REGEX.matches(s.replace(" ", ""))) return null
         if (FULL_DATETIME_REGEX.containsMatchIn(s) || MONTH_DAY_TIME_REGEX.containsMatchIn(s)) return null
         return s
@@ -5200,6 +5373,9 @@ class ScreenBillParser(
             lower in CHROME_NOISE_LINES ||
                 BILL_PROMO_AND_DISCLAIMER_REGEX.containsMatchIn(trimmed) ||
                 DISCOUNT_BREAKDOWN_CLASSIFY_NOISE_REGEX.containsMatchIn(trimmed) ||
+                isMarketingOrPromoNoiseLine(lower) ||
+                (ORDER_ADDRESS_OR_LOGISTICS_REGEX.containsMatchIn(trimmed) && !STORE_NAME_SUFFIX_REGEX.containsMatchIn(trimmed)) ||
+                MASKED_PHONE_REGEX.containsMatchIn(trimmed) ||
                 (pageKind == ScreenPageKind.PAY_SUCCESS && promoNoiseRegex.containsMatchIn(trimmed))
         }
         val joined = filtered.joinToString("\n")
@@ -5213,11 +5389,12 @@ class ScreenBillParser(
         orderNo: String,
         isOrderDetail: Boolean = false
     ): String {
+        val cleanGoods = cleanNonGenericGoodsSummary(goodsDesc)
         val maxGoodsLen = if (isOrderDetail) 96 else 48
         val maxTotalLen = if (isOrderDetail) 140 else 96
         val parts = buildList {
-            if (goodsDesc.isNotBlank() && !goodsDesc.equals(merchant, ignoreCase = true)) {
-                add(goodsDesc.take(maxGoodsLen))
+            if (cleanGoods.isNotBlank() && !cleanGoods.equals(merchant, ignoreCase = true)) {
+                add(cleanGoods.take(maxGoodsLen))
             }
             if (paymentMethodText.isNotBlank()) {
                 add(paymentMethodText.take(28))
@@ -5228,6 +5405,46 @@ class ScreenBillParser(
         }
         val joined = parts.joinToString(" · ")
         return if (joined.length <= maxTotalLen) joined else joined.take(maxTotalLen - 3) + "..."
+    }
+
+    private fun buildAutoTagContextText(
+        packageName: String,
+        merchant: String,
+        rawMerchant: String,
+        goodsDesc: String,
+        rawGoods: String,
+        note: String,
+        extraHints: List<String>
+    ): String {
+        val pkgLower = packageName.trim().lowercase(Locale.ROOT)
+        val cleanRawGoods = sanitizeGoodsSummaryText(rawGoods)
+            .takeUnless {
+                it.isBlank() ||
+                    isMarketingOrPromoNoiseLine(it.lowercase(Locale.ROOT)) ||
+                    ORDER_ADDRESS_OR_LOGISTICS_REGEX.containsMatchIn(it)
+            }
+            .orEmpty()
+        val cleanGoods = cleanNonGenericGoodsSummary(goodsDesc)
+        val phoneWalletTransitCue = if (
+            pkgLower in PHONE_WALLET_PACKAGES &&
+            extraHints.contains("地铁公交")
+        ) {
+            "刷卡 扣费"
+        } else {
+            ""
+        }
+        return listOf(
+            merchant.trim(),
+            rawMerchant.trim(),
+            cleanGoods,
+            cleanRawGoods,
+            note.trim(),
+            extraHints.joinToString(" "),
+            phoneWalletTransitCue
+        )
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString(" ")
     }
 
     companion object {
@@ -5249,6 +5466,11 @@ class ScreenBillParser(
             "com.sankuai.meituan.takeoutnew",
             "me.ele",
             "com.ss.android.ugc.aweme",
+            "com.xingin.xhs",
+            "com.shizhuang.duapp",
+            "com.achievo.vipshop",
+            "com.wudaokou.hippo",
+            "cn.samsclub.app",
             // 手机钱包与 NFC 交通卡服务
             "com.miui.tsmclient",
             "com.mipay.wallet",
@@ -5332,12 +5554,227 @@ class ScreenBillParser(
             packageName.trim().lowercase(Locale.ROOT) in ECOMMERCE_AND_DELIVERY_PACKAGES
 
         internal fun isGenericCheckoutMerchant(merchant: String): Boolean {
-            val lower = merchant.trim().lowercase(Locale.ROOT)
-            if (lower.isEmpty()) return true
+            val trimmed = merchant.trim()
+            val lower = trimmed.lowercase(Locale.ROOT)
+            if (lower.length < 2) return true
             if (lower in GENERIC_CHANNEL_MERCHANTS) return true
             if (lower in TAOBAO_SHELL_MERCHANTS_FOR_HERO) return true
             if (lower in PLATFORM_SHELL_MERCHANTS) return true
-            return PLATFORM_SHELL_SUBSTRINGS.any { lower.contains(it) }
+            if (PLATFORM_SHELL_SUBSTRINGS.any { lower.contains(it) }) return true
+            if (lower in UI_STOP_WORDS || lower in ORDER_NOISE_UI_WORDS) return true
+            return isMarketingOrPromoNoiseLineStatic(lower)
+        }
+
+        internal fun isGenericGoodsPlaceholder(goods: String): Boolean {
+            val trimmed = goods.trim()
+            if (trimmed.isEmpty()) return true
+            val collapsed = trimmed
+                .replace(WHITESPACE_RUN_REGEX, " ")
+                .replace(ORDER_ITEM_EDGE_PUNCT_REGEX, "")
+                .trim()
+            if (collapsed.isEmpty() || !collapsed.any { it.isLetterOrDigit() }) return true
+
+            val lower = collapsed.lowercase(Locale.ROOT)
+            if (lower in PLACEHOLDER_FIELD_VALUES ||
+                PLACEHOLDER_FIELD_PREFIXES.any { lower.startsWith(it) } ||
+                lower in GENERIC_GOODS_EXACT_PLACEHOLDERS ||
+                lower in UI_STOP_WORDS ||
+                lower in GENERIC_CHANNEL_MERCHANTS ||
+                lower in ORDER_NOISE_UI_WORDS
+            ) {
+                return true
+            }
+            if (isPureOrderOrNumberPlaceholder(collapsed)) return true
+            if (isMarketingOrPromoNoiseLineStatic(lower) ||
+                (ORDER_ADDRESS_OR_LOGISTICS_REGEX.containsMatchIn(collapsed) && !STORE_NAME_SUFFIX_REGEX.containsMatchIn(collapsed))
+            ) {
+                return true
+            }
+
+            val withoutAmount = collapsed
+                .replace(TRAILING_PAREN_AMOUNT_REGEX, "")
+                .replace(TRAILING_GLUED_AMOUNT_REGEX, "")
+                .replace(ORDER_ITEM_EDGE_PUNCT_REGEX, "")
+                .trim()
+            if (withoutAmount.isEmpty()) return true
+            val lowerNoAmount = withoutAmount.lowercase(Locale.ROOT)
+            if (lowerNoAmount != lower && (
+                    lowerNoAmount in GENERIC_GOODS_EXACT_PLACEHOLDERS ||
+                        lowerNoAmount in UI_STOP_WORDS ||
+                        lowerNoAmount in GENERIC_CHANNEL_MERCHANTS ||
+                        lowerNoAmount in ORDER_NOISE_UI_WORDS ||
+                        isMarketingOrPromoNoiseLineStatic(lowerNoAmount)
+                    )
+            ) {
+                return true
+            }
+
+            var strippedShell = withoutAmount
+            repeat(2) {
+                strippedShell = strippedShell.replace(PLATFORM_GOODS_PREFIX_REGEX, "").trim()
+                strippedShell = strippedShell.replace(PLATFORM_GOODS_ORDER_ID_PREFIX_REGEX, "").trim()
+            }
+            strippedShell = strippedShell.replace(ORDER_ITEM_EDGE_PUNCT_REGEX, "").trim()
+            if (strippedShell.isEmpty() || isPureOrderOrNumberPlaceholder(strippedShell)) return true
+
+            if (GENERIC_GOODS_SHELL_REGEX.matches(lowerNoAmount)) return true
+
+            val segments = collapsed.split(GOODS_SEGMENT_SPLIT_REGEX)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            if (segments.size > 1 && segments.all { isSingleSegmentGenericOrNoise(it) }) {
+                return true
+            }
+            return false
+        }
+
+        internal fun choosePreferredGoodsSummary(existing: String, incoming: String): String {
+            val cleanExisting = cleanNonGenericGoodsSummary(existing)
+            val cleanIncoming = cleanNonGenericGoodsSummary(incoming)
+            return when {
+                cleanExisting.isNotEmpty() && cleanIncoming.isNotEmpty() ->
+                    pickMoreInformativeGoods(cleanExisting, cleanIncoming)
+                cleanIncoming.isNotEmpty() -> cleanIncoming
+                cleanExisting.isNotEmpty() -> cleanExisting
+                else -> ""
+            }
+        }
+
+        private fun cleanNonGenericGoodsSummary(raw: String): String {
+            val sanitized = sanitizeGoodsSummaryText(raw)
+            if (sanitized.isEmpty() || isGenericGoodsPlaceholder(sanitized)) return ""
+            return sanitized
+        }
+
+        private fun sanitizeGoodsSummaryText(raw: String): String {
+            var cleaned = raw
+                .replace(WHITESPACE_RUN_REGEX, " ")
+                .replace(ORDER_ITEM_EDGE_PUNCT_REGEX, "")
+                .trim()
+            if (cleaned.isEmpty()) return ""
+
+            cleaned = BRACKETED_PROMO_BADGE_REGEX.replace(cleaned) { match ->
+                val inner = match.groupValues[1].trim()
+                if (isPromoOrServiceBadgeContent(inner)) " " else match.value
+            }
+            cleaned = TRAILING_PAREN_PROMO_BADGE_REGEX.replace(cleaned) { match ->
+                val inner = match.groupValues[1].trim()
+                if (isPromoOrServiceBadgeContent(inner)) "" else match.value
+            }
+            cleaned = cleaned.replace(WHITESPACE_RUN_REGEX, " ").replace(ORDER_ITEM_EDGE_PUNCT_REGEX, "").trim()
+
+            repeat(3) {
+                val next = cleaned
+                    .replace(LEADING_PROMO_BADGE_REGEX, "")
+                    .replace(TRAILING_PROMO_BADGE_REGEX, "")
+                    .replace(WHITESPACE_RUN_REGEX, " ")
+                    .replace(ORDER_ITEM_EDGE_PUNCT_REGEX, "")
+                    .trim()
+                if (next == cleaned) return@repeat
+                cleaned = next
+            }
+            if (cleaned.isEmpty()) return ""
+            val lower = cleaned.lowercase(Locale.ROOT)
+            if (isMarketingOrPromoNoiseLineStatic(lower)) return ""
+            if (ORDER_ADDRESS_OR_LOGISTICS_REGEX.containsMatchIn(cleaned) && !STORE_NAME_SUFFIX_REGEX.containsMatchIn(cleaned)) {
+                return ""
+            }
+            return cleaned
+        }
+
+        private fun isPromoOrServiceBadgeContent(inner: String): Boolean {
+            if (inner.isBlank()) return true
+            val lower = inner.trim().lowercase(Locale.ROOT)
+            return isMarketingOrPromoNoiseLineStatic(lower) ||
+                lower in SERVICE_BADGE_AND_PROMO_TOKENS
+        }
+
+        private fun isSingleSegmentGenericOrNoise(segment: String): Boolean {
+            val cleaned = segment.replace(ORDER_ITEM_EDGE_PUNCT_REGEX, "").trim()
+            if (cleaned.isEmpty()) return true
+            val lower = cleaned.lowercase(Locale.ROOT)
+            return lower in GENERIC_GOODS_EXACT_PLACEHOLDERS ||
+                lower in UI_STOP_WORDS ||
+                lower in ORDER_NOISE_UI_WORDS ||
+                lower in SERVICE_BADGE_AND_PROMO_TOKENS ||
+                isMarketingOrPromoNoiseLineStatic(lower) ||
+                isPureOrderOrNumberPlaceholder(cleaned) ||
+                GENERIC_GOODS_SHELL_REGEX.matches(lower)
+        }
+
+        private fun isPureOrderOrNumberPlaceholder(text: String): Boolean {
+            val stripped = text.trim()
+            if (stripped.isEmpty()) return true
+            if (PURE_NUMBER_OR_CARD_REGEX.matches(stripped)) return true
+            if (PURE_TRACKING_OR_ORDER_CODE_REGEX.matches(stripped)) return true
+            if (ORDER_NO_PREFIXED_PLACEHOLDER_REGEX.matches(stripped)) return true
+            val noSpace = stripped.replace(WHITESPACE_RUN_REGEX, "")
+            if (STANDALONE_HERO_AMOUNT_REGEX.matches(noSpace)) return true
+            return false
+        }
+
+        private fun pickMoreInformativeGoods(existing: String, incoming: String): String {
+            if (existing.equals(incoming, ignoreCase = true)) return existing
+            val existingScore = goodsInformativenessScore(existing)
+            val incomingScore = goodsInformativenessScore(incoming)
+            if (incomingScore != existingScore) {
+                return if (incomingScore > existingScore) incoming else existing
+            }
+            val existingHasPromo = hasMarketingOrPromoFragment(existing)
+            val incomingHasPromo = hasMarketingOrPromoFragment(incoming)
+            if (existingHasPromo != incomingHasPromo) {
+                return if (!incomingHasPromo) incoming else existing
+            }
+            return existing
+        }
+
+        private fun goodsInformativenessScore(text: String): Int {
+            val withoutPromo = sanitizeGoodsSummaryText(text)
+            val core = withoutPromo.ifBlank { text }
+            return core.count { it.isLetterOrDigit() }
+        }
+
+        private fun hasMarketingOrPromoFragment(text: String): Boolean {
+            val lower = text.trim().lowercase(Locale.ROOT)
+            if (lower.isEmpty()) return false
+            if (isMarketingOrPromoNoiseLineStatic(lower)) return true
+            return SERVICE_BADGE_AND_PROMO_TOKENS.any { token ->
+                token.length >= 3 && lower.contains(token)
+            }
+        }
+
+        private fun isMarketingOrPromoNoiseLineStatic(lower: String): Boolean {
+            val normalized = lower.trim()
+            if (normalized.isEmpty()) return false
+            if (MARKETING_PROMO_CONTAINS_KEYWORDS.any { normalized.contains(it) }) return true
+            if (MARKETING_PROMO_NOISE_REGEX.containsMatchIn(normalized)) return true
+            if (MARKETING_SHORT_CTA_BUTTONS.any { btn ->
+                    normalized == btn || (normalized.length <= 10 && normalized.startsWith(btn))
+                }
+            ) {
+                return true
+            }
+            return isPurePromoOrServiceBadgeLine(normalized)
+        }
+
+        private fun isPurePromoOrServiceBadgeLine(normalizedLower: String): Boolean {
+            val tokens = normalizedLower.split(BADGE_TOKEN_SPLIT_REGEX)
+                .map { it.trim('(', ')', '（', '）', '[', ']', '【', '】', ' ', '\t') }
+                .filter { it.isNotEmpty() }
+            if (tokens.isEmpty()) return false
+            var substantiveCount = 0
+            for (token in tokens) {
+                if (STANDALONE_HERO_AMOUNT_REGEX.matches(token) || BADGE_OPTIONAL_COUNT_REGEX.matches(token)) {
+                    continue
+                }
+                val isBadge = token in SERVICE_BADGE_AND_PROMO_TOKENS ||
+                    MARKETING_PROMO_NOISE_REGEX.containsMatchIn(token) ||
+                    token in MARKETING_SHORT_CTA_BUTTONS ||
+                    MARKETING_PROMO_CONTAINS_KEYWORDS.any { token.contains(it) }
+                if (!isBadge) return false
+                substantiveCount++
+            }
+            return substantiveCount > 0
         }
 
         /**
@@ -5631,6 +6068,84 @@ class ScreenBillParser(
             "discoveractivity"
         )
 
+        private val COMMON_NEW_ECOMMERCE_BLOCKED_WINDOW_TOKENS = listOf(
+            "mainactivity",
+            "homeactivity",
+            "splashactivity",
+            "maintab",
+            "indexactivity",
+            "searchactivity",
+            "searchresult",
+            "searchdoor",
+            "productdetail",
+            "goodsdetail",
+            "detailactivity",
+            "spudetail",
+            "itemdetail",
+            "notedetail",
+            "cartactivity",
+            "shoppingcart",
+            "shoppingbag",
+            "basketactivity",
+            "liveactivity",
+            "liveroom",
+            "videoactivity",
+            "videofeed",
+            "shortvideo",
+            "chatactivity",
+            "chatroom",
+            "imchat",
+            "imactivity",
+            "messageactivity",
+            "msgcenter",
+            "userprofile",
+            "profileactivity",
+            "discoveractivity",
+            "feedactivity",
+            "community",
+            "publishactivity",
+            "cameraactivity",
+            "galleryactivity"
+        )
+
+        private val XHS_BLOCKED_WINDOW_TOKENS = COMMON_NEW_ECOMMERCE_BLOCKED_WINDOW_TOKENS + listOf(
+            "redshop",
+            "mallhome",
+            "notecomment",
+            "matrixvideo"
+        )
+
+        private val DEWU_BLOCKED_WINDOW_TOKENS = COMMON_NEW_ECOMMERCE_BLOCKED_WINDOW_TOKENS + listOf(
+            "trenddetail",
+            "postdetail",
+            "identify",
+            "appraisal"
+        )
+
+        private val VIPSHOP_BLOCKED_WINDOW_TOKENS = COMMON_NEW_ECOMMERCE_BLOCKED_WINDOW_TOKENS + listOf(
+            "brandlist",
+            "branddetail",
+            "specialsale",
+            "flashsale",
+            "channelactivity"
+        )
+
+        private val HEMA_BLOCKED_WINDOW_TOKENS = COMMON_NEW_ECOMMERCE_BLOCKED_WINDOW_TOKENS + listOf(
+            "categoryactivity",
+            "channelactivity",
+            "tabactivity"
+        )
+
+        private val SAMS_BLOCKED_WINDOW_TOKENS = COMMON_NEW_ECOMMERCE_BLOCKED_WINDOW_TOKENS + listOf(
+            "skudetail",
+            "categoryactivity",
+            "channelactivity",
+            "memberactivity",
+            "membercode",
+            "membercard",
+            "clubactivity"
+        )
+
         private val ECOMMERCE_WINDOW_BLOCK_RULES: Map<String, EcommerceWindowBlockRule> = mapOf(
             "com.ss.android.ugc.aweme" to EcommerceWindowBlockRule(
                 blockedTokens = DOUYIN_BLOCKED_WINDOW_TOKENS,
@@ -5659,6 +6174,21 @@ class ScreenBillParser(
             ),
             "me.ele" to EcommerceWindowBlockRule(
                 blockedTokens = DELIVERY_BLOCKED_WINDOW_TOKENS
+            ),
+            "com.xingin.xhs" to EcommerceWindowBlockRule(
+                blockedTokens = XHS_BLOCKED_WINDOW_TOKENS
+            ),
+            "com.shizhuang.duapp" to EcommerceWindowBlockRule(
+                blockedTokens = DEWU_BLOCKED_WINDOW_TOKENS
+            ),
+            "com.achievo.vipshop" to EcommerceWindowBlockRule(
+                blockedTokens = VIPSHOP_BLOCKED_WINDOW_TOKENS
+            ),
+            "com.wudaokou.hippo" to EcommerceWindowBlockRule(
+                blockedTokens = HEMA_BLOCKED_WINDOW_TOKENS
+            ),
+            "cn.samsclub.app" to EcommerceWindowBlockRule(
+                blockedTokens = SAMS_BLOCKED_WINDOW_TOKENS
             )
         )
 
@@ -6537,6 +7067,10 @@ class ScreenBillParser(
             "(?:\\s*[+-]?\\s*(?:US\\$|HK\\$|NT\\$|S\\$|A\\$|C\\$|JP¥|\\$|€|£|¥|￥|₩)\\s*[0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?\\s*元?|\\s+[+-]?[0-9]+(?:,[0-9]{3})*\\.[0-9]{1,2}\\s*元?|\\s*[+-]?[0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?\\s*元)$",
             RegexOption.IGNORE_CASE
         )
+        private val TRAILING_PAREN_AMOUNT_REGEX = Regex(
+            "\\s*[(（]\\s*[+-]?\\s*(?:US\\$|HK\\$|NT\\$|S\\$|A\\$|C\\$|JP¥|\\$|€|£|¥|￥|₩)?\\s*[0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?\\s*元?\\s*[)）]$",
+            RegexOption.IGNORE_CASE
+        )
         private val MERCHANT_ACTION_PREFIX_REGEX = Regex("^(?:向|给|付款给|转账给|转给|在)\\s*")
         private val MERCHANT_ACTION_SUFFIX_REGEX = Regex(
             "\\s*(?:待确认收款|待确认收钱|已确认收款|已确认收钱|确认收款|确认收钱|已收款|已收钱|已领取|待确认|待收款|待收钱|已退还|已过期|发红包|收红包|付款|支付|转账|消费|收款|确认|完成|复制|查看|详情)$"
@@ -6551,6 +7085,9 @@ class ScreenBillParser(
             "\\s*[(（]\\s*(?:[*＊]{1,4}[\\u4e00-\\u9fa5A-Za-z]{1,2}|[\\u4e00-\\u9fa5A-Za-z][*＊]{1,4})\\s*[)）]$"
         )
         private val PURE_NUMBER_OR_CARD_REGEX = Regex("^[\\d*xX()（）\\s-]+$")
+        private val PURE_TRACKING_OR_ORDER_CODE_REGEX = Regex(
+            "^(?:[A-Za-z]{0,6}\\d{6,}[A-Za-z0-9_-]*|\\d{4,}[-_]\\d{4,}[A-Za-z0-9_-]*)$"
+        )
 
         private val UI_STOP_WORDS = setOf(
             "账单详情", "账单详情页", "交易详情", "收支详情", "转账详情", "收款详情", "退款详情", "订单详情",
@@ -6615,6 +7152,7 @@ class ScreenBillParser(
             "已存入零钱", "未领取的红包", "1天内", "一天内", "24小时内", "重发转账", "去零钱", "恭喜发财",
             "已选中,", "已选中，", "未选中,", "未选中，", "支付渠道说明", "标签信息", "福利金",
             "账号,", "账号，", "订单金额", "支付金额", "付款,", "付款，",
+            "在线支付", "在线付款", "线上支付", "线上付款", "在线下单", "合并付款", "购物车结算",
             "信贷 |", "信贷|", "信贷｜",
             "开通记账本", "自动生成标签统计", "此类交易实收金额", "实收金额请以资金实际到账"
         )
@@ -6742,7 +7280,12 @@ class ScreenBillParser(
             "com.sankuai.meituan",
             "com.sankuai.meituan.takeoutnew",
             "me.ele",
-            "com.ss.android.ugc.aweme"
+            "com.ss.android.ugc.aweme",
+            "com.xingin.xhs",
+            "com.shizhuang.duapp",
+            "com.achievo.vipshop",
+            "com.wudaokou.hippo",
+            "cn.samsclub.app"
         )
 
         private val TAKEOUT_PACKAGES = setOf(
@@ -6798,9 +7341,10 @@ class ScreenBillParser(
         )
 
         private val ECOMMERCE_RECOMMENDATION_BOUNDARY_KEYWORDS = listOf(
-            "猜你喜欢", "为您推荐", "更多推荐", "好物推荐", "附近好店", "周边推荐",
-            "为你推荐", "附近推荐", "周边好店", "热销推荐", "精选推荐", "大家都在买",
-            "超值加购", "逛逛更多", "本店热销"
+            "猜你喜欢", "为您推荐", "为你推荐", "更多推荐", "好物推荐", "附近好店", "周边推荐",
+            "附近推荐", "周边好店", "热销推荐", "热卖推荐", "精选推荐", "同店推荐", "相关推荐",
+            "更多精选", "看了又看", "大家都在买", "今日必买", "超值加购", "逛逛更多", "本店热销",
+            "发现更多好物", "直播间爆款", "百亿补贴精选", "更多好物", "猜你还想买", "爆款推荐"
         )
 
         private val ECOMMERCE_PAY_SUCCESS_ACTION_WORDS = listOf(
@@ -6843,7 +7387,7 @@ class ScreenBillParser(
             "联系商家", "联系骑手", "联系骑士", "催单", "修改地址", "取消订单"
         )
 
-        private val ETA_DELIVERY_ANCHOR_REGEX = Regex("预计.{0,12}送达")
+        private val ETA_DELIVERY_ANCHOR_REGEX = Regex("预计.{0,18}送达")
 
         private val ACTUAL_PAID_HINT_REGEX = Regex(
             "(?:合计实付|商品实付|实付总额|实付金额|实际付款|实付款|实付|共支付|已支付|已付).*[0-9]"
@@ -6868,7 +7412,29 @@ class ScreenBillParser(
         private val ORDER_ITEM_EDGE_PUNCT_REGEX = Regex("^[,，、:：;；·•\\-—\\s]+|[,，、:：;；·•\\-—\\s]+$")
         private val MASKED_PHONE_REGEX = Regex("1\\d{2}\\*{4}\\d{4}")
         private val ORDER_ADDRESS_OR_LOGISTICS_REGEX = Regex(
-            "(?:收货人|收货地址|配送地址|送达地址|送货至|送达至|送出|预计.*送达|预计.{0,12}(?:发货|到达|送达)|快递已签收|已由.*签收|骑手.*(?:到店|取餐|配送|赶往|距)|骑士.*(?:到店|取餐|配送|赶往|距)|配送员|商家已出餐|号楼|单元|\\d+室|\\d+\\s*[栋幢]|[A-Za-z0-9]区\\s*\\d+\\s*[栋幢座]|[\\u4e00-\\u9fa5]{1,10}(?:路|街|道|巷)\\s*\\d+\\s*号|[省市区县].{1,12}(?:路|街|道|巷|号|大厦|小区|广场)|已包邮|免运费|包邮|现在下单|\\d+\\s*(?:小时|天)内发货|现货速发|极速发货|承诺.{0,8}发货|最后\\s*\\d+\\s*(?:小时|分钟|天)|仅剩\\s*\\d+\\s*(?:件|小时|分钟)|距结束|限时抢购|先用后付|退货包运费)"
+            "(?:收货人|收货地址|默认地址|配送地址|送达地址|送货至|送达至|送出|预计.*送达|预计.{0,16}(?:发货|到达|送达|揽收)|快递配送|商家配送|冷链配送|同城配送|骑手配送|包裹等待揽收|等待揽收|物流单号|运单号|快递单号|快递公司|快递已签收|已由.*签收|骑手.*(?:到店|取餐|配送|赶往|距)|骑士.*(?:到店|取餐|配送|赶往|距)|配送员|商家已出餐|号楼|单元|\\d+室|\\d+\\s*[栋幢]|[A-Za-z0-9]区\\s*\\d+\\s*[栋幢座]|[\\u4e00-\\u9fa5]{1,10}(?:路|街|道|巷)\\s*\\d+\\s*号|[省市区县].{1,12}(?:路|街|道|巷|号|大厦|小区|广场)|已包邮|免运费|包邮|现在下单|\\d+\\s*(?:小时|天)内发货|现货速发|极速发货|承诺.{0,8}发货|最后\\s*\\d+\\s*(?:小时|分钟|天)|仅剩\\s*\\d+\\s*(?:件|小时|分钟)|距结束|限时抢购|先用后付|退货包运费)"
+        )
+
+        private val STANDALONE_ADDRESS_OR_TRACKING_LABELS = setOf(
+            "收货地址", "收货人", "默认地址", "配送地址", "送达地址",
+            "收货信息", "配送信息", "物流单号", "运单号", "快递单号", "快递公司", "物流信息"
+        )
+
+        private val CHINESE_ADDRESS_FALLBACK_REGEX = Regex(
+            "(?:^[\\u4e00-\\u9fa5]{2,8}(?:省|市|区|县|镇|乡|街道)|(?:路|街|道|巷|弄|村|社区|花园|小区|大厦|广场|写字楼|园区|号楼|栋|幢|单元|\\d+室)$)"
+        )
+
+        private val ORDER_PLATFORM_SHELL_LINES = setOf(
+            "拼多多", "淘宝", "天猫", "淘宝闪购", "京东", "京东自营",
+            "美团", "美团外卖", "饿了么", "抖音", "抖音商城",
+            "小红书", "得物", "唯品会", "盒马", "盒马鲜生", "山姆", "山姆会员商店", "山姆会员店"
+        )
+
+        private val SAMS_CLUB_CATEGORY_ALIAS_REGEX = Regex("山姆会员(?:商店|店)?")
+
+        private val ORDER_PRODUCT_UNIT_REGEX = Regex(
+            "\\d+\\s*(?:g|kg|ml|l|包|袋|盒|瓶|支|片|粒|枚|个|米|cm|mm|斤|两|片装|支装|盒装|瓶装)(?:\\b|$|\\s|x)",
+            RegexOption.IGNORE_CASE
         )
 
         private val ORDER_NOISE_UI_WORDS = setOf(
@@ -6881,15 +7447,28 @@ class ScreenBillParser(
             "点击去查看订单详情", "点击查看订单详情", "去查看订单详情", "查看订单详情", "去查看订单",
             "返回闪购", "回到闪购", "继续点餐", "再逛一逛", "去逛逛", "下单完成", "订单已提交", "已下单",
             "免密支付", "立即免密支付", "扣款方式", "支付宝支付",
-            "在线支付", "在线付款", "货到付款", "快捷支付", "扫码支付", "京东支付", "白条支付",
+            "在线支付", "在线付款", "在线下单", "货到付款", "快捷支付", "扫码支付", "京东支付", "白条支付",
             "微信支付", "银行卡支付", "信用卡支付", "组合支付", "分期付款", "零钱支付", "余额支付",
-            "准时宝", "号码保护", "匿名购买",
-            "退换无忧", "极速退款", "7天无理由", "假一赔十", "正品险", "坏果包赔", "买贵必赔",
+            "购物车结算", "合并付款", "待付款订单",
+            "准时宝", "准时达", "放心吃", "号码保护", "匿名购买",
+            "退换无忧", "极速退款", "7天无理由", "7天无理由退货", "七天无理由", "退货宝", "运费险",
+            "晚发必赔", "晚到必赔", "价保", "假一赔十", "正品保障", "公益宝贝", "破损包退", "坏果包赔", "过敏包退",
+            "正品险", "买贵必赔", "坏了包赔",
+            "88vip专享", "先用后付", "官方立减", "官方补贴", "跨店满减",
+            "211限时达", "京东物流", "京东自营", "白条免息", "白条分期", "以旧换新", "闪电退款", "上门换新", "立即领取",
+            "百亿补贴", "多多买菜", "降价提醒", "拼单成功", "极速发货", "顺丰包邮",
+            "骑手已接单", "预计送达", "商家配送", "超时赔付", "免配送费", "会员专属",
+            "山姆极速达", "盒马日日鲜", "次日达", "半日达", "小时达", "冷链配送",
+            "先鉴别后发货", "逐件查验", "多重鉴别", "得物鉴别", "官方保真", "买手推荐", "达人推荐",
+            "品牌特卖", "限时特卖", "唯品快抢", "闪电直发",
+            "收货地址", "收货人", "默认地址", "快递配送", "包裹等待揽收", "物流单号",
             "提交订单", "确认订单", "去支付", "去付款", "立即支付", "立即付款", "立即下单",
             "待付款", "等待买家付款", "立即送出", "外卖配送", "到店自取", "餐具份数", "餐具数量",
             "订单备注", "发票", "支付方式", "付款方式", "选择付款方式", "配送方式", "送达时间",
             "优惠明细", "实付明细", "需要餐具", "无需餐具", "按餐量提供",
-            "复制单号", "淘宝闪购", "拼多多", "淘宝", "天猫", "京东", "美团", "美团外卖", "饿了么", "抖音商城"
+            "复制单号", "淘宝闪购", "拼多多", "淘宝", "天猫", "京东", "美团", "美团外卖", "饿了么",
+            "抖音", "抖音商城", "小红书", "得物", "得物app", "唯品会", "盒马", "盒马鲜生",
+            "山姆", "山姆会员商店", "山姆会员店"
         )
 
         private val MARKETING_PROMO_CONTAINS_KEYWORDS = listOf(
@@ -6898,7 +7477,65 @@ class ScreenBillParser(
             "膨胀券", "百元券", "神券", "优惠券", "代金券", "红包雨",
             "下单返", "返红包", "抽免单", "幸运抽奖", "赢免单", "惊喜福利",
             "以旧换新", "本单可享", "最高补贴", "国家补贴", "政府补贴", "换新补贴", "享补贴",
-            "省钱卡", "开通plus", "开通省钱卡", "立即开通", "邀请好友", "分享领"
+            "省钱卡", "开通plus", "开通省钱卡", "立即开通", "邀请好友", "分享领",
+            "晚发必赔", "晚到必赔", "7天无理由", "七天无理由", "退货宝", "假一赔十", "正品保障", "公益宝贝",
+            "破损包退", "坏果包赔", "过敏包退", "211限时达", "京东物流", "白条免息", "白条分期",
+            "闪电退款", "上门换新", "多多买菜", "降价提醒", "坏了包赔",
+            "放心吃", "准时宝", "超时赔付", "免配送费", "会员专属", "冷链配送",
+            "先鉴别后发货", "逐件查验", "多重鉴别", "得物鉴别", "官方保真",
+            "买手推荐", "达人推荐", "品牌特卖", "限时特卖", "唯品快抢", "闪电直发",
+            "默认地址", "包裹等待揽收", "物流单号", "快递配送", "商家配送"
+        )
+
+        private val MARKETING_PROMO_NOISE_REGEX = Regex(
+            "(?:点击领.{0,12}券|白条\\s*\\d*\\s*期?(?:免息|分期)|预计.{0,18}送达|^(?:\\d+|七|三十)?天?(?:价保|保价)(?:服务|保障)?$|^(?:收货地址|收货人|默认地址|物流单号|运单号|快递单号|包裹等待揽收)(?:[:：\\s]|$))",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val SERVICE_BADGE_AND_PROMO_TOKENS = setOf(
+            "88vip专享", "先用后付", "官方立减", "官方补贴", "跨店满减", "极速退款", "晚发必赔", "晚到必赔",
+            "价保", "价保服务", "支持价保", "7天无理由", "七天无理由", "7天无理由退货", "退货宝", "运费险",
+            "假一赔十", "正品保障", "公益宝贝", "破损包退", "坏果包赔", "过敏包退",
+            "211限时达", "京东物流", "京东自营", "白条免息", "白条分期", "以旧换新", "闪电退款", "上门换新", "立即领取",
+            "百亿补贴", "多多买菜", "降价提醒", "拼单成功", "极速发货", "顺丰包邮", "坏了包赔",
+            "放心吃", "准时宝", "准时达", "骑手已接单", "预计送达", "商家配送", "超时赔付", "免配送费", "会员专属",
+            "山姆极速达", "盒马日日鲜", "次日达", "半日达", "小时达", "冷链配送",
+            "先鉴别后发货", "逐件查验", "多重鉴别", "得物鉴别", "官方保真", "买手推荐", "达人推荐",
+            "品牌特卖", "限时特卖", "唯品快抢", "正品险", "闪电直发", "退换无忧", "买贵必赔",
+            "号码保护", "匿名购买", "在线支付", "在线下单"
+        )
+
+        private val GENERIC_GOODS_EXACT_PLACEHOLDERS = setOf(
+            "无", "无商品", "暂无商品", "未知商品", "默认商品", "待确认", "商品", "订单", "购物", "消费", "网购",
+            "商品购买", "购买商品", "在线支付", "在线下单", "在线付款", "线上支付", "线上付款", "线上购物",
+            "购物车结算", "合并付款", "合并支付", "待付款订单", "待支付订单", "待确认订单", "商场订单", "平台订单",
+            "淘宝", "天猫", "闲鱼", "拼多多", "多多买菜", "京东", "京东商城", "京东自营",
+            "美团", "美团外卖", "饿了么", "抖音", "抖音商城", "抖音支付",
+            "小红书", "得物", "得物app", "毒", "唯品会", "盒马", "盒马鲜生",
+            "山姆", "山姆会员商店", "山姆会员店"
+        )
+
+        private val GENERIC_GOODS_SHELL_REGEX = Regex(
+            "^(?:(?:淘宝|天猫|闲鱼|淘宝闪购|拼多多|多多|多多买菜|京东|京东商城|京东自营|京东到家|京东小时达|美团|美团外卖|美团买菜|美团优选|大众点评|饿了么|抖音|抖音商城|抖音支付|小红书|小红书商城|得物|得物app|毒|唯品会|盒马|盒马鲜生|山姆|山姆会员|山姆会员店|山姆会员商店|山姆极速达|线上购物|网上购物|网络购物|在线购物|网购|电商|平台|商场|商城|超市|便利店|门店|店铺|商家|商户|自营|特卖|闪购|生鲜|百货|外卖|普通|默认|购买|待付款|待支付|待确认|待收货|待发货|已付款|已支付|购物车|合并|多笔)?(?:平台|商城)?(?:订单|商品|订单商品|消费|购物|购买|账单|结算|交易)(?:信息|详情|明细|支付|付款|结算)?|(?:扫码|二维码|快捷|免密|白条|京东|支付宝|微信|银行卡|信用卡|组合|分期|零钱|余额|在线|线上)(?:支付|付款|下单|结算))$",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val ORDER_NO_PREFIXED_PLACEHOLDER_REGEX = Regex(
+            "^(?:商户单号|交易单号|订单编号|订单号|订单号码|物流单号|运单号|快递单号|流水号|单号)[:：\\s]*[A-Za-z0-9_-]*$"
+        )
+
+        private val GOODS_SEGMENT_SPLIT_REGEX = Regex("[·•|/,，、;；]+")
+        private val BADGE_TOKEN_SPLIT_REGEX = Regex("[\\s·•|/,，、;；]+")
+        private val BADGE_OPTIONAL_COUNT_REGEX = Regex("^(?:\\d+天|\\d+小时|\\d+期(?:免息|分期)?|仅剩\\d+件)$")
+        private val BRACKETED_PROMO_BADGE_REGEX = Regex("[\\[【]([^\\]】]{1,28})[\\]】]")
+        private val TRAILING_PAREN_PROMO_BADGE_REGEX = Regex("\\s*[(（]([^()（）]{1,28})[)）]$")
+        private val LEADING_PROMO_BADGE_REGEX = Regex(
+            "^(?:88vip专享|先用后付|官方立减|官方补贴|跨店满减|百亿补贴|京东自营|京东物流|211限时达|极速发货|顺丰包邮|山姆极速达|盒马日日鲜|先鉴别后发货|得物鉴别|官方保真|唯品快抢|闪电直发|品牌特卖|限时特卖|买手推荐|达人推荐)(?:[\\s·•|/,，、\\-—:：]+)",
+            RegexOption.IGNORE_CASE
+        )
+        private val TRAILING_PROMO_BADGE_REGEX = Regex(
+            "(?:[\\s·•|/,，、\\-—]+)(?:88vip专享|先用后付|官方立减|官方补贴|跨店满减|极速退款|晚发必赔|晚到必赔|价保|(?:\\d+|七|三十)?天?(?:价保|保价)(?:服务|保障)?|7天无理由(?:退货|退换)?|七天无理由(?:退货|退换)?|退货宝|运费险|假一赔十|正品保障|公益宝贝|破损包退|坏果包赔|过敏包退|211限时达|京东物流|京东自营|白条(?:\\d*期)?(?:免息|分期)|以旧换新|闪电退款|上门换新|百亿补贴|降价提醒|极速发货|顺丰包邮|坏了包赔|放心吃|准时宝|准时达|超时赔付|免配送费|会员专属|山姆极速达|盒马日日鲜|次日达|半日达|小时达|冷链配送|先鉴别后发货|逐件查验|多重鉴别|得物鉴别|官方保真|买手推荐|达人推荐|品牌特卖|限时特卖|唯品快抢|正品险|闪电直发|退换无忧|买贵必赔)$",
+            RegexOption.IGNORE_CASE
         )
 
         private val MARKETING_SHORT_CTA_BUTTONS = listOf(
@@ -6923,7 +7560,12 @@ class ScreenBillParser(
             "me.ele",
             "com.xunmeng.pinduoduo",
             "com.jingdong.app.mall",
-            "com.ss.android.ugc.aweme"
+            "com.ss.android.ugc.aweme",
+            "com.xingin.xhs",
+            "com.shizhuang.duapp",
+            "com.achievo.vipshop",
+            "com.wudaokou.hippo",
+            "cn.samsclub.app"
         )
 
         private val CASHIER_STRONG_ACTION_ANCHORS = listOf(
@@ -7099,16 +7741,23 @@ class ScreenBillParser(
             "京东平台商户", "京东商城", "北京京东世纪信息技术有限公司", "网银在线", "京东",
             "美团平台商户", "北京三快在线科技有限公司", "三快在线", "美团", "美团外卖",
             "上海拉扎斯信息科技有限公司", "拉扎斯", "饿了么",
-            "抖音支付", "抖音商城", "武汉合众易宝科技有限公司", "合众易宝"
+            "抖音支付", "抖音商城", "武汉合众易宝科技有限公司", "合众易宝",
+            "小红书平台商户", "小红书商城", "行吟信息科技(上海)有限公司", "小红书",
+            "得物平台商户", "得物app", "上海识装信息科技有限公司", "得物",
+            "唯品会平台商户", "广州唯品会电子商务有限公司", "唯品会(中国)有限公司", "唯品会",
+            "盒马平台商户", "上海盒马网络科技有限公司", "盒马鲜生", "盒马",
+            "山姆平台商户", "山姆会员商店", "山姆会员店", "沃尔玛(中国)投资有限公司", "山姆"
         )
 
         private val PLATFORM_SHELL_SUBSTRINGS = listOf(
             "平台商户", "寻梦信息技术", "三快在线", "拉扎斯", "合众易宝", "网银在线",
-            "浙江淘宝网络", "浙江天猫技术", "京东世纪信息"
+            "浙江淘宝网络", "浙江天猫技术", "京东世纪信息",
+            "行吟信息科技", "识装信息科技", "唯品会电子商务", "盒马网络科技"
         )
 
         private val PLATFORM_GOODS_PREFIX_REGEX = Regex(
-            "^(?:拼多多平台商户|拼多多平台订单|拼多多订单|拼多多|淘宝网|淘宝平台订单|淘宝平台商户|淘宝订单|淘宝|天猫平台订单|天猫平台商户|天猫订单|天猫|京东平台订单|京东平台商户|京东商城订单|京东订单|京东|美团外卖订单|美团外卖|美团平台订单|美团订单|美团|饿了么外卖订单|饿了么外卖|饿了么订单|饿了么|抖音商城订单|抖音订单|抖音支付|抖音)(?:\\s*[-—:：/·|]\\s*|\\s+)"
+            "^(?:拼多多平台商户|拼多多平台订单|拼多多订单|拼多多|淘宝网|淘宝平台订单|淘宝平台商户|淘宝订单|淘宝|天猫平台订单|天猫平台商户|天猫订单|天猫|京东平台订单|京东平台商户|京东商城订单|京东订单|京东|美团外卖订单|美团外卖|美团平台订单|美团订单|美团|饿了么外卖订单|饿了么外卖|饿了么订单|饿了么|抖音商城订单|抖音订单|抖音支付|抖音|小红书平台订单|小红书平台商户|小红书商城订单|小红书商城|小红书订单|小红书|得物平台订单|得物平台商户|得物app订单|得物订单|得物app|得物|唯品会平台订单|唯品会平台商户|唯品会订单|唯品会|盒马鲜生订单|盒马鲜生|盒马平台订单|盒马平台商户|盒马订单|盒马|山姆会员商店订单|山姆会员商店|山姆会员店|山姆平台订单|山姆订单|山姆)(?:\\s*[-—:：/·|]\\s*|\\s+)",
+            RegexOption.IGNORE_CASE
         )
 
         private val PLATFORM_GOODS_ORDER_ID_PREFIX_REGEX = Regex(

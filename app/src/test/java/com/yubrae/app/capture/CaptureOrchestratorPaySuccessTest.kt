@@ -2199,4 +2199,46 @@ class CaptureOrchestratorPaySuccessTest {
         assertEquals(3, transactionDao.getAll().size)
         assertEquals(3, promptTriggerCount)
     }
+
+    @Test
+    fun recordsClearScreenLogTitlesForFiveNewShoppingPlatforms() = runTest {
+        val orchestrator = buildOrchestrator()
+        val screenParser = ScreenBillParser()
+        val accounts = accountDao.getAll()
+        val aliases = aliasDao.getEnabled()
+        val categories = categoryDao.getAll()
+        val baseTime = 1_733_100_000_000L
+
+        val samples = listOf(
+            Triple("com.xingin.xhs", "com.xingin.xhs.order.OrderDetailActivity", "小红书订单详情页") to listOf(
+                "订单详情", "买家已付款", "兰蔻官方旗舰店 >", "兰蔻极光水精华 150ml", "实付款 ¥420.00", "订单号：XHS001"
+            ),
+            Triple("com.shizhuang.duapp", "com.shizhuang.duapp.trade.OrderDetailActivity", "得物订单详情页") to listOf(
+                "订单详情", "已付款", "得物", "Nike Dunk Low 熊猫配色", "实付款 ¥699.00", "订单号：DW001"
+            ),
+            Triple("com.achievo.vipshop", "com.achievo.vipshop.pay.PayResultActivity", "唯品会支付成功页") to listOf(
+                "支付成功", "波司登官方旗舰店", "¥899.00", "查看订单"
+            ),
+            Triple("com.wudaokou.hippo", "com.wudaokou.hippo.order.OrderDetailActivity", "盒马订单详情页") to listOf(
+                "订单详情", "已付款", "盒马鲜生", "挪威三文鱼切片 200g x1", "实付款 ¥49.90", "订单号：HM001"
+            ),
+            Triple("cn.samsclub.app", "cn.samsclub.app.pay.PayActivity", "山姆支付成功页") to listOf(
+                "支付成功", "山姆会员商店", "¥68.00", "查看订单"
+            )
+        )
+
+        samples.forEachIndexed { idx, (meta, texts) ->
+            val (pkg, cls, expectedTitle) = meta
+            val snapshot = ScreenSnapshot(
+                packageName = pkg,
+                className = cls,
+                texts = texts,
+                capturedAtMillis = baseTime + idx * 120_000L
+            )
+            val outcome = screenParser.parse(snapshot, aliases, accounts, categories)
+            val result = orchestrator.handleScreenCapture(snapshot, outcome)
+            val log = rawLogDao.getById(result.logId)!!
+            assertEquals("Expected title for $pkg", expectedTitle, log.title)
+        }
+    }
 }

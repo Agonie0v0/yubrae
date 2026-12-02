@@ -1289,4 +1289,402 @@ class CaptureDeduplicatorTest {
         assertEquals(0L, accountDao.getByName("微信零钱")!!.balanceMicros)
         assertEquals(-MoneyAmount.parseToMicros("80.00")!!, accountDao.getById(spdb1277Id)!!.balanceMicros)
     }
+
+    @Test
+    fun preservesCleanShoppingNoteAgainstSmsAndScreenBoilerplateWhileKeepingP2pUpgradeContract() = runTest {
+        DefaultSeedData.ensurePresetCategories(categoryDao)
+        val categoriesById = categoryDao.getAll().associateBy { it.id }
+        val accountsById = accountDao.getAll().associateBy { it.id }
+        val wechatWallet = accountDao.getByName("微信零钱")!!
+        val cmbCard = accountDao.getByName("招商信用卡6688")!!
+        val dailyShopping = categoryDao.findByNameAndType("日用购物", TransactionType.EXPENSE)!!
+        val deduplicator = CaptureDeduplicator()
+        val baseTime = 1_733_050_000_000L
+        val amount911 = MoneyAmount.parseToMicros("9.11")!!
+        val amount4990 = MoneyAmount.parseToMicros("49.90")!!
+
+        // 1. 干净购物商品备注在先，银行短信（含短链、免责声明、可用余额、您尾号）在后 -> 保留干净备注并仅干净补全尾号，绝不拼接短信网址/模板
+        val cleanShoppingTx = TransactionEntity(
+            id = 701L,
+            type = TransactionType.EXPENSE,
+            timestamp = baseTime,
+            origAmountMicros = amount911,
+            origCurrency = "CNY",
+            accountId = wechatWallet.id,
+            accountAmountMicros = amount911,
+            accountCurrency = "CNY",
+            categoryId = dailyShopping.id,
+            merchant = "京东自营数码旗舰店",
+            note = "绿联Type-C数据线 1米 x1",
+            tags = "京东",
+            sourceType = CaptureChannel.SCREEN,
+            status = TransactionStatus.CONFIRMED
+        )
+        val cleanShoppingLog = RawCaptureLogEntity(
+            id = 701L,
+            channel = CaptureChannel.SCREEN,
+            sourcePackage = "com.jingdong.app.mall",
+            title = "京东支付成功页",
+            content = "支付成功\n京东自营数码旗舰店\n绿联Type-C数据线 1米 x1\n¥9.11",
+            capturedAt = baseTime,
+            parseStatus = ParseStatus.MATCHED_LOCAL,
+            parserUsed = "SCREEN_CHECKOUT_CONFIRMED",
+            linkedTransactionId = cleanShoppingTx.id
+        )
+        val bankSmsDraft = ParsedBillDraft(
+            type = TransactionType.EXPENSE,
+            origAmountMicros = amount911,
+            origCurrency = "CNY",
+            accountId = cmbCard.id,
+            accountHint = "6688",
+            categoryId = dailyShopping.id,
+            categoryName = dailyShopping.name,
+            merchant = "招商银行",
+            note = "【招商银行】您尾号6688信用卡消费人民币9.11元,记账金额以账单显示为准，可用余额8888.00元，详情 https://cmb.cn/A/DcU7Q",
+            timestamp = baseTime + 10_000L,
+            parserUsed = "LOCAL_RULE"
+        )
+        val smsAfterShopping = deduplicator.findMatchAndMerge(
+            incomingDraft = bankSmsDraft,
+            incomingChannel = CaptureChannel.SMS,
+            incomingSourcePackage = "95555",
+            incomingRawText = bankSmsDraft.note,
+            recentTransactions = listOf(cleanShoppingTx),
+            recentLogsByTxId = mapOf(cleanShoppingTx.id to cleanShoppingLog),
+            accountsById = accountsById,
+            categoriesById = categoriesById
+        )!!
+        assertEquals("绿联Type-C数据线 1米 x1 | 尾号6688", smsAfterShopping.mergedRequest.note)
+        assertFalse(smsAfterShopping.mergedRequest.note.contains("https://"))
+        assertFalse(smsAfterShopping.mergedRequest.note.contains("记账金额以账单显示为准"))
+        assertFalse(smsAfterShopping.mergedRequest.note.contains("可用余额"))
+
+        // 2. 银行短信先到（含短链/交易提醒/您尾号），干净购物备注后到 -> 干净备注替换短信模板并提取补全尾号
+        val smsFirstTx = TransactionEntity(
+            id = 702L,
+            type = TransactionType.EXPENSE,
+            timestamp = baseTime + 120_000L,
+            origAmountMicros = amount4990,
+            origCurrency = "CNY",
+            accountId = cmbCard.id,
+            accountAmountMicros = amount4990,
+            accountCurrency = "CNY",
+            categoryId = dailyShopping.id,
+            merchant = "招商银行",
+            note = "动账提醒：您尾号6688信用卡消费人民币49.90元，点击查看详情 https://cmb.cn/x9",
+            sourceType = CaptureChannel.SMS,
+            status = TransactionStatus.CONFIRMED
+        )
+        val smsFirstLog = RawCaptureLogEntity(
+            id = 702L,
+            channel = CaptureChannel.SMS,
+            sourcePackage = "95555",
+            title = "短信 (95555)",
+            content = smsFirstTx.note,
+            capturedAt = baseTime + 120_000L,
+            parseStatus = ParseStatus.MATCHED_LOCAL,
+            parserUsed = "LOCAL_RULE",
+            linkedTransactionId = smsFirstTx.id
+        )
+        val cleanShoppingSecondDraft = ParsedBillDraft(
+            type = TransactionType.EXPENSE,
+            origAmountMicros = amount4990,
+            origCurrency = "CNY",
+            accountId = wechatWallet.id,
+            categoryId = dailyShopping.id,
+            categoryName = dailyShopping.name,
+            merchant = "苹果官方旗舰店",
+            note = "AirPods 保护壳 · 京东自营",
+            timestamp = baseTime + 135_000L,
+            parserUsed = "SCREEN_ORDER_DETAIL",
+            tags = "京东"
+        )
+        val shoppingAfterSms = deduplicator.findMatchAndMerge(
+            incomingDraft = cleanShoppingSecondDraft,
+            incomingChannel = CaptureChannel.SCREEN,
+            incomingSourcePackage = "com.jingdong.app.mall",
+            incomingRawText = "订单详情\n苹果官方旗舰店\nAirPods 保护壳\n实付款 ¥49.90",
+            recentTransactions = listOf(smsFirstTx),
+            recentLogsByTxId = mapOf(smsFirstTx.id to smsFirstLog),
+            accountsById = accountsById,
+            categoriesById = categoriesById,
+            allowPlatformShellMerge = true
+        )!!
+        assertEquals("AirPods 保护壳 · 京东自营 | 尾号6688", shoppingAfterSms.mergedRequest.note)
+        assertFalse(shoppingAfterSms.mergedRequest.note.contains("https://"))
+        assertFalse(shoppingAfterSms.mergedRequest.note.contains("动账提醒"))
+        assertFalse(shoppingAfterSms.mergedRequest.note.contains("点击查看详情"))
+
+        // 3. 干净购物备注（已含卡尾号）与泛化收银台促销垃圾合并 -> 不拼接促销语且不重复追加尾号
+        val cleanWithCardTx = cleanShoppingTx.copy(
+            id = 703L,
+            note = "罗技 MX Master 3S 鼠标 · 招商银行信用卡(6688)"
+        )
+        val promoBoilerplateDraft = ParsedBillDraft(
+            type = TransactionType.EXPENSE,
+            origAmountMicros = amount911,
+            origCurrency = "CNY",
+            accountId = cmbCard.id,
+            accountHint = "6688",
+            categoryId = dailyShopping.id,
+            categoryName = dailyShopping.name,
+            merchant = "京东",
+            note = "点击领百元券、以旧换新、立即领取 · 在线支付 · 支付成功",
+            timestamp = baseTime + 5_000L,
+            parserUsed = "SCREEN_PAY_SUCCESS"
+        )
+        val promoFilteredMerge = deduplicator.findMatchAndMerge(
+            incomingDraft = promoBoilerplateDraft,
+            incomingChannel = CaptureChannel.SCREEN,
+            incomingSourcePackage = "com.eg.android.AlipayGphone",
+            incomingRawText = promoBoilerplateDraft.note,
+            recentTransactions = listOf(cleanWithCardTx),
+            recentLogsByTxId = mapOf(cleanWithCardTx.id to cleanShoppingLog.copy(linkedTransactionId = cleanWithCardTx.id)),
+            accountsById = accountsById,
+            categoriesById = categoriesById
+        )!!
+        assertEquals("罗技 MX Master 3S 鼠标 · 招商银行信用卡(6688)", promoFilteredMerge.mergedRequest.note)
+
+        // 4. 保留 P2P 转账备注升级契约（待对方确认收款 -> 对方已收款 · 单号:...）
+        val p2pTx = TransactionEntity(
+            id = 704L,
+            type = TransactionType.EXPENSE,
+            timestamp = baseTime + 240_000L,
+            origAmountMicros = amount4990,
+            origCurrency = "CNY",
+            accountId = wechatWallet.id,
+            accountAmountMicros = amount4990,
+            accountCurrency = "CNY",
+            categoryId = dailyShopping.id,
+            merchant = "微信转账",
+            note = "待对方确认收款",
+            sourceType = CaptureChannel.SCREEN,
+            status = TransactionStatus.PENDING
+        )
+        val p2pPendingLog = RawCaptureLogEntity(
+            id = 704L,
+            channel = CaptureChannel.SCREEN,
+            sourcePackage = "com.tencent.mm",
+            title = "微信账单详情页",
+            content = "待逸民超市确认收款\n¥49.90",
+            capturedAt = baseTime + 240_000L,
+            parseStatus = ParseStatus.MATCHED_LOCAL,
+            parserUsed = "SCREEN_BILL_DETAIL",
+            linkedTransactionId = p2pTx.id
+        )
+        val p2pOrderNo = "100005000120261202112233"
+        val p2pConfirmedDraft = ParsedBillDraft(
+            type = TransactionType.EXPENSE,
+            origAmountMicros = amount4990,
+            origCurrency = "CNY",
+            accountId = wechatWallet.id,
+            categoryId = dailyShopping.id,
+            categoryName = dailyShopping.name,
+            merchant = "逸民超市",
+            note = "对方已收款 · 单号:$p2pOrderNo",
+            timestamp = baseTime + 240_000L,
+            parserUsed = "SCREEN_BILL_DETAIL",
+            externalOrderNo = p2pOrderNo
+        )
+        val p2pMerged = deduplicator.findMatchAndMerge(
+            incomingDraft = p2pConfirmedDraft,
+            incomingChannel = CaptureChannel.SCREEN,
+            incomingSourcePackage = "com.tencent.mm",
+            incomingRawText = "微信账单详情页\n逸民超市已收款\n¥49.90\n转账单号 $p2pOrderNo",
+            recentTransactions = listOf(p2pTx),
+            recentLogsByTxId = mapOf(p2pTx.id to p2pPendingLog),
+            accountsById = accountsById,
+            categoriesById = categoriesById,
+            customWindowMillis = 180_000L,
+            allowPlatformShellMerge = true
+        )!!
+        assertTrue(p2pMerged.mergedRequest.note.contains("待对方确认收款"))
+        assertTrue(p2pMerged.mergedRequest.note.contains("对方已收款"))
+        assertTrue(p2pMerged.mergedRequest.note.contains("单号:$p2pOrderNo"))
+    }
+
+    @Test
+    fun enforcesExclusiveShoppingPlatformTagWithAuthorityPriorityAndPreservesNonPlatformTags() = runTest {
+        DefaultSeedData.ensurePresetCategories(categoryDao)
+        val categoriesById = categoryDao.getAll().associateBy { it.id }
+        val accountsById = accountDao.getAll().associateBy { it.id }
+        val wechatWallet = accountDao.getByName("微信零钱")!!
+        val cmbCard = accountDao.getByName("招商信用卡6688")!!
+        val dailyShopping = categoryDao.findByNameAndType("日用购物", TransactionType.EXPENSE)!!
+        val deduplicator = CaptureDeduplicator()
+        val baseTime = 1_733_060_000_000L
+        val amount99 = MoneyAmount.parseToMicros("99.00")!!
+
+        // 1. 原生拼多多订单（拼多多,网购）先入库，随后微信/短信误猜出（京东,数码） -> 必须只保留 拼多多，非平台标签 网购/数码 去重保留
+        val pddNativeTx = TransactionEntity(
+            id = 801L,
+            type = TransactionType.EXPENSE,
+            timestamp = baseTime,
+            origAmountMicros = amount99,
+            origCurrency = "CNY",
+            accountId = wechatWallet.id,
+            accountAmountMicros = amount99,
+            accountCurrency = "CNY",
+            categoryId = dailyShopping.id,
+            merchant = "南极人家纺旗舰店",
+            note = "纯棉四件套",
+            tags = "拼多多,网购",
+            sourceType = CaptureChannel.SCREEN,
+            status = TransactionStatus.CONFIRMED
+        )
+        val pddNativeLog = RawCaptureLogEntity(
+            id = 801L,
+            channel = CaptureChannel.SCREEN,
+            sourcePackage = "com.xunmeng.pinduoduo",
+            title = "拼多多订单详情页",
+            content = "订单详情\n南极人家纺旗舰店\n实付款 ¥99.00",
+            capturedAt = baseTime,
+            parseStatus = ParseStatus.MATCHED_LOCAL,
+            parserUsed = "SCREEN_ORDER_DETAIL",
+            linkedTransactionId = pddNativeTx.id
+        )
+        val smsMisguessDraft = ParsedBillDraft(
+            type = TransactionType.EXPENSE,
+            origAmountMicros = amount99,
+            origCurrency = "CNY",
+            accountId = cmbCard.id,
+            accountHint = "6688",
+            categoryId = dailyShopping.id,
+            categoryName = dailyShopping.name,
+            merchant = "招商银行",
+            note = "【招商银行】您尾号6688信用卡消费人民币99.00元",
+            timestamp = baseTime + 12_000L,
+            parserUsed = "LOCAL_RULE",
+            tags = "京东,数码,网购"
+        )
+        val mergeNativeFirst = deduplicator.findMatchAndMerge(
+            incomingDraft = smsMisguessDraft,
+            incomingChannel = CaptureChannel.SMS,
+            incomingSourcePackage = "95555",
+            incomingRawText = smsMisguessDraft.note,
+            recentTransactions = listOf(pddNativeTx),
+            recentLogsByTxId = mapOf(pddNativeTx.id to pddNativeLog),
+            accountsById = accountsById,
+            categoriesById = categoriesById
+        )!!
+        val tagsNativeFirst = TagTextCodec.parse(mergeNativeFirst.mergedRequest.tags)
+        assertEquals(1, tagsNativeFirst.count { it in LocalRuleParser.SHOPPING_PLATFORM_TAGS })
+        assertTrue(tagsNativeFirst.contains("拼多多"))
+        assertFalse(tagsNativeFirst.contains("京东"))
+        assertTrue(tagsNativeFirst.contains("网购"))
+        assertTrue(tagsNativeFirst.contains("数码"))
+
+        // 2. 反向顺序：银行短信/通用通知先误猜（京东,数码），原生拼多多 App（拼多多,网购）后到达 -> 原生购物平台优先替换误猜平台
+        val smsMisguessTx = TransactionEntity(
+            id = 802L,
+            type = TransactionType.EXPENSE,
+            timestamp = baseTime + 120_000L,
+            origAmountMicros = amount99,
+            origCurrency = "CNY",
+            accountId = cmbCard.id,
+            accountAmountMicros = amount99,
+            accountCurrency = "CNY",
+            categoryId = dailyShopping.id,
+            merchant = "招商银行",
+            note = "【招商银行】您尾号6688信用卡消费人民币99.00元",
+            tags = "京东,数码",
+            sourceType = CaptureChannel.SMS,
+            status = TransactionStatus.CONFIRMED
+        )
+        val smsMisguessLog = RawCaptureLogEntity(
+            id = 802L,
+            channel = CaptureChannel.SMS,
+            sourcePackage = "95555",
+            title = "短信 (95555)",
+            content = smsMisguessTx.note,
+            capturedAt = baseTime + 120_000L,
+            parseStatus = ParseStatus.MATCHED_LOCAL,
+            parserUsed = "LOCAL_RULE",
+            linkedTransactionId = smsMisguessTx.id
+        )
+        val pddNativeDraft = ParsedBillDraft(
+            type = TransactionType.EXPENSE,
+            origAmountMicros = amount99,
+            origCurrency = "CNY",
+            accountId = wechatWallet.id,
+            categoryId = dailyShopping.id,
+            categoryName = dailyShopping.name,
+            merchant = "南极人家纺旗舰店",
+            note = "纯棉四件套",
+            timestamp = baseTime + 135_000L,
+            parserUsed = "SCREEN_ORDER_DETAIL",
+            tags = "拼多多,网购"
+        )
+        val mergeNativeSecond = deduplicator.findMatchAndMerge(
+            incomingDraft = pddNativeDraft,
+            incomingChannel = CaptureChannel.SCREEN,
+            incomingSourcePackage = "com.xunmeng.pinduoduo",
+            incomingRawText = "订单详情\n南极人家纺旗舰店\n实付款 ¥99.00",
+            recentTransactions = listOf(smsMisguessTx),
+            recentLogsByTxId = mapOf(smsMisguessTx.id to smsMisguessLog),
+            accountsById = accountsById,
+            categoriesById = categoriesById,
+            allowPlatformShellMerge = true
+        )!!
+        val tagsNativeSecond = TagTextCodec.parse(mergeNativeSecond.mergedRequest.tags)
+        assertEquals(1, tagsNativeSecond.count { it in LocalRuleParser.SHOPPING_PLATFORM_TAGS })
+        assertTrue(tagsNativeSecond.contains("拼多多"))
+        assertFalse(tagsNativeSecond.contains("京东"))
+        assertTrue(tagsNativeSecond.contains("数码"))
+        assertTrue(tagsNativeSecond.contains("网购"))
+
+        // 3. 同等非原生来源（微信通知先定 拼多多 vs 支付宝通知后出 淘宝）-> 保留先确定的购物平台标签，非平台标签去重保留
+        val wechatShellTx = TransactionEntity(
+            id = 803L,
+            type = TransactionType.EXPENSE,
+            timestamp = baseTime + 240_000L,
+            origAmountMicros = amount99,
+            origCurrency = "CNY",
+            accountId = wechatWallet.id,
+            accountAmountMicros = amount99,
+            accountCurrency = "CNY",
+            categoryId = dailyShopping.id,
+            merchant = "微信支付",
+            note = "普通日用消费",
+            tags = "拼多多,日用",
+            sourceType = CaptureChannel.NOTIFICATION,
+            status = TransactionStatus.CONFIRMED
+        )
+        val wechatShellLog = RawCaptureLogEntity(
+            id = 803L,
+            channel = CaptureChannel.NOTIFICATION,
+            sourcePackage = "com.tencent.mm",
+            title = "微信支付",
+            content = "微信支付付款99.00元",
+            capturedAt = baseTime + 240_000L,
+            parseStatus = ParseStatus.MATCHED_LOCAL,
+            parserUsed = "LOCAL_RULE",
+            linkedTransactionId = wechatShellTx.id
+        )
+        val alipayConflictDraft = ParsedBillDraft(
+            type = TransactionType.EXPENSE,
+            origAmountMicros = amount99,
+            origCurrency = "CNY",
+            accountId = wechatWallet.id,
+            categoryId = dailyShopping.id,
+            categoryName = dailyShopping.name,
+            merchant = "支付宝",
+            note = "普通日用消费",
+            timestamp = baseTime + 250_000L,
+            parserUsed = "LOCAL_RULE",
+            tags = "淘宝,日用,优惠"
+        )
+        val mergeEqualTie = deduplicator.findMatchAndMerge(
+            incomingDraft = alipayConflictDraft,
+            incomingChannel = CaptureChannel.NOTIFICATION,
+            incomingSourcePackage = "com.eg.android.AlipayGphone",
+            incomingRawText = "支付宝付款99.00元",
+            recentTransactions = listOf(wechatShellTx),
+            recentLogsByTxId = mapOf(wechatShellTx.id to wechatShellLog),
+            accountsById = accountsById,
+            categoriesById = categoriesById
+        )!!
+        val tagsEqualTie = TagTextCodec.parse(mergeEqualTie.mergedRequest.tags)
+        assertEquals(listOf("拼多多", "日用", "优惠"), tagsEqualTie)
+    }
 }

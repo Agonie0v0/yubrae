@@ -12,8 +12,12 @@ import com.yubrae.app.data.db.DefaultSeedData
 import com.yubrae.app.data.db.ParseRuleEntity
 import com.yubrae.app.data.db.TagTextCodec
 import com.yubrae.app.data.db.TransactionType
+import com.yubrae.app.domain.RecordUsageRanker
+import com.yubrae.app.ui.components.CartoonCategoryIcons
+import com.yubrae.app.ui.components.KairoIcons
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -700,6 +704,169 @@ class LocalRuleParserTest {
             assertEquals(MoneyAmount.parseToMicros("50.00"), mixedDraft!!.origAmountMicros)
             assertEquals("", mixedDraft.accountHint)
             assertEquals(walletId, mixedDraft.accountId)
+        }
+    }
+
+    @Test
+    fun inferAutoTags_recognizesAll11ShoppingPlatformsMutuallyExclusivelyAndPreventsCrossPlatformBleed() {
+        assertEquals(
+            setOf("拼多多", "淘宝", "京东", "美团", "饿了么", "抖音", "小红书", "得物", "唯品会", "盒马", "山姆"),
+            LocalRuleParser.SHOPPING_PLATFORM_TAGS
+        )
+
+        // 1. 来源包名第一优先级命中，且绝不叠加文本里的其他平台标签
+        val packageCases = listOf(
+            Triple("com.xunmeng.pinduoduo", "拼多多店铺", "可用京东白条优惠券 淘宝同款") to "拼多多",
+            Triple("com.taobao.taobao", "旗舰店", "拼多多百亿补贴同款") to "淘宝",
+            Triple("com.tmall.wireless", "天猫超市", "京东比价 唯品会") to "淘宝",
+            Triple("com.taobao.idlefish", "闲鱼买家", "得物鉴别 抖音爆款") to "淘宝",
+            Triple("com.jingdong.app.mall", "京东自营", "淘宝比价 小红书推荐") to "京东",
+            Triple("com.jd.jrapp", "京东金融", "美团优惠") to "京东",
+            Triple("com.sankuai.meituan", "美团外卖", "饿了么红包 抖音团购") to "美团",
+            Triple("com.sankuai.meituan.takeoutnew", "外卖商家", "饿了么专享") to "美团",
+            Triple("com.dianping.v1", "点评商户", "抖音团购") to "美团",
+            Triple("me.ele", "肯德基宅急送", "美团配送 盒马生鲜") to "饿了么",
+            Triple("com.ss.android.ugc.aweme", "抖音小店", "小红书种草 淘宝旗舰店") to "抖音",
+            Triple("com.ss.android.ugc.aweme.lite", "抖音商城", "拼多多同款") to "抖音",
+            Triple("com.xingin.xhs", "买手店", "淘宝链接 京东物流") to "小红书",
+            Triple("com.shizhuang.duapp", "得物潮流", "淘宝同款 京东配送") to "得物",
+            Triple("com.achievo.vipshop", "品牌特卖", "拼多多同款") to "唯品会",
+            Triple("com.wudaokou.hippo", "盒马鲜生", "美团买菜 山姆同款") to "盒马",
+            Triple("cn.samsclub.app", "山姆会员商店", "盒马生鲜 京东配送") to "山姆"
+        )
+        packageCases.forEach { (triple, expectedTag) ->
+            val (pkg, merchant, text) = triple
+            val tags = TagTextCodec.parse(parser.inferAutoTags(pkg, merchant, text))
+            val platformTags = tags.filter { it in LocalRuleParser.SHOPPING_PLATFORM_TAGS }
+            assertEquals("Expected [$expectedTag] for $pkg", listOf(expectedTag), platformTags)
+        }
+
+        // 2. 微信/支付宝/短信等非购物包名：有序单分支从 merchant 与 fullText 识别，同样最多 1 个平台标签
+        val fallbackCases = listOf(
+            Triple("com.tencent.mm", "天猫超市", "天猫超市购物 美团比价") to "淘宝",
+            Triple("com.eg.android.AlipayGphone", "闲鱼", "闲鱼交易 京东") to "淘宝",
+            Triple("com.tencent.mm", "大众点评", "大众点评团购券") to "美团",
+            Triple("com.tencent.mm", "毒App", "毒App潮流球鞋") to "得物",
+            Triple("com.eg.android.AlipayGphone", "毒", "向毒付款399.00元") to "得物",
+            Triple("95555", "网银在线", "网银在线消费199.00元") to "京东",
+            Triple("com.tencent.mm", "JD商城", "向JD付款88.00元") to "京东",
+            Triple("com.tencent.mm", "拉扎斯", "饿了么外卖") to "饿了么",
+            Triple("com.tencent.mm", "抖音支付", "抖音直播间下单 小红书同款") to "抖音",
+            Triple("com.eg.android.AlipayGphone", "小红书商城", "小红书好物") to "小红书",
+            Triple("com.tencent.mm", "唯品会特卖", "唯品会下单") to "唯品会",
+            Triple("com.tencent.mm", "盒马鲜生", "盒马生鲜采购 淘宝登录") to "盒马",
+            Triple("com.eg.android.AlipayGphone", "山姆会员商店", "山姆采购 京东快递") to "山姆",
+            Triple("com.tencent.mm", "拼多多平台商户", "多多买菜订单") to "拼多多"
+        )
+        fallbackCases.forEach { (triple, expectedTag) ->
+            val (pkg, merchant, text) = triple
+            val tags = TagTextCodec.parse(parser.inferAutoTags(pkg, merchant, text))
+            val platformTags = tags.filter { it in LocalRuleParser.SHOPPING_PLATFORM_TAGS }
+            assertEquals("Expected [$expectedTag] for $merchant / $text", listOf(expectedTag), platformTags)
+        }
+
+        // 3. 多平台混杂正文在通用包名下也最多输出 1 个平台标签
+        val mixedTextTags = TagTextCodec.parse(
+            parser.inferAutoTags(
+                sourcePackage = "com.tencent.mm",
+                merchant = "微信支付",
+                fullText = "京东订单可使用拼多多优惠与淘宝比价"
+            )
+        )
+        assertEquals(1, mixedTextTags.count { it in LocalRuleParser.SHOPPING_PLATFORM_TAGS })
+
+        // 4. 宽泛子串误伤防护："jd"、"毒"、"eleme" 边界校验
+        val safeNoPlatformSamples = listOf(
+            Triple("com.tencent.mm", "数码专营", "adjust支架 XJD123型号"),
+            Triple("com.tencent.mm", "日用百货", "购买滴露消毒液与防毒面具"),
+            Triple("com.tencent.mm", "软件商店", "杀毒软件会员"),
+            Triple("com.tencent.mm", "潮玩店", "毒液手办摆件"),
+            Triple("com.tencent.mm", "配件店", "Element Case手机壳")
+        )
+        safeNoPlatformSamples.forEach { (pkg, merchant, text) ->
+            val tags = TagTextCodec.parse(parser.inferAutoTags(pkg, merchant, text))
+            assertTrue(
+                "Expected no platform tag for '$text', got $tags",
+                tags.none { it in LocalRuleParser.SHOPPING_PLATFORM_TAGS }
+            )
+        }
+
+        // 5. 11 个购物平台在 RecordUsageRanker 中均具备已注册且非空的卡通标签样式
+        LocalRuleParser.SHOPPING_PLATFORM_TAGS.forEach { platformTag ->
+            val (iconKey, colorHex) = RecordUsageRanker.suggestTagStyle(platformTag)
+            assertTrue("Expected non-blank icon for $platformTag", iconKey.isNotBlank())
+            assertTrue(
+                "Expected registered CartoonCategoryIcons key for $platformTag, got $iconKey",
+                CartoonCategoryIcons.hasBespokeIcon(iconKey)
+            )
+            assertNotNull("Expected KairoIcons.tagIcon for $platformTag ($iconKey)", KairoIcons.tagIcon(iconKey))
+            assertTrue("Expected positive color for $platformTag", colorHex != 0L)
+        }
+    }
+
+    @Test
+    fun inferAutoTags_preventsCommuteAndTravelFalsePositivesWhilePreservingRealTrips() {
+        // 1. 通勤防误触发：收货地址/地标/商品修饰词不触发 通勤
+        val commuteFalsePositives = listOf(
+            Triple("com.taobao.taobao", "家居百货", "纯棉抽纸 收货地址：朝阳区国贸地铁站旁") to "家居日用",
+            Triple("com.sankuai.meituan.takeoutnew", "瑞幸咖啡", "拿铁 配送地址：建设路公交站对面") to "外卖",
+            Triple("com.xunmeng.pinduoduo", "文具店", "卡通硅胶公交卡套门禁卡套") to "日用购物",
+            Triple("com.taobao.taobao", "玩具旗舰店", "儿童电动地铁玩具轨道车") to "童装玩具",
+            Triple("com.jingdong.app.mall", "模型馆", "1:87 复兴号高铁模型摆件") to "日用购物",
+            Triple("com.tencent.mm", "顺丰速运", "收货地址：海淀区中关村地铁站附近") to "快递邮寄",
+            // 即便误传了交通分类，明显属于商品修饰词/地址的样本也不应误打 通勤
+            Triple("com.taobao.taobao", "旗舰店", "公交卡套 地铁玩具 高铁模型") to "地铁公交"
+        )
+        commuteFalsePositives.forEach { (triple, cat) ->
+            val (pkg, merchant, text) = triple
+            val tags = TagTextCodec.parse(parser.inferAutoTags(pkg, merchant, text, categoryName = cat))
+            assertFalse("Must not infer 通勤 for '$text', got $tags", tags.contains("通勤"))
+        }
+
+        // 2. 通勤合法出行用例：地铁/公交/打车/铁路/NFC交通卡均正常命中
+        val commuteValidSamples = listOf(
+            Triple("com.miui.tsmclient", "重庆畅通卡", "刷卡消费2.50元，卡内余额38.50元") to "地铁公交",
+            Triple("com.tencent.mm", "深圳地铁", "微信支付：向深圳地铁乘车码付款4.00元") to "地铁公交",
+            Triple("com.eg.android.AlipayGphone", "滴滴出行", "你向滴滴出行付款28.60元") to "交通出行",
+            Triple("com.tencent.mm", "杭州公交", "向杭州公交乘车扣费2.00元") to "",
+            Triple("com.tencent.mm", "中国铁路12306", "购买G102次高铁车票553.00元") to "高铁火车",
+            Triple("share", "出行通知", "刚刚在地铁闸机扣款5.00元，可用余额95.00元") to "交通出行"
+        )
+        commuteValidSamples.forEach { (triple, cat) ->
+            val (pkg, merchant, text) = triple
+            val tags = TagTextCodec.parse(parser.inferAutoTags(pkg, merchant, text, categoryName = cat))
+            assertTrue("Expected 通勤 for '$merchant / $text', got $tags", tags.contains("通勤"))
+        }
+
+        // 3. 差旅防误触发：商品修饰词与收货地址不触发 差旅
+        val travelFalsePositives = listOf(
+            Triple("com.taobao.taobao", "数码配件店", "航空铝合金折叠手机支架") to "数码配件",
+            Triple("com.xunmeng.pinduoduo", "日用店", "加厚一次性航空杯100只装") to "家居日用",
+            Triple("com.jingdong.app.mall", "家纺店", "五星级酒店同款纯棉浴巾") to "家居日用",
+            Triple("com.taobao.taobao", "香氛店", "法式酒店风无火香薰摆件") to "家居日用",
+            Triple("com.xunmeng.pinduoduo", "洗护店", "便携旅行装洗发水沐浴露分装瓶") to "日用购物",
+            Triple("com.taobao.taobao", "潮玩店", "99元机票盲盒兑换券") to "休闲娱乐",
+            Triple("com.sankuai.meituan.takeoutnew", "瑞幸咖啡", "配送地址：全季酒店大堂") to "外卖"
+        )
+        travelFalsePositives.forEach { (triple, cat) ->
+            val (pkg, merchant, text) = triple
+            val tags = TagTextCodec.parse(parser.inferAutoTags(pkg, merchant, text, categoryName = cat))
+            assertFalse("Must not infer 差旅 for '$text', got $tags", tags.contains("差旅"))
+        }
+
+        // 4. 差旅合法预订用例：机票/航旅/OTA/连锁酒店均正常命中
+        val travelValidSamples = listOf(
+            Triple("com.tencent.mm", "携程旅行", "机票预订 上海-北京 980.00元") to "机票船票",
+            Triple("com.eg.android.AlipayGphone", "飞猪", "东方航空机票订单 1120.00元") to "",
+            Triple("com.tencent.mm", "去哪儿旅行", "酒店预订 268.00元") to "",
+            Triple("com.eg.android.AlipayGphone", "华住会", "汉庭酒店住宿订单 310.00元") to "酒店民宿",
+            Triple("com.tencent.mm", "亚朵酒店", "亚朵住宿消费 480.00元") to "",
+            Triple("com.sankuai.meituan", "全季酒店(中关村店)", "预订大床房1晚 398.00元") to "酒店民宿"
+        )
+        travelValidSamples.forEach { (triple, cat) ->
+            val (pkg, merchant, text) = triple
+            val tags = TagTextCodec.parse(parser.inferAutoTags(pkg, merchant, text, categoryName = cat))
+            assertTrue("Expected 差旅 for '$merchant / $text', got $tags", tags.contains("差旅"))
         }
     }
 }
