@@ -128,6 +128,7 @@ object CheckoutNotificationConfirmHelper {
     private val ETA_DELIVERY_REGEX = Regex("预计.{0,12}送达")
     private val TIME_DELIVERY_REGEX = Regex("\\d{1,2}:\\d{2}\\s*送达")
     private val PURE_NUMBER_REGEX = Regex("^[+-]?\\d+(?:[.,]\\d+)?$")
+    private val LOWERCASE_ASCII_TOKEN_REGEX = Regex("^[a-z][a-z0-9_-]{0,31}$")
     private val URI_SCHEME_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://")
     private val FILE_NAME_REGEX = Regex(
         "^[A-Za-z0-9_./-]+\\.(?:png|jpg|jpeg|webp|gif|svg|json|xml|pag|lottie|mp3|mp4)$",
@@ -136,6 +137,132 @@ object CheckoutNotificationConfirmHelper {
     private val SNAKE_CASE_ID_REGEX = Regex("^[a-zA-Z0-9]+_[a-zA-Z0-9_]+$")
     private val PACKAGE_OR_RES_ID_REGEX = Regex("^[a-z][a-z0-9_]*(?:\\.[a-z0-9_]+){2,}$")
     private val STATUS_OR_ETA_NOISE_REGEX = Regex("(?:\\d{1,2}:\\d{2}|预计.{0,12}送达)")
+
+    private val IGNORED_FOCUS_JSON_KEYS = setOf(
+        "scene",
+        "business",
+        "biz",
+        "biztype",
+        "template",
+        "type",
+        "protocol",
+        "version",
+        "mode",
+        "style",
+        "layout",
+        "align",
+        "gravity",
+        "color",
+        "bgcolor",
+        "textcolor",
+        "colortitle",
+        "colorcontent",
+        "icon",
+        "pic",
+        "image",
+        "badge",
+        "avatar",
+        "logo",
+        "action",
+        "actionintent",
+        "intent",
+        "deeplink",
+        "url",
+        "uri",
+        "link",
+        "id",
+        "tag",
+        "channel",
+        "status",
+        "state",
+        "code",
+        "key",
+        "package",
+        "packagename",
+        "anim",
+        "animation",
+        "lottie",
+        "pag",
+        "sound",
+        "vibration",
+        "priority",
+        "level",
+        "category",
+        "islandproperty",
+        "updatable",
+        "enablefloat",
+        "hideicon",
+        "showsmallicon",
+        "tickericon",
+        "webfallback",
+        "alipaylink",
+        "wechatlink"
+    )
+
+    private val IGNORED_FOCUS_JSON_KEY_SUFFIXES = listOf(
+        "color",
+        "icon",
+        "pic",
+        "url",
+        "uri",
+        "link",
+        "intent"
+    )
+
+    private val PRIORITY_FOCUS_JSON_KEYS = listOf(
+        "title",
+        "subtitle",
+        "content",
+        "ticker",
+        "desc",
+        "summary",
+        "aodtitle",
+        "shopname",
+        "merchantname",
+        "storename"
+    )
+
+    private val PRIORITY_FOCUS_JSON_KEY_SET = PRIORITY_FOCUS_JSON_KEYS.toSet()
+
+    private val GENERIC_NOTIFICATION_PLATFORM_TITLES = setOf(
+        "淘宝",
+        "淘宝闪购",
+        "天猫",
+        "美团",
+        "美团外卖",
+        "饿了么",
+        "京东",
+        "拼多多",
+        "抖音",
+        "支付宝",
+        "微信"
+    )
+
+    private val NOTIFICATION_MERCHANT_BOILERPLATE_CUES = listOf(
+        "，",
+        "。",
+        "！",
+        "!",
+        "？",
+        "?",
+        "请",
+        "您的",
+        "骑手",
+        "骑士",
+        "配送",
+        "订单",
+        "送达",
+        "接单",
+        "取餐",
+        "出餐",
+        "备餐",
+        "点击",
+        "查看",
+        "已支付",
+        "付款成功",
+        "支付成功",
+        "下单成功"
+    )
 
     private val FOCUS_URL_SCHEMES = listOf(
         "http://",
@@ -167,19 +294,39 @@ object CheckoutNotificationConfirmHelper {
         return collected.toList()
     }
 
+    private fun isIgnoredFocusJsonKey(key: String): Boolean {
+        val lower = key.trim().lowercase(Locale.ROOT)
+        if (lower.isEmpty()) return false
+        if (lower in IGNORED_FOCUS_JSON_KEYS) return true
+        return IGNORED_FOCUS_JSON_KEY_SUFFIXES.any { lower.endsWith(it) }
+    }
+
     private fun collectHyperOsFocusElement(
         element: JsonElement,
-        out: MutableSet<String>
+        out: MutableSet<String>,
+        parentKey: String = ""
     ) {
+        if (parentKey.isNotEmpty() && isIgnoredFocusJsonKey(parentKey)) return
         when (element) {
             is JsonObject -> {
-                for (value in element.values) {
-                    collectHyperOsFocusElement(value, out)
+                val validEntries = element.entries.filter { !isIgnoredFocusJsonKey(it.key) }
+                val priorityEntriesByKey = validEntries
+                    .filter { it.key.trim().lowercase(Locale.ROOT) in PRIORITY_FOCUS_JSON_KEY_SET }
+                    .groupBy { it.key.trim().lowercase(Locale.ROOT) }
+                for (priorityKey in PRIORITY_FOCUS_JSON_KEYS) {
+                    priorityEntriesByKey[priorityKey]?.forEach { (key, value) ->
+                        collectHyperOsFocusElement(value, out, key)
+                    }
+                }
+                for ((key, value) in validEntries) {
+                    if (key.trim().lowercase(Locale.ROOT) !in PRIORITY_FOCUS_JSON_KEY_SET) {
+                        collectHyperOsFocusElement(value, out, key)
+                    }
                 }
             }
             is JsonArray -> {
                 for (item in element) {
-                    collectHyperOsFocusElement(item, out)
+                    collectHyperOsFocusElement(item, out, parentKey)
                 }
             }
             is JsonPrimitive -> {
@@ -196,6 +343,7 @@ object CheckoutNotificationConfirmHelper {
         if (text.isBlank() || text.length > 80) return false
         if (text.startsWith("#")) return false
         if (PURE_NUMBER_REGEX.matches(text)) return false
+        if (LOWERCASE_ASCII_TOKEN_REGEX.matches(text)) return false
 
         val lower = text.lowercase(Locale.ROOT)
         if (lower == "true" || lower == "false" || lower == "null") return false
@@ -245,10 +393,10 @@ object CheckoutNotificationConfirmHelper {
         val takeoutHint = isTakeoutNotification(snapshot.packageName, lines)
         val parserSignal = parser.detectCheckoutCompletionSignal(snapshot)
         if (parserSignal != null) {
-            val cleanMerchantHint = if (isNotificationStatusOrEtaNoise(parserSignal.merchantHint)) {
-                ""
+            val cleanMerchantHint = if (isInvalidNotificationMerchantHint(parserSignal.merchantHint)) {
+                pickCleanNotificationMerchantHint(lines)
             } else {
-                parserSignal.merchantHint
+                parserSignal.merchantHint.trim()
             }
             val cleanGoodsHint = if (isNotificationStatusOrEtaNoise(parserSignal.goodsHint)) {
                 ""
@@ -276,6 +424,7 @@ object CheckoutNotificationConfirmHelper {
 
         return CheckoutCompletionSignal(
             pageKind = pageKind,
+            merchantHint = pickCleanNotificationMerchantHint(lines),
             isTakeout = takeoutHint,
             summaryText = lines.joinToString("\n"),
             isStrongPaidSignal = true
@@ -361,5 +510,24 @@ object CheckoutNotificationConfirmHelper {
         if (trimmed.isEmpty()) return false
         return STATUS_OR_ETA_NOISE_REGEX.containsMatchIn(trimmed) ||
             ALL_CONFIRM_PHRASES.any { trimmed.contains(it) }
+    }
+
+    private fun isInvalidNotificationMerchantHint(text: String): Boolean {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return true
+        if (isNotificationStatusOrEtaNoise(trimmed)) return true
+        if (trimmed in GENERIC_NOTIFICATION_PLATFORM_TITLES) return true
+        if (PURE_NUMBER_REGEX.matches(trimmed) || LOWERCASE_ASCII_TOKEN_REGEX.matches(trimmed)) return true
+        return NOTIFICATION_MERCHANT_BOILERPLATE_CUES.any { trimmed.contains(it) }
+    }
+
+    private fun pickCleanNotificationMerchantHint(lines: List<String>): String {
+        for (rawLine in lines) {
+            val line = rawLine.trim()
+            if (line.length !in 2..36) continue
+            if (isInvalidNotificationMerchantHint(line)) continue
+            return line
+        }
+        return ""
     }
 }

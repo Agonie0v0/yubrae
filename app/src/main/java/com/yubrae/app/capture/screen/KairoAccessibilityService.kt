@@ -3,6 +3,8 @@ package com.yubrae.app.capture.screen
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Rect
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -25,6 +27,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -86,6 +91,21 @@ class KairoAccessibilityService : AccessibilityService() {
         get() = cachedContainerOrNull()?.checkoutSessionTracker ?: fallbackCheckoutTracker
 
     private var scanJob: Job? = null
+    private var settingsSyncJob: Job? = null
+
+    @Volatile
+    private var latestSettings: AppSettings? = null
+
+    @Volatile
+    private var lastAppliedPackageNames: Set<String>? = null
+
+    @Volatile
+    private var desiredPackageNames: Set<String>? = null
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    private var lastEcommerceContentScanAt: Long = 0L
 
     @Volatile
     private var latestWindowPackage: String = ""
@@ -136,6 +156,11 @@ class KairoAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         cachedContainer = CaptureRuntimeHelper.containerOrNull(applicationContext)
+        settingsSyncJob?.cancel()
+        settingsSyncJob = null
+        lastAppliedPackageNames = null
+        desiredPackageNames = null
+        lastEcommerceContentScanAt = 0L
         checkoutSessionTracker.reset()
         latestWindowPackage = ""
         latestWindowClassName = ""
@@ -152,6 +177,25 @@ class KairoAccessibilityService : AccessibilityService() {
         lastStage1ScanWasAuthOrCashier = false
         lastStage1ContentPokeAt = 0L
         clearPendingDiagnostics()
+        val container = cachedContainerOrNull()
+        applyDynamicPackageFilter(
+            settings = latestSettings,
+            dynamicOcrPackages = container?.cloudRuleRepository?.currentWatchedOcrPackages().orEmpty()
+        )
+        if (container != null) {
+            settingsSyncJob = serviceScope.launch {
+                combine(
+                    container.settingsStore.settingsFlow,
+                    container.cloudRuleRepository.status
+                        .map { it.watchedOcrPackages }
+                        .distinctUntilChanged()
+                ) { s, pkgs -> s to pkgs }
+                    .collect { (s, pkgs) ->
+                        latestSettings = s
+                        applyDynamicPackageFilter(s, pkgs)
+                    }
+            }
+        }
         if (BuildConfig.DEBUG) {
             Log.i(TAG, "onServiceConnected: bound pkg=$packageName")
         }
@@ -167,6 +211,7 @@ class KairoAccessibilityService : AccessibilityService() {
         ) {
             return
         }
+        if (latestSettings?.accessibilityCaptureEnabled == false) return
 
         val nowMillis = System.currentTimeMillis()
         if (eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED &&
@@ -248,6 +293,9 @@ class KairoAccessibilityService : AccessibilityService() {
             latestWindowId = eventWindowId
             latestWindowClassName = ""
         }
+        if (pkgChanged || windowChanged || eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            lastEcommerceContentScanAt = 0L
+        }
 
         if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             val cls = event.className?.toString()?.trim().orEmpty()
@@ -278,6 +326,18 @@ class KairoAccessibilityService : AccessibilityService() {
         }
 
         val isStage1Active = activePending?.isCashierStage == true
+        if (shouldDropNonStage1EcommerceEvent(
+                packageName = pkg,
+                eventType = eventType,
+                isStage1Active = isStage1Active,
+                isDiagnosticCaptureEnabled = latestSettings?.accessibilityDiagnosticCaptureEnabled == true,
+                nowMillis = nowMillis,
+                lastContentScanAtMillis = lastEcommerceContentScanAt
+            )
+        ) {
+            return
+        }
+
         val retryDelays = if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             debugLog("event=WINDOW_STATE pkg=$pkg winId=$latestWindowId cls=${event.className} tracked=$latestWindowClassName")
             if (isStage1Active) ACTIVE_STAGE1_RETRY_DELAYS else WINDOW_STATE_RETRY_DELAYS
@@ -300,6 +360,12 @@ class KairoAccessibilityService : AccessibilityService() {
             } else {
                 CONTENT_OR_SCROLL_RETRY_DELAYS
             }
+        }
+
+        if (eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
+            ScreenBillParser.isEcommerceOrDeliveryPackage(pkg)
+        ) {
+            lastEcommerceContentScanAt = nowMillis
         }
 
         flushPendingScanDiagnosticIfNeeded()
@@ -337,6 +403,12 @@ class KairoAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        settingsSyncJob?.cancel()
+        settingsSyncJob = null
+        lastAppliedPackageNames = null
+        desiredPackageNames = null
+        lastEcommerceContentScanAt = 0L
+        mainHandler.removeCallbacksAndMessages(null)
         scanJob?.cancel()
         clearPendingDiagnostics()
         lastStage1ScanWasAuthOrCashier = false
@@ -354,7 +426,7 @@ class KairoAccessibilityService : AccessibilityService() {
         if (strongTexts.isEmpty()) return
         serviceScope.launch {
             val container = cachedContainerOrNull() ?: return@launch
-            val settings = runSuspendCatching { container.settingsStore.getSnapshot() }.getOrNull()
+            val settings = latestSettings ?: runSuspendCatching { container.settingsStore.getSnapshot() }.getOrNull()
             if (settings?.accessibilityCaptureEnabled == false) return@launch
 
             val snap = ScreenSnapshot(
@@ -427,7 +499,7 @@ class KairoAccessibilityService : AccessibilityService() {
             debugLog("attempt=$attempt pkg=$expectedPackage -> container null")
             return ScanAttemptOutcome.NOT_READY_OR_UNKNOWN
         }
-        val settings = runSuspendCatching { container.settingsStore.getSnapshot() }.getOrNull()
+        val settings = latestSettings ?: runSuspendCatching { container.settingsStore.getSnapshot() }.getOrNull()
         if (settings != null && !settings.accessibilityCaptureEnabled) {
             debugLog("attempt=$attempt pkg=$expectedPackage -> accessibilityCaptureEnabled=false")
             clearPendingDiagnostics()
@@ -759,6 +831,40 @@ class KairoAccessibilityService : AccessibilityService() {
     private fun cachedContainerOrNull(): AppContainer? {
         cachedContainer?.let { return it }
         return CaptureRuntimeHelper.containerOrNull(applicationContext)?.also { cachedContainer = it }
+    }
+
+    private fun applyDynamicPackageFilter(
+        settings: AppSettings?,
+        dynamicOcrPackages: Set<String>
+    ) {
+        val nextPackages = computeEffectiveWatchedPackages(
+            selfPackageName = packageName,
+            settings = settings,
+            dynamicOcrPackages = dynamicOcrPackages
+        )
+        if (lastAppliedPackageNames == nextPackages && desiredPackageNames == nextPackages) return
+        desiredPackageNames = nextPackages
+
+        val applyBlock = {
+            val targetPackages = desiredPackageNames
+            if (targetPackages != null && lastAppliedPackageNames != targetPackages) {
+                runCatching {
+                    val currentInfo = serviceInfo ?: return@runCatching
+                    currentInfo.packageNames = targetPackages.toTypedArray()
+                    setServiceInfo(currentInfo)
+                    lastAppliedPackageNames = targetPackages
+                    debugLog("applyDynamicPackageFilter: applied ${targetPackages.size} packages")
+                }.onFailure { err ->
+                    debugLog("applyDynamicPackageFilter failed: ${err.message}")
+                }
+            }
+        }
+
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            applyBlock()
+        } else {
+            mainHandler.post(applyBlock)
+        }
     }
 
     private fun isWatchedScreenPackage(
@@ -1734,6 +1840,7 @@ class KairoAccessibilityService : AccessibilityService() {
         private val CONTENT_OR_SCROLL_RETRY_DELAYS = longArrayOf(60L, 260L, 650L)
         private val ACTIVE_STAGE1_RETRY_DELAYS = longArrayOf(40L, 120L, 150L, 180L, 220L, 260L, 350L)
         private const val STAGE1_CONTENT_POKE_THROTTLE_MS = 120L
+        private const val ECOMMERCE_CONTENT_THROTTLE_MS = 800L
         private const val TRAILING_RESCAN_DELAY_MS = 180L
         private const val MAX_TREE_NODES = 2500
         private const val MAX_TREE_DEPTH = 48
@@ -1809,6 +1916,65 @@ class KairoAccessibilityService : AccessibilityService() {
                 return false
             }
             return true
+        }
+
+        internal fun computeEffectiveWatchedPackages(
+            selfPackageName: String,
+            settings: AppSettings?,
+            dynamicOcrPackages: Set<String>
+        ): Set<String> {
+            if (settings?.accessibilityCaptureEnabled == false) {
+                return setOf(selfPackageName)
+            }
+            if (settings != null &&
+                !settings.accessibilityPaySuccessEnabled &&
+                !settings.accessibilityBillDetailEnabled &&
+                !settings.accessibilityOrderDetailEnabled &&
+                !settings.accessibilityDiagnosticCaptureEnabled
+            ) {
+                return setOf(selfPackageName)
+            }
+            val base = (ScreenBillParser.watchedExactPackages() + dynamicOcrPackages)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.equals(selfPackageName, ignoreCase = true) }
+                .toMutableSet()
+            if (settings != null &&
+                !settings.accessibilityOrderDetailEnabled &&
+                !settings.accessibilityPaySuccessEnabled &&
+                !settings.accessibilityDiagnosticCaptureEnabled
+            ) {
+                val ecommerceLower = ScreenBillParser.ecommerceOnlyPackages()
+                    .map { it.trim().lowercase(Locale.ROOT) }
+                    .toSet()
+                base.removeAll { it.lowercase(Locale.ROOT) in ecommerceLower }
+            }
+            return if (base.isEmpty()) setOf(selfPackageName) else base.toSortedSet()
+        }
+
+        internal fun shouldDropNonStage1EcommerceEvent(
+            packageName: String,
+            eventType: Int,
+            isStage1Active: Boolean,
+            isDiagnosticCaptureEnabled: Boolean,
+            nowMillis: Long,
+            lastContentScanAtMillis: Long
+        ): Boolean {
+            if (!ScreenBillParser.isEcommerceOrDeliveryPackage(packageName) ||
+                isStage1Active ||
+                isDiagnosticCaptureEnabled
+            ) {
+                return false
+            }
+            if (eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+                return true
+            }
+            if (eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
+                lastContentScanAtMillis > 0L &&
+                (nowMillis - lastContentScanAtMillis) < ECOMMERCE_CONTENT_THROTTLE_MS
+            ) {
+                return true
+            }
+            return false
         }
     }
 }

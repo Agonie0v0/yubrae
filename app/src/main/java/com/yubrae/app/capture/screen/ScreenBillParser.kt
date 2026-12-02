@@ -554,7 +554,7 @@ class ScreenBillParser(
         val isTakeout = pkgLower in TAKEOUT_PACKAGES || hasTakeoutCue(lines)
         val merchantHint: String
         val goodsHint: String
-        if (isEcommerce) {
+        if (isEcommerce && resolvedKind == ScreenPageKind.ORDER_DETAIL) {
             val orderInfo = extractOrderDetailMerchantAndGoods(lines, fields)
             merchantHint = orderInfo.merchant.ifBlank {
                 resolveMerchant(lines, fields, TransactionType.EXPENSE, snapshot.packageName)
@@ -2336,6 +2336,8 @@ class ScreenBillParser(
             !isStrictFieldLabelLine(nextLine) &&
             !isActionButtonOnly(nextLine) &&
             !isPlaceholderFieldValue(nextLine) &&
+            !CASHIER_PAY_BUTTON_AMOUNT_REGEX.containsMatchIn(nextLine) &&
+            !(DISCOUNT_NEXT_LINE_PAYMENT_EXCLUSION_REGEX.containsMatchIn(nextLine) && !containsNoiseAmountKeyword(nextLine)) &&
             looksLikeDiscountAmountLine(nextLine)
         ) {
             ignoredIndices.add(labelLineIndex + 1)
@@ -2385,7 +2387,9 @@ class ScreenBillParser(
             isDirectionalHeroAmountLine(line1) ||
             isStrictFieldLabelLine(line1) ||
             isActionButtonOnly(line1) ||
-            isPlaceholderFieldValue(line1)
+            isPlaceholderFieldValue(line1) ||
+            CASHIER_PAY_BUTTON_AMOUNT_REGEX.containsMatchIn(line1) ||
+            (DISCOUNT_NEXT_LINE_PAYMENT_EXCLUSION_REGEX.containsMatchIn(line1) && !containsNoiseAmountKeyword(line1))
         ) {
             return labelLineIndex + 1
         }
@@ -2506,6 +2510,7 @@ class ScreenBillParser(
         if (normalized in UI_STOP_WORDS || UI_STOP_PREFIXES.any { normalized.startsWith(it) }) return false
         if (PAY_SUCCESS_PHRASES.any { normalized == it } || IGNORED_STATUS_KEYWORDS.any { normalized == it }) return false
         if (CHAT_BUBBLE_MARKERS.any { normalized.contains(it) }) return false
+        if (INACTIVE_DISCOUNT_SELECTOR_FIELD_EXCLUSION_REGEX.containsMatchIn(normalized)) return false
         return IGNORED_FIELD_LABEL_REGEX.containsMatchIn(normalized)
     }
 
@@ -3452,12 +3457,21 @@ class ScreenBillParser(
         for ((idx, line) in lines.withIndex()) {
             if (idx in unselectedLineIndices) continue
             val trimmed = line.trim()
-            if (trimmed.isEmpty() || DISCOUNT_NON_DISCOUNT_EXCLUSION_REGEX.containsMatchIn(trimmed)) continue
+            if (trimmed.isEmpty() ||
+                DISCOUNT_NON_DISCOUNT_EXCLUSION_REGEX.containsMatchIn(trimmed) ||
+                DISCOUNT_PROMO_OR_INACTIVE_EXCLUSION_REGEX.containsMatchIn(trimmed)
+            ) {
+                continue
+            }
             if (SUMMARY_DISCOUNT_LABEL_REGEX.containsMatchIn(trimmed)) {
                 extractPositiveDiscountValueFromLine(trimmed)?.let { return it }
                 if ((idx + 1) !in unselectedLineIndices) {
                     val next = lines.getOrNull(idx + 1)?.trim().orEmpty()
-                    if (next.isNotEmpty() && !DISCOUNT_NON_DISCOUNT_EXCLUSION_REGEX.containsMatchIn(next)) {
+                    if (next.isNotEmpty() &&
+                        !DISCOUNT_NON_DISCOUNT_EXCLUSION_REGEX.containsMatchIn(next) &&
+                        !DISCOUNT_PROMO_OR_INACTIVE_EXCLUSION_REGEX.containsMatchIn(next) &&
+                        !DISCOUNT_NEXT_LINE_PAYMENT_EXCLUSION_REGEX.containsMatchIn(next)
+                    ) {
                         extractPositiveDiscountValueFromLine(next, allowStandalone = true)?.let { return it }
                     }
                 }
@@ -3469,7 +3483,11 @@ class ScreenBillParser(
             if (idx in unselectedLineIndices) continue
             val trimmed = line.trim()
             if (!trimmed.startsWith("已选中,") && !trimmed.startsWith("已选中，")) continue
-            if (DISCOUNT_NON_DISCOUNT_EXCLUSION_REGEX.containsMatchIn(trimmed)) continue
+            if (DISCOUNT_NON_DISCOUNT_EXCLUSION_REGEX.containsMatchIn(trimmed) ||
+                DISCOUNT_PROMO_OR_INACTIVE_EXCLUSION_REGEX.containsMatchIn(trimmed)
+            ) {
+                continue
+            }
             if (!EXPLICIT_DISCOUNT_KEYWORD_REGEX.containsMatchIn(trimmed)) continue
             if (FULL_REDUCTION_REGEX.containsMatchIn(trimmed) && !trimmed.contains('-')) continue
             extractPositiveDiscountValueFromLine(trimmed)?.let { return it }
@@ -3480,27 +3498,67 @@ class ScreenBillParser(
             if (field.key != FieldKey.IGNORED_AMOUNT) continue
             if (field.lineIndex in unselectedLineIndices || field.labelLineIndex in unselectedLineIndices) continue
             val label = field.rawLabel.trim()
-            if (DISCOUNT_NON_DISCOUNT_EXCLUSION_REGEX.containsMatchIn(label)) continue
+            val value = field.value.trim()
+            if (DISCOUNT_NON_DISCOUNT_EXCLUSION_REGEX.containsMatchIn(label) ||
+                DISCOUNT_NON_DISCOUNT_EXCLUSION_REGEX.containsMatchIn(value) ||
+                DISCOUNT_PROMO_OR_INACTIVE_EXCLUSION_REGEX.containsMatchIn(label) ||
+                DISCOUNT_PROMO_OR_INACTIVE_EXCLUSION_REGEX.containsMatchIn(value)
+            ) {
+                continue
+            }
             if (!EXPLICIT_DISCOUNT_KEYWORD_REGEX.containsMatchIn(label)) continue
-            if (FULL_REDUCTION_REGEX.containsMatchIn(field.value) && !field.value.contains('-')) continue
-            extractPositiveDiscountValueFromLine(field.value, allowStandalone = true)?.let { return it }
+            if (FULL_REDUCTION_REGEX.containsMatchIn(value) && !value.contains('-')) continue
+            if (field.lineIndex != field.labelLineIndex) {
+                if (!canUseNextLineAsDiscountValue(label = label, next = value)) continue
+            } else if (DISCOUNT_NEXT_LINE_PAYMENT_EXCLUSION_REGEX.containsMatchIn(value) &&
+                !containsNoiseAmountKeyword(value)
+            ) {
+                continue
+            }
+            extractPositiveDiscountValueFromLine(value, allowStandalone = true)?.let { return it }
         }
 
         for ((idx, line) in lines.withIndex()) {
             if (idx in unselectedLineIndices) continue
             val trimmed = line.trim()
-            if (trimmed.isEmpty() || DISCOUNT_NON_DISCOUNT_EXCLUSION_REGEX.containsMatchIn(trimmed)) continue
+            if (trimmed.isEmpty() ||
+                DISCOUNT_NON_DISCOUNT_EXCLUSION_REGEX.containsMatchIn(trimmed) ||
+                DISCOUNT_PROMO_OR_INACTIVE_EXCLUSION_REGEX.containsMatchIn(trimmed)
+            ) {
+                continue
+            }
             if (!EXPLICIT_DISCOUNT_KEYWORD_REGEX.containsMatchIn(trimmed)) continue
             if (FULL_REDUCTION_REGEX.containsMatchIn(trimmed) && !trimmed.contains('-')) continue
             extractPositiveDiscountValueFromLine(trimmed)?.let { return it }
             if ((idx + 1) !in unselectedLineIndices) {
                 val next = lines.getOrNull(idx + 1)?.trim().orEmpty()
-                if (next.isNotEmpty() && !DISCOUNT_NON_DISCOUNT_EXCLUSION_REGEX.containsMatchIn(next)) {
+                if (canUseNextLineAsDiscountValue(label = trimmed, next = next)) {
                     extractPositiveDiscountValueFromLine(next, allowStandalone = true)?.let { return it }
                 }
             }
         }
         return 0L
+    }
+
+    private fun canUseNextLineAsDiscountValue(label: String, next: String): Boolean {
+        if (next.isEmpty()) return false
+        if (DISCOUNT_NON_DISCOUNT_EXCLUSION_REGEX.containsMatchIn(next)) return false
+        if (DISCOUNT_PROMO_OR_INACTIVE_EXCLUSION_REGEX.containsMatchIn(next)) return false
+        if (DISCOUNT_NEXT_LINE_PAYMENT_EXCLUSION_REGEX.containsMatchIn(next)) return false
+        if (label.length > 14 || label.contains('(') || label.contains('（')) return false
+        if (!next.contains('-')) {
+            if (!isStandaloneAmountLine(next)) return false
+            val normalizedLabel = label.trimEnd('>', '›', '＞', ':', '：', ' ')
+            if (DISCOUNT_INACTIVE_SELECTOR_WITHOUT_SIGN_REGEX.containsMatchIn(normalizedLabel)) {
+                return false
+            }
+            if (DISCOUNT_CHANNEL_CUE_REGEX.containsMatchIn(normalizedLabel) &&
+                normalizedLabel.lowercase(Locale.ROOT) !in LABEL_ONLY_DISCOUNT_WORDS
+            ) {
+                return false
+            }
+        }
+        return true
     }
 
     private fun buildUnselectedChannelLineIndices(lines: List<String>): Set<Int> {
@@ -4718,7 +4776,17 @@ class ScreenBillParser(
                 lower == it || lower.startsWith("$it ") || lower.startsWith("$it，")
             } ||
             ETA_DELIVERY_ANCHOR_REGEX.containsMatchIn(lower) ||
-            isStandaloneCartIconLine(lower)
+            isStandaloneCartIconLine(lower) ||
+            isMarketingOrPromoNoiseLine(lower)
+
+    private fun isMarketingOrPromoNoiseLine(lower: String): Boolean {
+        val normalized = lower.trim()
+        if (normalized.isEmpty()) return false
+        if (MARKETING_PROMO_CONTAINS_KEYWORDS.any { normalized.contains(it) }) return true
+        return MARKETING_SHORT_CTA_BUTTONS.any { btn ->
+            normalized == btn || (normalized.length <= 10 && normalized.startsWith(btn))
+        }
+    }
 
     private data class OrderDetailExtractedInfo(
         val merchant: String,
@@ -4888,9 +4956,28 @@ class ScreenBillParser(
         ) {
             return true
         }
-        val lower = line.trim().lowercase(Locale.ROOT)
-        if (isNonMerchantUiText(lower) || isActionButtonOnly(line) || isPlaceholderFieldValue(line)) return true
+        val trimmed = line.trim()
+        val lower = trimmed.lowercase(Locale.ROOT)
+        if (isNonMerchantUiText(lower) ||
+            isMarketingOrPromoNoiseLine(lower) ||
+            isActionButtonOnly(line) ||
+            isPlaceholderFieldValue(line)
+        ) {
+            return true
+        }
         if (ORDER_NOISE_UI_WORDS.any { lower == it || lower.startsWith("$it ") || lower.endsWith(it) }) return true
+        val trimmedNoAmount = trimmed.replace(TRAILING_GLUED_AMOUNT_REGEX, "").trim()
+        if (trimmedNoAmount.isNotEmpty() && trimmedNoAmount != trimmed) {
+            val lowerNoAmount = trimmedNoAmount.lowercase(Locale.ROOT)
+            if (isNonMerchantUiText(lowerNoAmount) ||
+                isMarketingOrPromoNoiseLine(lowerNoAmount) ||
+                ORDER_NOISE_UI_WORDS.any {
+                    lowerNoAmount == it || lowerNoAmount.startsWith("$it ") || lowerNoAmount.endsWith(it)
+                }
+            ) {
+                return true
+            }
+        }
         val lowerNoChevron = lower.trimEnd('>', '›', '＞', '»', ' ')
         if (ORDER_PAID_STATUS_KEYWORDS.any {
                 lowerNoChevron == it ||
@@ -4997,6 +5084,7 @@ class ScreenBillParser(
             if (inner.isNotEmpty()) s = inner
         }
 
+        val beforeActionStrip = s
         s = s.replace(MERCHANT_ACTION_PREFIX_REGEX, "")
         repeat(2) {
             s = s.replace(MERCHANT_ACTION_SUFFIX_REGEX, "")
@@ -5009,6 +5097,7 @@ class ScreenBillParser(
             s = withoutMaskedRealName
         }
 
+        if (s != beforeActionStrip && s.length < 2) return null
         if (s.isEmpty() || s.length > 40) return null
         if (isStrictFieldLabel(s) || isPlaceholderFieldValue(s)) return null
 
@@ -5171,6 +5260,7 @@ class ScreenBillParser(
             "com.vivo.wallet",
             "com.samsung.android.spay",
             "cmb.pb",
+            "com.cmbchina.pb",
             "com.icbc",
             "com.icbc.androidclient",
             "com.chinamworld.main",
@@ -5191,6 +5281,7 @@ class ScreenBillParser(
             "com.webank.wemoney",
             "com.mybank.android.phone",
             "com.transferwise.android",
+            "com.wise.android",
             "com.revolut.revolut",
             "com.paypal.android.p2pmobile",
             "com.android.vending",
@@ -5201,6 +5292,7 @@ class ScreenBillParser(
             "com.citi.citimobile",
             "com.chase.sig.android",
             "co.uk.getmondo",
+            "com.monzo.android",
             "de.number26.android",
             "hk.alipay.wallet",
             "com.octopuscards.nfc_reader",
@@ -5231,6 +5323,10 @@ class ScreenBillParser(
             }
             return false
         }
+
+        fun watchedExactPackages(): Set<String> = WATCHED_EXACT_PACKAGES
+
+        fun ecommerceOnlyPackages(): Set<String> = ECOMMERCE_AND_DELIVERY_PACKAGES
 
         fun isEcommerceOrDeliveryPackage(packageName: String): Boolean =
             packageName.trim().lowercase(Locale.ROOT) in ECOMMERCE_AND_DELIVERY_PACKAGES
@@ -5267,13 +5363,14 @@ class ScreenBillParser(
         }
 
         /**
-         * 拦截微信聊天与公众号/服务号消息流窗口、支付宝聊天/主 Tab/登录窗口，避免滑动消息列表时误弹记账悬浮窗。
-         * 明确放行真实支付成功页与账单详情页（MMWebViewUI、WalletOrderInfoNewUI 等）。
+         * 拦截微信聊天与公众号/服务号消息流窗口、支付宝聊天/主 Tab/登录窗口，以及抖音/主流电商/外卖的信息流、搜索、聊天、购物车、商品详情等非结账窗口，避免滑动信息流时误触发扫描。
+         * 明确放行真实支付成功页、收银台、订单详情页及内嵌支付容器（MMWebViewUI、WalletOrderInfoNewUI、TBMainActivity、NewPageActivity 等）。
          */
         fun isBlockedChatOrFeedWindow(packageName: String, className: String): Boolean {
             val pkg = packageName.trim()
+            val lowerPkg = pkg.lowercase(Locale.ROOT)
             val lowerCls = className.trim().lowercase(Locale.ROOT)
-            if (pkg.isEmpty() || lowerCls.isEmpty()) return false
+            if (lowerPkg.isEmpty() || lowerCls.isEmpty()) return false
             return when {
                 pkg.equals(PKG_WECHAT, ignoreCase = true) -> {
                     if (WECHAT_SAFE_WINDOW_CLASSES.any { lowerCls.contains(it) }) {
@@ -5285,8 +5382,15 @@ class ScreenBillParser(
                 pkg.equals(PKG_ALIPAY, ignoreCase = true) -> {
                     ALIPAY_BLOCKED_WINDOW_TOKENS.any { lowerCls.contains(it) }
                 }
-                else -> false
+                else -> isBlockedEcommerceOrFeedWindow(lowerPkg, lowerCls)
             }
+        }
+
+        private fun isBlockedEcommerceOrFeedWindow(lowerPkg: String, lowerCls: String): Boolean {
+            val rule = ECOMMERCE_WINDOW_BLOCK_RULES[lowerPkg] ?: return false
+            if (ECOMMERCE_SAFE_WINDOW_TOKENS.any { lowerCls.contains(it) }) return false
+            if (rule.extraSafeTokens.any { lowerCls.contains(it) }) return false
+            return rule.blockedTokens.any { lowerCls.contains(it) }
         }
 
         private val WECHAT_SAFE_WINDOW_CLASSES = listOf(
@@ -5426,6 +5530,136 @@ class ScreenBillParser(
             "socialchatactivity",
             "alipaylogin",
             "tablauncher"
+        )
+
+        private data class EcommerceWindowBlockRule(
+            val blockedTokens: List<String>,
+            val extraSafeTokens: List<String> = emptyList()
+        )
+
+        private val ECOMMERCE_SAFE_WINDOW_TOKENS = listOf(
+            "pay",
+            "cashier",
+            "cjpay",
+            "msp",
+            "order",
+            "checkout",
+            "settlement",
+            "buynow",
+            "trade",
+            "bill",
+            "wallet",
+            "refund",
+            "confirm",
+            "submit",
+            "tms",
+            "themis",
+            "webview",
+            "bullet",
+            "spark",
+            "crossplatform",
+            "lynx",
+            "purchase"
+        )
+
+        private val DOUYIN_BLOCKED_WINDOW_TOKENS = listOf(
+            "mainactivity",
+            "splashactivity",
+            "liveplayactivity",
+            "detailactivity",
+            "userprofileactivity",
+            "searchresultactivity",
+            "chatroomactivity",
+            "imchat",
+            "shootactivity",
+            "recordactivity",
+            "publishactivity",
+            "videorecord",
+            "commentactivity",
+            "followfeed",
+            "nearbyactivity",
+            "friendactivity",
+            "awemefeed",
+            "discoveractivity"
+        )
+
+        private val TAOBAO_BLOCKED_WINDOW_TOKENS = listOf(
+            "taolive",
+            "livevideo",
+            "shortvideo",
+            "guangguang",
+            "searchdoor",
+            "searchresult",
+            "mainsearch",
+            "wangxin",
+            "msgcenter",
+            "messageactivity",
+            "cartactivity",
+            "productdetailactivity"
+        )
+
+        private val PDD_BLOCKED_WINDOW_TOKENS = listOf(
+            "homeactivity",
+            "splashactivity",
+            "moore",
+            "liveactivity",
+            "videoactivity",
+            "chatactivity",
+            "searchactivity"
+        )
+
+        private val JD_BLOCKED_WINDOW_TOKENS = listOf(
+            "mainframeactivity",
+            "splashactivity",
+            "searchactivity",
+            "productdetail",
+            "liveactivity",
+            "videoactivity",
+            "imactivity",
+            "chatactivity",
+            "cartactivity"
+        )
+
+        private val DELIVERY_BLOCKED_WINDOW_TOKENS = listOf(
+            "mainactivity",
+            "splashactivity",
+            "searchactivity",
+            "imchat",
+            "chatactivity",
+            "liveactivity",
+            "videoactivity",
+            "discoveractivity"
+        )
+
+        private val ECOMMERCE_WINDOW_BLOCK_RULES: Map<String, EcommerceWindowBlockRule> = mapOf(
+            "com.ss.android.ugc.aweme" to EcommerceWindowBlockRule(
+                blockedTokens = DOUYIN_BLOCKED_WINDOW_TOKENS,
+                extraSafeTokens = listOf("mall", "ecommerce")
+            ),
+            PKG_TAOBAO to EcommerceWindowBlockRule(
+                blockedTokens = TAOBAO_BLOCKED_WINDOW_TOKENS,
+                extraSafeTokens = listOf("tbmainactivity")
+            ),
+            "com.tmall.wireless" to EcommerceWindowBlockRule(
+                blockedTokens = TAOBAO_BLOCKED_WINDOW_TOKENS,
+                extraSafeTokens = listOf("tbmainactivity")
+            ),
+            "com.xunmeng.pinduoduo" to EcommerceWindowBlockRule(
+                blockedTokens = PDD_BLOCKED_WINDOW_TOKENS,
+                extraSafeTokens = listOf("newpageactivity")
+            ),
+            "com.jingdong.app.mall" to EcommerceWindowBlockRule(
+                blockedTokens = JD_BLOCKED_WINDOW_TOKENS
+            ),
+            "com.sankuai.meituan" to EcommerceWindowBlockRule(
+                blockedTokens = DELIVERY_BLOCKED_WINDOW_TOKENS
+            ),
+            "com.sankuai.meituan.takeoutnew" to EcommerceWindowBlockRule(
+                blockedTokens = DELIVERY_BLOCKED_WINDOW_TOKENS
+            ),
+            "me.ele" to EcommerceWindowBlockRule(
+                blockedTokens = DELIVERY_BLOCKED_WINDOW_TOKENS
+            )
         )
 
         private val WHITESPACE_RUN_REGEX = Regex("\\s+")
@@ -6368,6 +6602,8 @@ class ScreenBillParser(
             "花呗", "蚂蚁花呗", "余额宝", "余利宝", "零钱", "零钱通", "账户余额", "支付宝余额",
             "微信", "微信支付", "微信收款助手", "支付宝", "云闪付", "财付通",
             "小米钱包", "小米智能卡", "华为钱包", "荣耀钱包", "oppo钱包", "vivo钱包", "三星智付",
+            "在线支付", "在线付款", "货到付款", "快捷支付", "扫码支付", "京东支付", "白条支付",
+            "银行卡支付", "信用卡支付", "组合支付", "分期付款", "零钱支付", "余额支付",
             "网商银行", "招商银行", "工商银行", "建设银行",
             "农业银行", "中国银行", "交通银行", "平安银行", "wise", "paypal", "revolut",
             "支付", "收款", "转账", "付款", "人民币", "美元", "欧元", "英镑", "done", "ok", "close"
@@ -6645,6 +6881,8 @@ class ScreenBillParser(
             "点击去查看订单详情", "点击查看订单详情", "去查看订单详情", "查看订单详情", "去查看订单",
             "返回闪购", "回到闪购", "继续点餐", "再逛一逛", "去逛逛", "下单完成", "订单已提交", "已下单",
             "免密支付", "立即免密支付", "扣款方式", "支付宝支付",
+            "在线支付", "在线付款", "货到付款", "快捷支付", "扫码支付", "京东支付", "白条支付",
+            "微信支付", "银行卡支付", "信用卡支付", "组合支付", "分期付款", "零钱支付", "余额支付",
             "准时宝", "号码保护", "匿名购买",
             "退换无忧", "极速退款", "7天无理由", "假一赔十", "正品险", "坏果包赔", "买贵必赔",
             "提交订单", "确认订单", "去支付", "去付款", "立即支付", "立即付款", "立即下单",
@@ -6652,6 +6890,19 @@ class ScreenBillParser(
             "订单备注", "发票", "支付方式", "付款方式", "选择付款方式", "配送方式", "送达时间",
             "优惠明细", "实付明细", "需要餐具", "无需餐具", "按餐量提供",
             "复制单号", "淘宝闪购", "拼多多", "淘宝", "天猫", "京东", "美团", "美团外卖", "饿了么", "抖音商城"
+        )
+
+        private val MARKETING_PROMO_CONTAINS_KEYWORDS = listOf(
+            "点击领", "立即领取", "去领取", "免费领", "马上领", "一键领取",
+            "领百元券", "领神券", "领优惠券", "领券", "领红包", "立领",
+            "膨胀券", "百元券", "神券", "优惠券", "代金券", "红包雨",
+            "下单返", "返红包", "抽免单", "幸运抽奖", "赢免单", "惊喜福利",
+            "以旧换新", "本单可享", "最高补贴", "国家补贴", "政府补贴", "换新补贴", "享补贴",
+            "省钱卡", "开通plus", "开通省钱卡", "立即开通", "邀请好友", "分享领"
+        )
+
+        private val MARKETING_SHORT_CTA_BUTTONS = listOf(
+            "立即查看", "立即使用", "立即抢购", "去使用", "点击查看", "查看权益", "继续购物"
         )
 
         private val WEBVIEW_CHROME_ONLY_WORDS = setOf(
@@ -6778,6 +7029,32 @@ class ScreenBillParser(
 
         private val DISCOUNT_NON_DISCOUNT_EXCLUSION_REGEX = Regex(
             "(?:余额|额度|配送费|打包费|餐盒费|餐具费|运费|手续费|服务费|汇率|积分)"
+        )
+
+        private val DISCOUNT_PROMO_OR_INACTIVE_EXCLUSION_REGEX = Regex(
+            "(?:无可用|暂无优惠|未使用|未选|不可用|去领|点击领|立即领|查看优惠|优惠详情|最高补贴|最高立减|最高可省|最高优惠|以旧换新|本单可享|满减活动)"
+        )
+
+        private val INACTIVE_DISCOUNT_SELECTOR_FIELD_EXCLUSION_REGEX = Regex(
+            "(?:无可用|暂无优惠|未使用|未选|不可用|^(?:去)?(?:使用|选择|可用)优惠$|去领|点击领|立即领|查看优惠|优惠详情|享优惠)"
+        )
+
+        private val DISCOUNT_INACTIVE_SELECTOR_WITHOUT_SIGN_REGEX = Regex(
+            "(?:^(?:去)?(?:使用|选择|可用)优惠$|享优惠)"
+        )
+
+        private val DISCOUNT_NEXT_LINE_PAYMENT_EXCLUSION_REGEX = Regex(
+            "(?:实付|合计|总计|小计|应付|需付|支付|付款|去支付|立即支付|确认付款|商品金额|订单金额|原价|待付|最高补贴|以旧换新)"
+        )
+
+        private val DISCOUNT_CHANNEL_CUE_REGEX = Regex(
+            "(?:银行|卡|微信|支付宝|花呗|白条)"
+        )
+
+        private val LABEL_ONLY_DISCOUNT_WORDS = setOf(
+            "优惠", "支付优惠", "优惠金额", "商家优惠", "平台优惠", "店铺优惠",
+            "立减", "官方立减", "店铺立减", "立减金", "微信立减金",
+            "红包", "支付宝红包", "美团红包", "红包抵扣", "红包优惠", "花呗金"
         )
 
         private val CASHIER_PAYMENT_QUOTA_PAREN_STRIP_REGEX = Regex(
