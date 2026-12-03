@@ -1535,27 +1535,18 @@ class CaptureOrchestrator(
             accounts.firstOrNull { last4Regex.containsMatchIn(it.name) }?.let { return it.id }
         }
 
-        for (alias in enabledAliases) {
-            val pattern = alias.pattern.trim()
-            if (pattern.isEmpty()) continue
-            val matched = when (alias.matchType.uppercase(Locale.ROOT)) {
-                AliasMatchType.REGEX -> runCatching {
-                    Regex(pattern, RegexOption.IGNORE_CASE).containsMatchIn(cleanHint)
-                }.getOrDefault(false)
-                AliasMatchType.KEYWORD -> pattern.equals(cleanHint, ignoreCase = true) ||
-                    (cleanHint.contains(pattern, ignoreCase = true) &&
-                        !isGenericShellAccountKeyword(pattern, cleanHint))
-                AliasMatchType.PACKAGE -> pattern.equals(cleanHint, ignoreCase = true)
-                else -> false
-            }
-            if (matched) return alias.accountId
-        }
+        matchBestExternalOrStrictAlias(
+            hint = cleanHint,
+            cardLast4 = cardLast4,
+            enabledAliases = enabledAliases
+        )?.let { return it.accountId }
 
         // 4. 提示词包含完整非泛化账户名（如 "光大银行信用卡(1234)" 匹配 "光大银行"）
         accounts.filter { acc ->
             acc.name.length >= 2 &&
                 cleanHint.contains(acc.name, ignoreCase = true) &&
-                !isGenericShellAccountKeyword(acc.name, cleanHint)
+                !isGenericShellAccountKeyword(acc.name, cleanHint) &&
+                acc.name.trim().lowercase(Locale.ROOT) !in GENERIC_CARD_GROUP_ALIAS_KEYWORDS
         }.sortedWith(
             compareByDescending<AccountEntity> { acc ->
                 when {
@@ -2363,14 +2354,22 @@ class CaptureOrchestrator(
             val isCreditHint = hint.contains("信用卡") || hint.contains("贷记卡")
             val isDebitHint = hint.contains("储蓄卡") || hint.contains("借记卡") || hint.contains("一卡通")
 
-            // 3. 双向包含匹配（账户名包含提示词 OR 提示词包含完整账户名），按卡种倾向与名字长度择优
-            val bidirectionalMatches = accounts
+            // 3. 精确别名匹配（优先级高于模糊子串包含，避免默认高优先级的 "储蓄卡"/"信用卡" 截胡具体卡别名）
+            enabledAliases.firstOrNull { alias ->
+                val pattern = alias.pattern.trim()
+                pattern.isNotEmpty() &&
+                    (alias.matchType.equals(AliasMatchType.KEYWORD, ignoreCase = true) ||
+                        alias.matchType.equals(AliasMatchType.PACKAGE, ignoreCase = true)) &&
+                    pattern.equals(hint, ignoreCase = true)
+            }?.let { alias ->
+                accounts.firstOrNull { it.id == alias.accountId }?.let { return it }
+            }
+
+            // 4. 账户名包含提示词（按卡种倾向与名字长度择优）
+            accounts
                 .filter { acc ->
                     val accName = acc.name.trim()
-                    accName.length >= 2 && (
-                        accName.contains(hint, ignoreCase = true) ||
-                            (hint.contains(accName, ignoreCase = true) && !isGenericShellAccountKeyword(accName, hint))
-                        )
+                    accName.length >= 2 && accName.contains(hint, ignoreCase = true)
                 }
                 .sortedWith(
                     compareByDescending<AccountEntity> { acc ->
@@ -2382,27 +2381,41 @@ class CaptureOrchestrator(
                         }
                     }.thenByDescending { it.name.length }
                 )
-            bidirectionalMatches.firstOrNull()?.let { return it }
+                .firstOrNull()
+                ?.let { return it }
 
-            // 4. 别名匹配（REGEX / KEYWORD / PACKAGE）
-            val matchedAlias = enabledAliases.firstOrNull { alias ->
-                val pattern = alias.pattern.trim()
-                if (pattern.isEmpty()) return@firstOrNull false
-                when (alias.matchType.uppercase(Locale.ROOT)) {
-                    AliasMatchType.REGEX -> runCatching {
-                        Regex(pattern, RegexOption.IGNORE_CASE).containsMatchIn(hint)
-                    }.getOrDefault(false)
-                    AliasMatchType.CARD_LAST4 -> cardLast4.isNotBlank() && pattern.equals(cardLast4, ignoreCase = true)
-                    AliasMatchType.KEYWORD -> pattern.equals(hint, ignoreCase = true) ||
-                        (hint.contains(pattern, ignoreCase = true) && !isGenericShellAccountKeyword(pattern, hint))
-                    else -> pattern.equals(hint, ignoreCase = true)
+            // 5. 模糊/正则别名匹配（非泛化卡种词优先于默认 "储蓄卡"/"信用卡" 别名）
+            matchBestExternalOrStrictAlias(
+                hint = hint,
+                cardLast4 = cardLast4,
+                enabledAliases = enabledAliases
+            )?.let { alias ->
+                accounts.firstOrNull { it.id == alias.accountId }?.let { return it }
+            }
+
+            // 6. 提示词包含完整非泛化账户名（排除壳词及纯泛化卡种词）
+            accounts
+                .filter { acc ->
+                    val accName = acc.name.trim()
+                    accName.length >= 2 &&
+                        hint.contains(accName, ignoreCase = true) &&
+                        !isGenericShellAccountKeyword(accName, hint) &&
+                        accName.lowercase(Locale.ROOT) !in GENERIC_CARD_GROUP_ALIAS_KEYWORDS
                 }
-            }
-            if (matchedAlias != null) {
-                accounts.firstOrNull { it.id == matchedAlias.accountId }?.let { return it }
-            }
+                .sortedWith(
+                    compareByDescending<AccountEntity> { acc ->
+                        when {
+                            isCreditHint && acc.groupType == AccountGroup.CREDIT -> 2
+                            isDebitHint && acc.groupType == AccountGroup.DEBIT -> 2
+                            !isCreditHint && !isDebitHint && acc.groupType != AccountGroup.CREDIT -> 1
+                            else -> 0
+                        }
+                    }.thenByDescending { it.name.length }
+                )
+                .firstOrNull()
+                ?.let { return it }
 
-            // 5. 若提示词明确表明卡种但未命中具体卡名，按卡种组优先选择
+            // 7. 若提示词明确表明卡种但未命中具体卡名，按卡种组优先选择
             if (isCreditHint) {
                 accounts.firstOrNull { it.groupType == AccountGroup.CREDIT }?.let { return it }
             }
@@ -2415,6 +2428,50 @@ class CaptureOrchestrator(
             accounts.firstOrNull { it.currencyCode.equals(origCurrency, ignoreCase = true) }?.let { return it }
         }
         return accounts.firstOrNull()
+    }
+
+    private fun matchBestExternalOrStrictAlias(
+        hint: String,
+        cardLast4: String,
+        enabledAliases: List<AccountAliasEntity>
+    ): AccountAliasEntity? {
+        enabledAliases.firstOrNull { alias ->
+            val pattern = alias.pattern.trim()
+            pattern.isNotEmpty() &&
+                (alias.matchType.equals(AliasMatchType.KEYWORD, ignoreCase = true) ||
+                    alias.matchType.equals(AliasMatchType.PACKAGE, ignoreCase = true)) &&
+                pattern.equals(hint, ignoreCase = true)
+        }?.let { return it }
+
+        return enabledAliases
+            .filter { alias ->
+                val pattern = alias.pattern.trim()
+                if (pattern.isEmpty()) return@filter false
+                when (alias.matchType.uppercase(Locale.ROOT)) {
+                    AliasMatchType.REGEX -> runCatching {
+                        Regex(pattern, RegexOption.IGNORE_CASE).containsMatchIn(hint)
+                    }.getOrDefault(false)
+                    AliasMatchType.CARD_LAST4 -> cardLast4.isNotBlank() && pattern.equals(cardLast4, ignoreCase = true)
+                    AliasMatchType.KEYWORD -> hint.contains(pattern, ignoreCase = true) &&
+                        !isGenericShellAccountKeyword(pattern, hint)
+                    else -> false
+                }
+            }
+            .sortedWith(
+                compareByDescending<AccountAliasEntity> { alias ->
+                    val norm = alias.pattern.trim().lowercase(Locale.ROOT)
+                    if (alias.matchType.equals(AliasMatchType.KEYWORD, ignoreCase = true) &&
+                        norm in GENERIC_CARD_GROUP_ALIAS_KEYWORDS
+                    ) {
+                        0
+                    } else {
+                        1
+                    }
+                }.thenByDescending { it.priority }
+                    .thenByDescending { it.pattern.trim().length }
+                    .thenBy { it.id }
+            )
+            .firstOrNull()
     }
 
     private fun draftToJson(
@@ -2514,6 +2571,10 @@ class CaptureOrchestrator(
 
         private val GENERIC_TRANSFER_SHELL_KEYWORDS = setOf(
             "支付宝", "微信", "微信支付", "微信零钱", "云闪付", "银联", "银行", "钱包"
+        )
+
+        private val GENERIC_CARD_GROUP_ALIAS_KEYWORDS = setOf(
+            "储蓄卡", "借记卡", "信用卡", "贷记卡"
         )
 
         fun defaultUnsupportedPermissionReport(): DevicePermissionReport = DevicePermissionReport(
