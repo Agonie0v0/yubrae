@@ -15,12 +15,12 @@ final class LedgerStoreTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = LedgerStore(storageDirectory: dir, useKeychain: false, timeZone: TimeZone(secondsFromGMT: 8 * 3600)!)
 
-        // 默认种子检查：1 账本、16 支出大类 + 9 收入大类（共 115 分类）、21 标签、9 账户
+        // 默认种子检查：1 账本、16 支出大类 + 9 收入大类（共 115 分类）、28 标签、9 账户
         XCTAssertEqual(store.ledgers.count, 1)
         XCTAssertEqual(store.parentCategories(for: TransactionType.EXPENSE).count, 16)
         XCTAssertEqual(store.parentCategories(for: TransactionType.INCOME).count, 9)
         XCTAssertEqual(store.categories.count, 115)
-        XCTAssertEqual(store.tags.count, 21)
+        XCTAssertEqual(store.tags.count, 28)
         XCTAssertEqual(store.accounts.count, 9)
 
         let wechatId = try XCTUnwrap(store.accounts.first(where: { $0.name == "微信零钱" })?.id)
@@ -389,21 +389,25 @@ final class LedgerStoreTests: XCTestCase {
         XCTAssertEqual(categories.first { $0.name == "餐补交通补" }?.icon, "commute_allowance")
         XCTAssertEqual(categories.first { $0.name == "购物退款" }?.icon, "refund_parcel")
 
-        // 2. 验证默认标签（21 个）：无重复名称、与分类名零重叠、无已清理冗余系统标签、与 115 个分类合并共 136 个全局唯一非兜底 SF Symbol
+        // 2. 验证默认标签（28 个，含 11 大电商平台）：无重复名称、与分类名零重叠、无已清理冗余系统标签、与 115 个分类合并共 143 个全局唯一非兜底 SF Symbol
         let tags = DefaultSeedData.makeDefaultTags()
-        XCTAssertEqual(tags.count, 21)
-        XCTAssertEqual(Set(tags.map(\.name)).count, 21)
+        XCTAssertEqual(tags.count, 28)
+        XCTAssertEqual(Set(tags.map(\.name)).count, 28)
         let categoryNames = Set(categories.map(\.name))
         XCTAssertTrue(tags.allSatisfy { !categoryNames.contains($0.name) })
         let removedTagNames: Set<String> = ["外卖", "网购", "聚餐", "宠物", "请客", "公司报销", "定期订阅"]
         XCTAssertTrue(tags.allSatisfy { !removedTagNames.contains($0.name) })
-        XCTAssertEqual(Set(tags.map(\.icon)).count, 21)
+        let newPlatformTags = ["饿了么", "抖音", "小红书", "得物", "唯品会", "盒马", "山姆"]
+        for platform in newPlatformTags {
+            XCTAssertTrue(tags.contains { $0.name == platform && $0.groupName == "渠道平台" }, "Missing preset platform tag: \(platform)")
+        }
+        XCTAssertEqual(Set(tags.map(\.icon)).count, 28)
         XCTAssertTrue(tags.allSatisfy { $0.icon.hasPrefix("tag_") })
         let tagSymbols = tags.map { DefaultSeedData.sfSymbol(for: $0.icon) }
-        XCTAssertEqual(Set(tagSymbols).count, 21)
+        XCTAssertEqual(Set(tagSymbols).count, 28)
         XCTAssertFalse(tagSymbols.contains("square.grid.2x2.fill"))
-        XCTAssertEqual(Set(categories.map(\.icon) + tags.map(\.icon)).count, 136)
-        XCTAssertEqual(Set(categorySymbols + tagSymbols).count, 136)
+        XCTAssertEqual(Set(categories.map(\.icon) + tags.map(\.icon)).count, 143)
+        XCTAssertEqual(Set(categorySymbols + tagSymbols).count, 143)
 
         // 3. 构造历史快照并通过 LedgerStore.init 进行端到端无损迁移、标签修复与升级验证
         let dir = makeTempDir()
@@ -459,8 +463,8 @@ final class LedgerStoreTests: XCTestCase {
         // 原关联到 “其他杂项(id=21)” 的流水无损迁移到 “其他支出(id=20)”
         XCTAssertEqual(store.transactions.first { $0.id == 100 }?.categoryId, 20)
 
-        // 21 个预置系统标签 + 3 个用户非系统标签（其中空白图标自动修复，自定义 "star" 保留）
-        XCTAssertEqual(store.tags.count, 24)
+        // 28 个预置系统标签 + 3 个用户非系统标签（其中空白图标自动修复，自定义 "star" 保留）
+        XCTAssertEqual(store.tags.count, 31)
         XCTAssertFalse(store.tags.contains { $0.isSystem && $0.name == "网购" })
         XCTAssertEqual(store.tags.first { $0.name == "大促囤货" }?.icon, "tag_stockup")
         let customTag = try XCTUnwrap(store.tags.first { !$0.isSystem && $0.name == "外卖" })

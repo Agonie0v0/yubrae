@@ -701,6 +701,7 @@ public struct ShortcutsAutomationGuideView: View {
     @State private var testAccount = "支付宝"
     @State private var testCurrency = "CNY"
     @State private var testRemark = "快捷指令测试入账"
+    @State private var testTags = "刚需"
 
     public init(store: LedgerStore) {
         self.store = store
@@ -720,7 +721,8 @@ public struct ShortcutsAutomationGuideView: View {
             category: testCategory,
             account: testAccount,
             merchant: testMerchant,
-            remark: testRemark
+            remark: testRemark,
+            tags: testTags
         )
     }
 
@@ -769,45 +771,77 @@ public struct ShortcutsAutomationGuideView: View {
                     }
                 }
 
-                // 方案 1：相册选图 / 轻点背面 / 离开支付 App 截屏自动识图
+                // 方案 1：Apple Pay / 钱包交易自动化（全自动后台静默）
                 YubraeCard(palette: palette) {
                     VStack(alignment: .leading, spacing: 10) {
-                        Label("方案一：相册选图与截屏自动化识图（推荐）", systemImage: "hand.tap.fill")
+                        Label("方案一：Apple Pay / 钱包刷卡全自动记账（后台静默）", systemImage: "wave.3.right.circle.fill")
                             .font(.subheadline.weight(.bold))
                             .foregroundColor(palette.primary)
-                        Text("余白已注册原生 iOS 16+ App Intents，无需越狱即可与苹果「快捷指令」无缝联动（请先在「我的 → AI 大模型设置」开启支持视觉识图的模型，如 gpt-4o-mini / qwen-vl）：")
+                        Text("刷 Apple Pay 银行卡或钱包交通卡（如上海交通卡、重庆畅通卡、羊城通等）时，无需打开余白即可后台静默入账：")
+                            .font(.caption)
+                            .foregroundColor(palette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        stepLine("1", "打开苹果「快捷指令 → 底部自动化 → 右上角 + → 交易」。")
+                        stepLine("2", "勾选需要记账的银行卡或交通卡，设为「立即运行」（关闭运行前询问），点下一步新建空白自动化。")
+                        stepLine("3", "添加「余白快捷记一笔」动作，将触发器变量「金额」填入金额槽、「商家」填入商户槽、「卡片或凭证」填入账户或银行卡槽；分类可留空自动推断，标签将按商户与币种自动补齐。")
+                    }
+                }
+
+                // 方案 2：银行动账短信自动化（离线防误拆）
+                YubraeCard(palette: palette) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Label("方案二：银行动账短信自动记账（后台静默）", systemImage: "message.fill")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundColor(palette.primary)
+                        Text("收到银行消费/入账短信时自动解析并写入余白，内置余额剥离、验证码/营销短信过滤与卡尾号匹配，离线即可工作：")
+                            .font(.caption)
+                            .foregroundColor(palette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        stepLine("1", "打开苹果「快捷指令 → 自动化 → + → 信息」。")
+                        stepLine("2", "设置发件人为常用银行号（如 95588、95555、95533），或在「信息包含」填写「支出」「消费」「扣款」等关键词，并开启「立即运行」。")
+                        stepLine("3", "添加「余白一句话智能记账」动作，在「记账文本」参数中点选「快捷指令输入」，即可在收到短信后后台静默完成卡尾号识别与落账。")
+                    }
+                }
+
+                // 方案 3：相册选图 / 轻点背面 / 离开支付 App 截屏自动识图
+                YubraeCard(palette: palette) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Label("方案三：截屏与相册识图记账（支持离线 Vision OCR）", systemImage: "hand.tap.fill")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundColor(palette.primary)
+                        Text("适用于微信、支付宝、淘宝、京东、拼多多、美团等 App 付款页。已内置 Apple 原生 Vision 离线 OCR 兜底（免 API Key 即可用）；配置视觉大模型（如 gpt-4o-mini / Qwen2.5-VL）后可进一步提升复杂小票精度：")
                             .font(.caption)
                             .foregroundColor(palette.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                         stepLine("1", "直接从相册选图（推荐手势 / 桌面入口）：在快捷指令中添加「余白从相册识图记账」（或使用顶部预置卡片），运行后直接拉起系统照片库选图，选完自动识图。")
-                        stepLine("2", "全自动后台截屏 / 选图流转（轻点背面 / 退出支付 App）：先添加系统动作「拍摄截屏」「选择照片」或「获取最新截屏」，再紧跟「余白小票与截图识图记账」（现已自动连接上一步图片，无需点参数槽）。")
+                        stepLine("2", "全自动后台截屏 / 选图流转（轻点背面 / 退出支付 App）：先添加系统动作「拍摄截屏」「选择照片」或「获取最新截屏」，再紧跟「余白小票与截图识图记账」（自动连接上一步图片，无需手动填文件槽）。")
                         stepLine("3", "触发绑定与避坑提醒：在 iPhone「设置 → 辅助功能 → 触控 → 轻点背面」绑定为该快捷指令，或在快捷指令「自动化」中配置「当关闭微信 / 支付宝时运行」。注意：由于 iOS 系统机制限制，直接点击单步里的文件参数槽会跳到「文件」App，因此请通过上一步「选择照片」传入或直接使用「余白从相册识图记账」。")
                     }
                 }
 
-                // 方案 2：Siri / 快捷指令原生动作
+                // 方案 4：Siri / 快捷指令原生动作
                 YubraeCard(palette: palette) {
                     VStack(alignment: .leading, spacing: 10) {
-                        Label("方案二：Siri 语音与原生快捷指令动作", systemImage: "waveform.circle.fill")
+                        Label("方案四：Siri 语音与原生 AppIntents 动作", systemImage: "waveform.circle.fill")
                             .font(.subheadline.weight(.bold))
                             .foregroundColor(palette.primary)
-                        Text("以下 4 个原生动作已自动注册到系统「快捷指令」与 Siri：")
+                        Text("以下 4 个原生动作已自动注册到系统「快捷指令」与 Siri（前 3 项支持后台静默运行，不打断当前界面）：")
                             .font(.caption)
                             .foregroundColor(palette.textSecondary)
-                        intentBadgeRow(title: "余白快捷记一笔", desc: "直接传入金额、支出/收入、商户、备注与分类。")
-                        intentBadgeRow(title: "余白一句话智能记账", desc: "传入语音听写或剪贴板文本，离线/AI 自动拆单入账。")
-                        intentBadgeRow(title: "余白从相册识图记账", desc: "打开余白并直接拉起系统相册，选取账单截图或小票照片后自动识图入账。")
-                        intentBadgeRow(title: "余白小票与截图识图记账", desc: "自动承接上一步「拍摄截屏」「选择照片」或「获取最新截屏」输出的图片，后台静默识图记账。")
+                        intentBadgeRow(title: "余白快捷记一笔（后台静默）", desc: "直接传入金额、支出/收入、商户、备注、账户/Apple Pay 卡片、分类、标签与多币种。")
+                        intentBadgeRow(title: "余白一句话智能记账（后台静默）", desc: "传入语音听写、银行短信或剪贴板文本，离线/AI 自动拆单入账。")
+                        intentBadgeRow(title: "余白小票与截图识图记账（后台静默）", desc: "自动承接上一步「拍摄截屏」「选择照片」或「获取最新截屏」输出的图片，视觉模型 + 本机 Apple Vision OCR 自动识图记账。")
+                        intentBadgeRow(title: "余白从相册识图记账（打开 App）", desc: "打开余白并直接拉起系统相册，选取账单截图或小票照片后自动识图入账。")
                     }
                 }
 
-                // 方案 3：yubrae://addbill URL Scheme 协议测试台
+                // 方案 5：yubrae://addbill URL Scheme 协议测试台
                 YubraeCard(palette: palette) {
                     VStack(alignment: .leading, spacing: 12) {
-                        Label("方案三：URL Scheme 协议与实时测试", systemImage: "link.circle.fill")
+                        Label("方案五：URL Scheme 协议与实时测试", systemImage: "link.circle.fill")
                             .font(.subheadline.weight(.bold))
                             .foregroundColor(palette.primary)
-                        Text("支持 `yubrae://addbill` 与旧版 `kairoledger://addbill`，可在快捷指令「打开 URL」或外部脚本中静默入账。")
+                        Text("支持 `yubrae://addbill`（支持 money/type/currency/category/account/toAccount/merchant/remark/shopItem/tags）与旧版 `kairoledger://addbill`。注意：iOS 通过「打开 URL」调用会切至前台入账（开启隐私锁时需解锁后落账）；如需后台静默入账，请使用上方原生 AppIntents 动作。")
                             .font(.caption)
                             .foregroundColor(palette.textSecondary)
 
@@ -835,14 +869,14 @@ public struct ShortcutsAutomationGuideView: View {
                             }
                             HStack {
                                 Text("分类").font(.caption).foregroundColor(palette.textSecondary).frame(width: 48, alignment: .leading)
-                                TextField("分类名", text: $testCategory)
+                                TextField("分类名（留空自动推断）", text: $testCategory)
                                     .font(.subheadline)
                                     .padding(8)
                                     .background(RoundedRectangle(cornerRadius: 8).fill(palette.surfaceSecondary))
                             }
                             HStack {
                                 Text("账户").font(.caption).foregroundColor(palette.textSecondary).frame(width: 48, alignment: .leading)
-                                TextField("账户名", text: $testAccount)
+                                TextField("账户名或尾号", text: $testAccount)
                                     .font(.subheadline)
                                     .padding(8)
                                     .background(RoundedRectangle(cornerRadius: 8).fill(palette.surfaceSecondary))
@@ -850,6 +884,13 @@ public struct ShortcutsAutomationGuideView: View {
                             HStack {
                                 Text("备注").font(.caption).foregroundColor(palette.textSecondary).frame(width: 48, alignment: .leading)
                                 TextField("备注", text: $testRemark)
+                                    .font(.subheadline)
+                                    .padding(8)
+                                    .background(RoundedRectangle(cornerRadius: 8).fill(palette.surfaceSecondary))
+                            }
+                            HStack {
+                                Text("标签").font(.caption).foregroundColor(palette.textSecondary).frame(width: 48, alignment: .leading)
+                                TextField("标签（逗号分隔）", text: $testTags)
                                     .font(.subheadline)
                                     .padding(8)
                                     .background(RoundedRectangle(cornerRadius: 8).fill(palette.surfaceSecondary))
@@ -970,20 +1011,24 @@ public struct LlmSettingsView: View {
 
     public var body: some View {
         Form {
-            Section(footer: Text("兼容 OpenAI /chat/completions 协议，API Key 仅保存在本机 Keychain 中，不随备份明文同步。未启用 AI 时，一句话智能记账仍可使用本地离线解析引擎。")) {
+            Section(footer: Text("兼容 OpenAI /chat/completions 协议，API Key 仅保存在本机 Keychain 中，不随备份明文同步。未启用 AI 时，一句话智能记账与小票识图分别自动使用本地离线解析与本机 Apple Vision OCR。")) {
                 Toggle("启用 AI 大模型与视觉小票识图", isOn: $enabled)
             }
 
-            Section("快捷服务商模板") {
+            Section {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        presetChip("OpenAI", url: "https://api.openai.com/v1", model: "gpt-4o-mini")
-                        presetChip("DeepSeek", url: "https://api.deepseek.com/v1", model: "deepseek-chat")
-                        presetChip("硅基流动 VL", url: "https://api.siliconflow.cn/v1", model: "Qwen/Qwen2.5-VL-72B-Instruct")
-                        presetChip("Ollama 本地", url: "http://127.0.0.1:11434/v1", model: "qwen2.5:7b")
+                        presetChip("OpenAI (视觉)", url: "https://api.openai.com/v1", model: "gpt-4o-mini")
+                        presetChip("DeepSeek (仅文本)", url: "https://api.deepseek.com/v1", model: "deepseek-chat")
+                        presetChip("硅基流动 VL (视觉)", url: "https://api.siliconflow.cn/v1", model: "Qwen/Qwen2.5-VL-72B-Instruct")
+                        presetChip("Ollama 本地 (仅文本)", url: "http://127.0.0.1:11434/v1", model: "qwen2.5:7b")
                     }
                     .padding(.vertical, 4)
                 }
+            } header: {
+                Text("快捷服务商模板")
+            } footer: {
+                Text("DeepSeek、Ollama 默认模型（qwen2.5:7b）仅支持文本拆单；小票与截图识图请选用视觉模型（如 gpt-4o-mini / Qwen2.5-VL）。未配置视觉模型或请求失败时，识图功能将自动降级为本机 Apple Vision 离线 OCR。")
             }
 
             Section("接口参数") {

@@ -2438,7 +2438,7 @@ public final class LedgerStore: ObservableObject {
 
     @discardableResult
     public func recordExternalBill(_ params: ExternalBillParams) throws -> TransactionDto {
-        let targetCurrency = CurrencyCatalog.normalize(params.currency ?? settings.baseCurrency)
+        let targetCurrency = CurrencyCatalog.normalizeAlias(params.currency ?? settings.baseCurrency)
         let pool = activeAccounts.isEmpty ? accounts : activeAccounts
         guard let matchedAccount = resolveAccount(hint: params.accountNameOrHint, currency: targetCurrency, in: pool) else {
             throw LedgerStoreError.accountNotFound(0)
@@ -2454,7 +2454,33 @@ public final class LedgerStore: ObservableObject {
             }
         }
 
-        let matchedCategory = resolveCategory(name: params.categoryName, type: params.type)
+        let cleanNote = params.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanShopItem = params.shopItem.trimmingCharacters(in: .whitespacesAndNewlines)
+        let combinedNote: String
+        if !cleanShopItem.isEmpty && !cleanNote.isEmpty && !cleanNote.localizedCaseInsensitiveContains(cleanShopItem) {
+            combinedNote = "\(cleanShopItem) · \(cleanNote)"
+        } else {
+            combinedNote = !cleanNote.isEmpty ? cleanNote : cleanShopItem
+        }
+
+        let matchedCategory: CategoryDto? = params.type == TransactionType.TRANSFER
+            ? nil
+            : resolveCategory(
+                name: params.categoryName,
+                type: params.type,
+                merchant: params.merchant,
+                hintText: "\(params.merchant) \(combinedNote)"
+            )
+
+        let explicitTags = ExternalBillUrlParser.normalizeTags(params.tags)
+        let inferredTags = SmartTextBillParser.inferAutoTags(
+            text: "\(params.merchant) \(combinedNote)",
+            merchant: params.merchant,
+            categoryName: matchedCategory?.name ?? "",
+            currency: targetCurrency
+        )
+        let mergedTags = TagTextCodec.merge(explicitTags, with: inferredTags)
+
         let req = RecordTransactionRequest(
             type: params.type,
             timestamp: params.timestamp,
@@ -2462,9 +2488,10 @@ public final class LedgerStore: ObservableObject {
             origCurrency: targetCurrency,
             accountId: matchedAccount.id,
             toAccountId: matchedToAccountId,
-            categoryId: params.type == TransactionType.TRANSFER ? nil : matchedCategory?.id,
+            categoryId: matchedCategory?.id,
             merchant: params.merchant,
-            note: params.note,
+            note: combinedNote,
+            tags: mergedTags,
             sourceType: CaptureChannel.AUTO_ACCOUNTING,
             status: TransactionStatus.CONFIRMED,
             ledgerId: settings.activeLedgerId
@@ -2475,24 +2502,31 @@ public final class LedgerStore: ObservableObject {
     @discardableResult
     public func recordParsedDraft(_ draft: ParsedBillDraft, ledgerId: Int64? = nil) throws -> TransactionDto {
         let pool = activeAccounts.isEmpty ? accounts : activeAccounts
-        let accountId = draft.accountId ?? resolveAccount(hint: draft.accountHint, currency: draft.origCurrency, in: pool)?.id
+        let normalizedCurrency = CurrencyCatalog.normalizeAlias(draft.origCurrency)
+        let accountId = draft.accountId ?? resolveAccount(hint: draft.accountHint, currency: normalizedCurrency, in: pool)?.id
         guard let resolvedAccountId = accountId else {
             throw LedgerStoreError.accountNotFound(0)
         }
         let categoryId = draft.type == TransactionType.TRANSFER
             ? nil
-            : (draft.categoryId ?? resolveCategory(name: draft.categoryName, type: draft.type)?.id)
+            : (draft.categoryId ?? resolveCategory(
+                name: draft.categoryName,
+                type: draft.type,
+                merchant: draft.merchant,
+                hintText: "\(draft.merchant) \(draft.note)"
+            )?.id)
+        let cleanTags = ExternalBillUrlParser.normalizeTags(draft.tags)
         let req = RecordTransactionRequest(
             type: draft.type,
             timestamp: draft.timestamp,
             origAmountMicros: draft.origAmountMicros,
-            origCurrency: draft.origCurrency,
+            origCurrency: normalizedCurrency,
             accountId: resolvedAccountId,
             toAccountId: draft.toAccountId,
             categoryId: categoryId,
             merchant: draft.merchant,
             note: draft.note,
-            tags: draft.tags,
+            tags: cleanTags,
             sourceType: draft.parserUsed.hasPrefix("LLM") ? CaptureChannel.AI : CaptureChannel.SHARE,
             status: TransactionStatus.CONFIRMED,
             ledgerId: ledgerId ?? settings.activeLedgerId
@@ -2652,6 +2686,7 @@ public final class LedgerStore: ObservableObject {
             transactions.append(entity)
         }
         applyBalanceDelta(entity, direction: 1, now: now)
+        ensureTagsRegistered(from: entity.tags)
         return entity
     }
 
@@ -2885,22 +2920,116 @@ public final class LedgerStore: ObservableObject {
         invalidateNetWorthCache()
     }
 
+    private func ensureTagsRegistered(from tagsText: String) {
+        let names = TagTextCodec.parse(tagsText)
+        guard !names.isEmpty else { return }
+        for rawName in names {
+            let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { continue }
+            if tags.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+                continue
+            }
+            let suggested = IOSRecordUsageRanker.suggestTagStyle(name: name)
+            let groupName = IOSRecordUsageRanker.suggestTagGroup(name: name)
+            let nextSort = (tags.map(\.sortOrder).max() ?? 0) + 1
+            tags.append(
+                TagDto(
+                    id: nextId(in: tags.map(\.id)),
+                    name: name,
+                    groupName: groupName,
+                    colorHex: suggested.colorHex,
+                    sortOrder: nextSort,
+                    isSystem: false,
+                    icon: suggested.icon
+                )
+            )
+        }
+    }
+
     private func resolveAccount(hint: String?, currency: String, in pool: [AccountDto]) -> AccountDto? {
         guard !pool.isEmpty else { return nil }
         if let hint = hint?.trimmingCharacters(in: .whitespacesAndNewlines), !hint.isEmpty {
-            if let exact = pool.first(where: { $0.name.caseInsensitiveCompare(hint) == .orderedSame }) { return exact }
-            if let partial = pool.first(where: {
-                $0.name.localizedCaseInsensitiveContains(hint) || hint.localizedCaseInsensitiveContains($0.name)
-            }) { return partial }
+            if let exact = pool.first(where: { $0.name.caseInsensitiveCompare(hint) == .orderedSame }) {
+                return exact
+            }
+
+            let extractedLast4: String = {
+                if hint.count == 4, hint.allSatisfy(\.isNumber) { return hint }
+                return SmartTextBillParser.extractCardLast4(hint)
+            }()
+            let poolById = Dictionary(uniqueKeysWithValues: pool.map { ($0.id, $0) })
+            let sortedAliases = accountAliases
+                .filter { $0.enabled && poolById[$0.accountId] != nil }
+                .sorted { lhs, rhs in
+                    if lhs.priority != rhs.priority { return lhs.priority > rhs.priority }
+                    return lhs.id < rhs.id
+                }
+
+            // 显式尾号匹配优先于泛化名称包含，避免“招行信用卡 尾号6688”被默认“信用卡”吞掉
+            if !extractedLast4.isEmpty {
+                if let byLast4 = pool.first(where: { $0.name.contains(extractedLast4) }) {
+                    return byLast4
+                }
+                for alias in sortedAliases where alias.matchType.uppercased() == AliasMatchType.CARD_LAST4 {
+                    let pattern = alias.pattern.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !pattern.isEmpty && extractedLast4.caseInsensitiveCompare(pattern) == .orderedSame,
+                       let acc = poolById[alias.accountId] {
+                        return acc
+                    }
+                }
+            }
+
+            if let directContains = pool.first(where: { $0.name.localizedCaseInsensitiveContains(hint) }) {
+                return directContains
+            }
+            let byLength = pool.sorted { $0.name.count > $1.name.count }
+            if let reverseContains = byLength.first(where: { $0.name.count >= 2 && hint.localizedCaseInsensitiveContains($0.name) }) {
+                return reverseContains
+            }
+
+            for alias in sortedAliases {
+                let pattern = alias.pattern.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !pattern.isEmpty else { continue }
+                switch alias.matchType.uppercased() {
+                case AliasMatchType.REGEX:
+                    if let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive),
+                       regex.firstMatch(in: hint, range: NSRange(hint.startIndex..., in: hint)) != nil,
+                       let acc = poolById[alias.accountId] {
+                        return acc
+                    }
+                case AliasMatchType.KEYWORD:
+                    if hint.localizedCaseInsensitiveContains(pattern),
+                       let acc = poolById[alias.accountId] {
+                        return acc
+                    }
+                default:
+                    break
+                }
+            }
+
+            let lowerHint = hint.lowercased()
+            if (lowerHint.contains("信用卡") || lowerHint.contains("贷记卡")),
+               let credit = pool.first(where: { $0.groupType == AccountGroup.CREDIT }) {
+                return credit
+            }
+            if (lowerHint.contains("储蓄卡") || lowerHint.contains("借记卡") || lowerHint.contains("银行") || !extractedLast4.isEmpty),
+               let debit = pool.first(where: { $0.groupType == AccountGroup.DEBIT }) {
+                return debit
+            }
         }
-        let normCur = CurrencyCatalog.normalize(currency)
+        let normCur = CurrencyCatalog.normalizeAlias(currency)
         if let byCur = pool.first(where: { $0.currencyCode.uppercased() == normCur }) {
             return byCur
         }
         return pool.first
     }
 
-    private func resolveCategory(name: String?, type: String) -> CategoryDto? {
+    private func resolveCategory(
+        name: String?,
+        type: String,
+        merchant: String = "",
+        hintText: String = ""
+    ) -> CategoryDto? {
         let typed = categories.filter { $0.type.caseInsensitiveCompare(type) == .orderedSame }
         let pool = typed.isEmpty ? categories : typed
         if let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
@@ -2908,6 +3037,16 @@ public final class LedgerStore: ObservableObject {
             if let partial = pool.first(where: {
                 $0.name.localizedCaseInsensitiveContains(name) || name.localizedCaseInsensitiveContains($0.name)
             }) { return partial }
+        }
+        if !merchant.isEmpty || !hintText.isEmpty {
+            if let inferred = SmartTextBillParser.inferCategory(
+                type: type,
+                merchant: merchant,
+                fullText: hintText,
+                categories: pool
+            ) {
+                return inferred
+            }
         }
         let fallback = type == TransactionType.INCOME ? "其他收入" : "其他支出"
         return pool.first(where: { $0.name == fallback }) ?? pool.first

@@ -25,7 +25,7 @@ public enum YubraeIntentBillType: String, AppEnum {
 
 public struct YubraeQuickRecordIntent: AppIntent {
     public static var title: LocalizedStringResource = "余白快捷记一笔"
-    public static var description: IntentDescription? = IntentDescription("快速向余白写入一笔支出或收入，支持商户、备注、分类与多币种。")
+    public static var description: IntentDescription? = IntentDescription("后台静默向余白写入一笔支出或收入，支持商户、备注、账户/Apple Pay 卡片、分类、标签与多币种。")
     public static var openAppWhenRun: Bool = false
 
     @Parameter(title: "金额", description: "交易金额（正数，如 28.5）")
@@ -40,8 +40,14 @@ public struct YubraeQuickRecordIntent: AppIntent {
     @Parameter(title: "备注", default: "")
     public var note: String
 
+    @Parameter(title: "账户或银行卡", description: "账户名、银行卡尾号或 Apple Pay 卡片名称")
+    public var account: String?
+
     @Parameter(title: "分类名称")
     public var categoryName: String?
+
+    @Parameter(title: "标签", description: "多个标签可用逗号或空格分隔，如 淘宝,刚需")
+    public var tags: String?
 
     @Parameter(title: "币种代码")
     public var currency: String?
@@ -56,23 +62,32 @@ public struct YubraeQuickRecordIntent: AppIntent {
 
         let cleanMerchant = merchant.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanAccount = account?.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanCategory = categoryName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanTags = ExternalBillUrlParser.normalizeTags(tags ?? "")
         let cleanCurrency = currency?.trimmingCharacters(in: .whitespacesAndNewlines)
 
         let summaryText: String = try await MainActor.run {
             let store = YubraeRuntime.sharedStore
+            let resolvedCurrency: String
+            if let cleanCurrency, !cleanCurrency.isEmpty {
+                resolvedCurrency = CurrencyCatalog.normalizeAlias(cleanCurrency, fallback: store.settings.baseCurrency)
+            } else {
+                resolvedCurrency = store.settings.baseCurrency
+            }
             let params = ExternalBillParams(
                 origAmountMicros: amountMicros,
                 type: billType.rawValue,
                 categoryName: (cleanCategory?.isEmpty == false) ? cleanCategory : nil,
-                accountNameOrHint: nil,
+                accountNameOrHint: (cleanAccount?.isEmpty == false) ? cleanAccount : nil,
                 toAccountNameOrHint: nil,
                 merchant: cleanMerchant,
                 note: cleanNote,
                 timestamp: currentEpochMillis(),
-                currency: (cleanCurrency?.isEmpty == false) ? cleanCurrency : store.settings.baseCurrency,
+                currency: resolvedCurrency,
                 showFloatingPrompt: false,
-                sourceScheme: "shortcuts"
+                sourceScheme: "shortcuts",
+                tags: cleanTags
             )
             let saved = try store.recordExternalBill(params)
             let amountStr = MoneyAmount.format(saved.origAmountMicros, currencyCode: saved.origCurrency)
@@ -212,7 +227,7 @@ public enum YubraeReceiptImageNormalizer {
 
 public struct YubraeReceiptImageIntent: AppIntent {
     public static var title: LocalizedStringResource = "余白小票与截图识图记账"
-    public static var description: IntentDescription? = IntentDescription("传入支付截图或购物小票图片，调用视觉大模型自动识别金额商户并入账，可搭配轻点背面、选择照片或支付 App 离开自动化使用。")
+    public static var description: IntentDescription? = IntentDescription("传入支付截图或购物小票图片自动识别金额商户并入账（优先使用视觉大模型，未配置或调用失败时自动降级本机 Apple Vision 离线 OCR）。")
     public static var openAppWhenRun: Bool = false
 
     public static let missingImageGuidance = "未收到图片。若想直接从相册选取截屏，请使用「余白从相册识图记账」；若在快捷指令中自动流转，请在上方先添加「选择照片」「拍摄截屏」或「获取最新截屏」动作。"
@@ -245,20 +260,17 @@ public struct YubraeReceiptImageIntent: AppIntent {
 
         let context = await MainActor.run {
             let store = YubraeRuntime.sharedStore
-            return (store.settings, store.accounts, store.categories)
-        }
-
-        guard context.0.llmEnabled && LlmBillService.hasUsableLlmConfig(context.0) else {
-            return .result(dialog: IntentDialog("请先打开余白「我的 -> AI 大模型设置」，启用视觉大模型并填写 API Key 后再使用识图记账。"))
+            return (store.settings, store.accounts, store.categories, store.accountAliases)
         }
 
         do {
-            guard let draft = try await YubraeRuntime.llmService.parseReceiptImage(
+            guard let draft = try await YubraeRuntime.llmService.parseReceiptImageWithFallback(
                 imageData: normalized.data,
                 mimeType: normalized.mimeType,
                 settings: context.0,
                 accounts: context.1,
-                categories: context.2
+                categories: context.2,
+                aliases: context.3
             ) else {
                 return .result(dialog: IntentDialog("图片中未识别到有效消费或支付凭证。"))
             }
@@ -268,7 +280,8 @@ public struct YubraeReceiptImageIntent: AppIntent {
                 let saved = try store.recordParsedDraft(draft)
                 let amountStr = MoneyAmount.format(saved.origAmountMicros, currencyCode: saved.origCurrency)
                 let merchantText = saved.merchant.isEmpty ? "识图消费" : saved.merchant
-                let msg = "余白识图入账成功：\(merchantText) \(amountStr)"
+                let modeLabel = draft.parserUsed == "LOCAL_VISION_OCR" ? "（本地OCR）" : ""
+                let msg = "余白识图入账成功\(modeLabel)：\(merchantText) \(amountStr)"
                 store.toastMessage = msg
                 return msg
             }

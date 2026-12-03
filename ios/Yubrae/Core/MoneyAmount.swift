@@ -57,6 +57,50 @@ public enum CurrencyCatalog {
         return trimmed.isEmpty ? defaultBaseCurrency : trimmed
     }
 
+    /// 规范化外部协议或 LLM 输出的币种别名（如 `RMB`/`人民币`/`$`/`港币`/`€` -> 标准 ISO 4217 代码）。
+    public static func normalizeAlias(_ raw: String, fallback: String? = nil) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return normalize(fallback ?? defaultBaseCurrency)
+        }
+        let upper = trimmed.uppercased()
+        switch upper {
+        case "CNY", "RMB", "人民币", "元", "¥", "￥", "CN¥", "CN￥":
+            return "CNY"
+        case "USD", "US$", "$", "美元", "美金":
+            return "USD"
+        case "EUR", "€", "欧元":
+            return "EUR"
+        case "GBP", "£", "英镑":
+            return "GBP"
+        case "HKD", "HK$", "港币", "港元":
+            return "HKD"
+        case "JPY", "JP¥", "JP￥", "日元", "日圆":
+            return "JPY"
+        case "SGD", "S$", "新元", "新加坡元", "新币":
+            return "SGD"
+        case "AUD", "A$", "澳元", "澳币":
+            return "AUD"
+        case "CAD", "C$", "加元", "加币":
+            return "CAD"
+        case "CHF", "瑞郎", "瑞士法郎":
+            return "CHF"
+        case "TWD", "NT$", "新台币", "台币":
+            return "TWD"
+        case "KRW", "₩", "韩元":
+            return "KRW"
+        default:
+            if byCode[upper] != nil {
+                return upper
+            }
+            let detected = detectCurrency(from: trimmed, defaultCode: "")
+            if !detected.isEmpty {
+                return detected
+            }
+            return find(trimmed).code
+        }
+    }
+
     public static func find(_ code: String) -> CurrencyInfo {
         let upper = code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         if let found = byCode[upper] {
