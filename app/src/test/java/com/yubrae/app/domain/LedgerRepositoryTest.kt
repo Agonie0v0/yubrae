@@ -2079,4 +2079,53 @@ class LedgerRepositoryTest {
             ).isFailure
         )
     }
+
+    @Test
+    fun saveTransaction_autoRegistersMissingPlatformAndCustomTagsInTagDaoIdempotently() = runTest {
+        val accId = accountDao.insert(
+            AccountEntity(name = "支付宝", groupType = AccountGroup.WALLET, currencyCode = "CNY")
+        )
+        val platforms = listOf("饿了么", "抖音", "小红书", "得物", "唯品会", "盒马", "山姆")
+        val saveRes = ledger.saveTransaction(
+            RecordTransactionRequest(
+                type = TransactionType.EXPENSE,
+                timestamp = nowMillis,
+                origAmountMicros = MoneyAmount.parseToMicros("99.00")!!,
+                origCurrency = "CNY",
+                accountId = accId,
+                merchant = "山姆会员商店",
+                tags = (platforms + "自建测试标签").joinToString(",")
+            )
+        )
+        assertTrue(saveRes.isSuccess)
+
+        val registered = tagDao.getAll()
+        assertEquals(8, registered.size)
+        platforms.forEach { platform ->
+            val tag = registered.firstOrNull { it.name == platform }
+            assertNotNull("Expected auto-registered TagEntity for $platform", tag)
+            assertEquals("渠道平台", tag!!.groupName)
+            val (expectedIcon, expectedColor) = RecordUsageRanker.suggestTagStyle(platform)
+            assertEquals(expectedIcon, tag.icon)
+            assertEquals(expectedColor, tag.colorHex)
+        }
+        val custom = registered.first { it.name == "自建测试标签" }
+        assertEquals("自定义", custom.groupName)
+        assertTrue(custom.icon.isNotBlank())
+
+        // 重复写入同标签不产生重复 TagEntity
+        val secondRes = ledger.saveTransaction(
+            RecordTransactionRequest(
+                type = TransactionType.EXPENSE,
+                timestamp = nowMillis + 60_000L,
+                origAmountMicros = MoneyAmount.parseToMicros("20.00")!!,
+                origCurrency = "CNY",
+                accountId = accId,
+                merchant = "盒马鲜生",
+                tags = "盒马,自建测试标签"
+            )
+        )
+        assertTrue(secondRes.isSuccess)
+        assertEquals(8, tagDao.getAll().size)
+    }
 }

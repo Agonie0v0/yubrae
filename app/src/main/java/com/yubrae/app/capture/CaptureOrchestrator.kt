@@ -1,6 +1,7 @@
 package com.yubrae.app.capture
 
 import android.content.Context
+import com.yubrae.app.capture.rules.JsCategoryMapper
 import com.yubrae.app.capture.rules.SandboxedJsRuleEngine
 import com.yubrae.app.capture.screen.ScreenBillParser
 import com.yubrae.app.capture.screen.ScreenPageKind
@@ -18,6 +19,7 @@ import com.yubrae.app.data.db.AccountAliasDao
 import com.yubrae.app.data.db.AccountAliasEntity
 import com.yubrae.app.data.db.AccountDao
 import com.yubrae.app.data.db.AccountEntity
+import com.yubrae.app.data.db.AccountGroup
 import com.yubrae.app.data.db.AliasMatchType
 import com.yubrae.app.data.db.CaptureChannel
 import com.yubrae.app.data.db.CategoryDao
@@ -160,7 +162,7 @@ class CaptureOrchestrator(
 
         val settings = runCatching { settingsProvider() }.getOrDefault(AppSettings())
 
-        if (!isChannelEnabled(input.channel, settings)) {
+        if (!isChannelEnabled(input, settings)) {
             val msg = "采集通道 ${input.channel} 已关闭"
             rawCaptureLogDao.update(
                 initialLog.copy(
@@ -209,7 +211,11 @@ class CaptureOrchestrator(
             llmResult.fold(
                 onSuccess = { aiDraft ->
                     if (aiDraft != null) {
-                        draft = aiDraft
+                        draft = enrichDraftAutoTags(
+                            draft = aiDraft,
+                            sourcePackage = input.sourcePackage,
+                            rawContextText = "${input.title}\n${input.content}".trim()
+                        )
                         matchedStatus = ParseStatus.MATCHED_AI
                     } else {
                         llmErrorMessage = "AI 判定非资金动账"
@@ -265,9 +271,32 @@ class CaptureOrchestrator(
         merchant: String,
         note: String,
         timestamp: Long,
-        showFloatingPrompt: Boolean = true
+        showFloatingPrompt: Boolean = true,
+        tags: String = "",
+        shopItem: String = "",
+        toAccountNameOrHint: String? = null,
+        externalOrderNo: String = "",
+        feeMicros: Long = 0L,
+        discountMicros: Long = 0L,
+        sourceBadge: String = "外部协议"
     ): CaptureHandleResult {
-        val rawSummary = "type=$type amount=$origAmountMicros cur=${origCurrency.orEmpty()} acc=${accountNameOrHint.orEmpty()} cat=${categoryName.orEmpty()} remark=$note"
+        val cleanMerchantInput = merchant.trim()
+        val cleanShopItem = shopItem.trim()
+        val cleanNoteInput = note.trim()
+        val cleanToAccHint = toAccountNameOrHint?.trim().orEmpty()
+        val cleanOrderNo = externalOrderNo.trim()
+        val normalizedIncomingTags = normalizeExternalTags(tags)
+        val rawSummary = buildString {
+            append("type=$type amount=$origAmountMicros cur=${origCurrency.orEmpty()}")
+            append(" acc=${accountNameOrHint.orEmpty()}")
+            if (cleanToAccHint.isNotBlank()) append(" toAcc=$cleanToAccHint")
+            append(" cat=${categoryName.orEmpty()}")
+            if (cleanMerchantInput.isNotBlank()) append(" merchant=$cleanMerchantInput")
+            if (cleanShopItem.isNotBlank()) append(" shopItem=$cleanShopItem")
+            if (cleanNoteInput.isNotBlank()) append(" remark=$cleanNoteInput")
+            if (normalizedIncomingTags.isNotBlank()) append(" tags=$normalizedIncomingTags")
+            if (cleanOrderNo.isNotBlank()) append(" orderNo=$cleanOrderNo")
+        }
         val initialLog = RawCaptureLogEntity(
             channel = channel,
             sourcePackage = sourcePackage,
@@ -296,24 +325,64 @@ class CaptureOrchestrator(
         val aliases = accountAliasDao.getEnabled()
         val categories = categoryDao.getAll()
 
-        val resolvedAccount = resolveExternalAccount(accountNameOrHint, origCurrency, activeAccounts, aliases)
-        val finalCurrency = when {
-            !origCurrency.isNullOrBlank() -> CurrencyCatalog.find(origCurrency).code
-            resolvedAccount != null -> resolvedAccount.currencyCode
-            else -> settings.baseCurrency
+        val normalizedOrigCurrency = localRuleParser.normalizeStrictCurrencyCode(origCurrency)
+        val resolvedAccount = resolveExternalAccount(accountNameOrHint, normalizedOrigCurrency, activeAccounts, aliases)
+        val finalCurrency = normalizedOrigCurrency
+            ?: resolvedAccount?.currencyCode?.takeIf { it.isNotBlank() }
+            ?: settings.baseCurrency
+
+        val resolvedToAccountId = if (type.equals(TransactionType.TRANSFER, ignoreCase = true) && cleanToAccHint.isNotBlank()) {
+            resolveStrictAccountByHint(cleanToAccHint, activeAccounts, aliases)
+        } else {
+            null
         }
-        val typedCategories = categories.filter { it.type.equals(type, ignoreCase = true) }.ifEmpty { categories }
-        val explicitCategory = categoryName?.takeIf { it.isNotBlank() }?.let { target ->
-            typedCategories.firstOrNull { it.name.equals(target, ignoreCase = true) }
-                ?: typedCategories.firstOrNull { it.name.contains(target, ignoreCase = true) }
-        }
-        val resolvedCategory = explicitCategory ?: localRuleParser.resolveCategory(
-            type = type,
-            merchant = merchant,
-            fullText = "${categoryName.orEmpty()} $merchant $note",
-            ruleDefaultCategoryName = categoryName.orEmpty(),
-            categories = categories
+
+        val cleanedShopItem = LocalRuleParser.cleanSingleChannelNote(
+            rawNote = cleanShopItem,
+            merchant = cleanMerchantInput,
+            accountHint = accountNameOrHint.orEmpty(),
+            maxLength = 80
         )
+        val cleanedNote = LocalRuleParser.cleanSingleChannelNote(
+            rawNote = cleanNoteInput,
+            merchant = cleanMerchantInput,
+            accountHint = accountNameOrHint.orEmpty(),
+            maxLength = 120
+        )
+        val resolvedMerchant = cleanMerchantInput.ifBlank {
+            cleanedShopItem.take(24).ifBlank { cleanedNote.take(24) }
+        }
+        val combinedExternalNote = buildExternalNote(
+            merchant = resolvedMerchant,
+            shopItem = cleanedShopItem,
+            note = cleanedNote
+        )
+
+        val resolvedCategory = if (type.equals(TransactionType.TRANSFER, ignoreCase = true) && categoryName.isNullOrBlank()) {
+            null
+        } else {
+            resolveExternalCategory(
+                type = type,
+                categoryName = categoryName,
+                merchant = resolvedMerchant,
+                fullText = listOf(categoryName.orEmpty(), cleanMerchantInput, cleanShopItem, cleanNoteInput)
+                    .filter { it.isNotBlank() }
+                    .joinToString(" "),
+                categories = categories
+            )
+        }
+
+        val resolvedCategoryName = resolvedCategory?.name ?: categoryName.orEmpty()
+        val autoInferredTags = localRuleParser.inferAutoTags(
+            sourcePackage = sourcePackage,
+            merchant = resolvedMerchant,
+            fullText = listOf(cleanMerchantInput, cleanShopItem, cleanNoteInput, normalizedIncomingTags)
+                .filter { it.isNotBlank() }
+                .joinToString(" "),
+            categoryName = resolvedCategoryName,
+            currency = finalCurrency
+        )
+        val mergedTags = TagTextCodec.merge(normalizedIncomingTags, autoInferredTags)
 
         val draft = ParsedBillDraft(
             type = type,
@@ -321,13 +390,17 @@ class CaptureOrchestrator(
             origCurrency = finalCurrency,
             accountId = resolvedAccount?.id,
             accountHint = accountNameOrHint.orEmpty(),
+            toAccountId = resolvedToAccountId,
+            toAccountHint = cleanToAccHint,
             categoryId = resolvedCategory?.id,
-            categoryName = resolvedCategory?.name ?: categoryName.orEmpty(),
-            merchant = merchant.ifBlank { note.take(24) },
-            note = note,
+            categoryName = resolvedCategoryName,
+            merchant = resolvedMerchant,
+            note = combinedExternalNote,
             timestamp = timestamp,
             confidence = 0.98f,
-            parserUsed = "EXTERNAL_PROTOCOL"
+            parserUsed = "EXTERNAL_PROTOCOL",
+            externalOrderNo = cleanOrderNo,
+            tags = mergedTags
         )
 
         return persistDraftWithDeduplication(
@@ -342,7 +415,11 @@ class CaptureOrchestrator(
             categories = categories,
             settings = settings,
             showFloatingPrompt = showFloatingPrompt,
-            aliases = aliases
+            screenOrderNo = cleanOrderNo,
+            sourceBadge = sourceBadge.trim().ifBlank { "外部协议" },
+            aliases = aliases,
+            feeAmountMicros = feeMicros.coerceAtLeast(0L),
+            discountAmountMicros = discountMicros.coerceAtLeast(0L)
         )
     }
 
@@ -433,6 +510,7 @@ class CaptureOrchestrator(
         ) {
             val ocrText = snapshot.texts.joinToString("\n")
             if (ocrText.isNotBlank()) {
+                jsRuleEngine.awaitReady()
                 val ocrDraft = jsRuleEngine.parseScreenOcr(
                     packageName = snapshot.packageName,
                     screenText = ocrText,
@@ -461,7 +539,11 @@ class CaptureOrchestrator(
             llmResult.fold(
                 onSuccess = { aiDraft ->
                     if (aiDraft != null) {
-                        draft = aiDraft
+                        draft = enrichDraftAutoTags(
+                            draft = aiDraft,
+                            sourcePackage = snapshot.packageName,
+                            rawContextText = "$title\n$logContent".trim()
+                        )
                         matchedStatus = ParseStatus.MATCHED_AI
                     } else {
                         llmErrorMessage = "AI 判定非资金动账"
@@ -545,7 +627,9 @@ class CaptureOrchestrator(
         screenDedupFingerprint: String = "",
         capturedAtMillis: Long = initialLog.capturedAt,
         sourceBadge: String = "",
-        aliases: List<AccountAliasEntity> = emptyList()
+        aliases: List<AccountAliasEntity> = emptyList(),
+        feeAmountMicros: Long = 0L,
+        discountAmountMicros: Long = 0L
     ): CaptureHandleResult {
         val accountsById = activeAccounts.associateBy { it.id }
         val categoriesById = categories.associateBy { it.id }
@@ -639,6 +723,56 @@ class CaptureOrchestrator(
                     val existingTx = transactionDao.getById(linkedTxId)
                     if (existingTx != null) {
                         val dedupMsg = "同单号已记账（交易 #${existingTx.id}），跳过重复记录"
+                        rawCaptureLogDao.update(
+                            initialLog.copy(
+                                id = logId,
+                                parseStatus = ParseStatus.MERGED_DEDUP,
+                                parserUsed = finalDraft.parserUsed,
+                                extractedJson = draftJson,
+                                linkedTransactionId = existingTx.id,
+                                errorMessage = dedupMsg
+                            )
+                        )
+                        return@withLock CaptureHandleResult(
+                            logId = logId,
+                            status = ParseStatus.MERGED_DEDUP,
+                            transactionId = existingTx.id,
+                            mergedIntoExisting = true,
+                            draft = finalDraft,
+                            message = dedupMsg
+                        )
+                    }
+                }
+            }
+
+            // 1b. 短信 / 短信通知兜底持久化正文指纹防重（防止 Google Messages 等在重启或新短信到达时重推未读旧银行短信致无限重复记账）
+            val incomingIsSmsFallback = isSmsNotificationFallback(channel, sourcePackage)
+            val incomingIsSmsChannel = channel.equals(CaptureChannel.SMS, ignoreCase = true)
+            if (incomingIsSmsFallback || incomingIsSmsChannel) {
+                val normalizedSmsBody = normalizeSmsContentForDedup(initialLog.content)
+                if (normalizedSmsBody.length >= SMS_CONTENT_DEDUP_MIN_LENGTH) {
+                    val recentSmsLogs = rawCaptureLogDao.getAll().take(SMS_CONTENT_DEDUP_SCAN_LIMIT)
+                    for (candidate in recentSmsLogs) {
+                        if (candidate.id == logId) continue
+                        val linkedTxId = candidate.linkedTransactionId ?: continue
+                        if (!isSmsOrSmsNotification(candidate.channel, candidate.sourcePackage)) continue
+                        if (normalizeSmsContentForDedup(candidate.content) != normalizedSmsBody) continue
+                        val existingTx = transactionDao.getById(linkedTxId) ?: continue
+                        if (existingTx.type != finalDraft.type ||
+                            existingTx.origAmountMicros != finalDraft.origAmountMicros ||
+                            !existingTx.origCurrency.equals(finalDraft.origCurrency, ignoreCase = true)
+                        ) {
+                            continue
+                        }
+                        val withinDedupWindow = if (incomingIsSmsFallback) {
+                            abs(capturedAtMillis - candidate.capturedAt) <= SMS_NOTIFICATION_CONTENT_DEDUP_WINDOW_MILLIS ||
+                                abs(finalDraft.timestamp - existingTx.timestamp) <= SMS_NOTIFICATION_CONTENT_DEDUP_WINDOW_MILLIS
+                        } else {
+                            abs(capturedAtMillis - candidate.capturedAt) <= SMS_BROADCAST_EXACT_DEDUP_WINDOW_MILLIS
+                        }
+                        if (!withinDedupWindow) continue
+
+                        val dedupMsg = "同内容银行短信已记账（交易 #${existingTx.id}），跳过重复推送"
                         rawCaptureLogDao.update(
                             initialLog.copy(
                                 id = logId,
@@ -794,7 +928,10 @@ class CaptureOrchestrator(
                     val allowRichEnrichment = screenPageKind == ScreenPageKind.BILL_DETAIL
                     val enrichedTxId = maybeEnrichPaySuccessTx(
                         existing = existingPaySuccessTx,
+                        existingLog = logsByTxId[existingPaySuccessTx.id],
                         incomingDraft = finalDraft,
+                        incomingChannel = channel,
+                        incomingSourcePackage = sourcePackage,
                         orderNo = effectiveOrderNo,
                         accountsById = accountsById,
                         allowRichEnrichment = allowRichEnrichment
@@ -953,7 +1090,9 @@ class CaptureOrchestrator(
                 tags = effectiveDraft.tags,
                 sourceType = channel,
                 rawEventId = logId,
-                status = initialTxStatus
+                status = initialTxStatus,
+                discountAmountMicros = discountAmountMicros.coerceAtLeast(0L),
+                feeAmountMicros = feeAmountMicros.coerceAtLeast(0L)
             )
 
             val saveResult = ledgerService.saveTransaction(saveReq)
@@ -1098,6 +1237,7 @@ class CaptureOrchestrator(
                 settings.jsOcrFallbackEnabled &&
                 jsRuleEngine != null
             ) {
+                jsRuleEngine.awaitReady()
                 val ocrDraft = jsRuleEngine.parseScreenOcr(
                     packageName = sourcePackage,
                     screenText = screenLines.joinToString("\n"),
@@ -1122,7 +1262,15 @@ class CaptureOrchestrator(
                 content = screenLines.joinToString("\n"),
                 timestamp = now
             )
-            return llmBillParser.parse(screenInput, settings, activeAccounts, categories)
+            return llmBillParser.parse(screenInput, settings, activeAccounts, categories).map { aiDraft ->
+                aiDraft?.let {
+                    enrichDraftAutoTags(
+                        draft = it,
+                        sourcePackage = sourcePackage,
+                        rawContextText = "$title\n${screenLines.joinToString("\n")}".trim()
+                    )
+                }
+            }
         }
 
         if (localRuleParser.isNoise(title, content)) {
@@ -1154,7 +1302,15 @@ class CaptureOrchestrator(
             return Result.success(null)
         }
 
-        return llmBillParser.parse(input, settings, activeAccounts, categories)
+        return llmBillParser.parse(input, settings, activeAccounts, categories).map { aiDraft ->
+            aiDraft?.let {
+                enrichDraftAutoTags(
+                    draft = it,
+                    sourcePackage = sourcePackage,
+                    rawContextText = "$title\n$content".trim()
+                )
+            }
+        }
     }
 
     override suspend fun testLlmConnection(): Result<String> {
@@ -1225,7 +1381,7 @@ class CaptureOrchestrator(
 
     override suspend fun tryRootGrantPermissions(): Result<String> = rootGranter()
 
-    private fun parseLocalDraft(
+    private suspend fun parseLocalDraft(
         input: CaptureInput,
         rules: List<ParseRuleEntity>,
         aliases: List<AccountAliasEntity>,
@@ -1245,6 +1401,7 @@ class CaptureOrchestrator(
         }
 
         if (settings.jsRulesEnabled && jsRuleEngine != null) {
+            jsRuleEngine.awaitReady()
             jsRuleEngine.parseIncoming(
                 input = input,
                 aliases = aliases,
@@ -1339,8 +1496,23 @@ class CaptureOrchestrator(
         // 1. 精确匹配账户名
         accounts.firstOrNull { it.name.equals(cleanHint, ignoreCase = true) }?.let { return it.id }
 
-        // 2. 账户名包含提示词
-        accounts.firstOrNull { it.name.contains(cleanHint, ignoreCase = true) }?.let { return it.id }
+        val isCreditHint = cleanHint.contains("信用卡") || cleanHint.contains("贷记卡")
+        val isDebitHint = cleanHint.contains("储蓄卡") || cleanHint.contains("借记卡") || cleanHint.contains("一卡通")
+
+        // 2. 账户名包含提示词（优先卡种一致与长名字）
+        accounts.filter { it.name.contains(cleanHint, ignoreCase = true) }
+            .sortedWith(
+                compareByDescending<AccountEntity> { acc ->
+                    when {
+                        isCreditHint && acc.groupType == AccountGroup.CREDIT -> 2
+                        isDebitHint && acc.groupType == AccountGroup.DEBIT -> 2
+                        !isCreditHint && !isDebitHint && acc.groupType != AccountGroup.CREDIT -> 1
+                        else -> 0
+                    }
+                }.thenByDescending { it.name.length }
+            )
+            .firstOrNull()
+            ?.let { return it.id }
 
         // 3. 别名严格匹配（不回退到 accounts.firstOrNull()）
         val activeIds = accounts.map { it.id }.toSet()
@@ -1352,16 +1524,14 @@ class CaptureOrchestrator(
             if (cleanHint.length == 4 && cleanHint.all { it.isDigit() }) cleanHint else ""
         }
         if (cardLast4.isNotBlank()) {
-            val last4Regex = Regex("(?<!\\d)${Regex.escape(cardLast4)}(?!\\d)")
             for (alias in enabledAliases) {
                 if (!alias.matchType.equals(AliasMatchType.CARD_LAST4, ignoreCase = true)) continue
                 val pattern = alias.pattern.trim()
-                if (pattern.isNotEmpty() &&
-                    (cardLast4.equals(pattern, ignoreCase = true) || last4Regex.containsMatchIn(cleanHint))
-                ) {
+                if (pattern.isNotEmpty() && cardLast4.equals(pattern, ignoreCase = true)) {
                     return alias.accountId
                 }
             }
+            val last4Regex = Regex("(?<!\\d)${Regex.escape(cardLast4)}(?!\\d)")
             accounts.firstOrNull { last4Regex.containsMatchIn(it.name) }?.let { return it.id }
         }
 
@@ -1382,11 +1552,20 @@ class CaptureOrchestrator(
         }
 
         // 4. 提示词包含完整非泛化账户名（如 "光大银行信用卡(1234)" 匹配 "光大银行"）
-        accounts.firstOrNull { acc ->
+        accounts.filter { acc ->
             acc.name.length >= 2 &&
                 cleanHint.contains(acc.name, ignoreCase = true) &&
                 !isGenericShellAccountKeyword(acc.name, cleanHint)
-        }?.let { return it.id }
+        }.sortedWith(
+            compareByDescending<AccountEntity> { acc ->
+                when {
+                    isCreditHint && acc.groupType == AccountGroup.CREDIT -> 2
+                    isDebitHint && acc.groupType == AccountGroup.DEBIT -> 2
+                    !isCreditHint && !isDebitHint && acc.groupType != AccountGroup.CREDIT -> 1
+                    else -> 0
+                }
+            }.thenByDescending { it.name.length }
+        ).firstOrNull()?.let { return it.id }
 
         return null
     }
@@ -1398,12 +1577,128 @@ class CaptureOrchestrator(
         return normCandidate in GENERIC_TRANSFER_SHELL_KEYWORDS
     }
 
-    private fun isChannelEnabled(channel: String, settings: AppSettings): Boolean = when (channel) {
-        CaptureChannel.NOTIFICATION -> settings.notificationCaptureEnabled
-        CaptureChannel.SMS -> settings.smsCaptureEnabled
-        CaptureChannel.SCREEN -> settings.accessibilityCaptureEnabled
-        CaptureChannel.AUTO_ACCOUNTING -> settings.autoAccountingBridgeEnabled
+    private fun isSmsNotificationFallback(channel: String, sourcePackage: String): Boolean =
+        channel.equals(CaptureChannel.NOTIFICATION, ignoreCase = true) &&
+            SmsNotificationFilter.isSmsNotificationPackage(sourcePackage)
+
+    private fun isSmsOrSmsNotification(channel: String, sourcePackage: String): Boolean =
+        channel.equals(CaptureChannel.SMS, ignoreCase = true) ||
+            isSmsNotificationFallback(channel, sourcePackage)
+
+    private fun normalizeSmsContentForDedup(rawContent: String): String {
+        val trimmed = rawContent.trim()
+        if (trimmed.isEmpty()) return ""
+        return SMS_BRACKET_PREFIX_REGEX.replaceFirst(trimmed, "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .lowercase(Locale.ROOT)
+    }
+
+    private fun isChannelEnabled(input: CaptureInput, settings: AppSettings): Boolean = when {
+        isSmsNotificationFallback(input.channel, input.sourcePackage) -> settings.smsCaptureEnabled
+        input.channel == CaptureChannel.NOTIFICATION -> settings.notificationCaptureEnabled
+        input.channel == CaptureChannel.SMS -> settings.smsCaptureEnabled
+        input.channel == CaptureChannel.SCREEN -> settings.accessibilityCaptureEnabled
+        input.channel == CaptureChannel.AUTO_ACCOUNTING -> settings.autoAccountingBridgeEnabled
         else -> true
+    }
+
+    private fun enrichDraftAutoTags(
+        draft: ParsedBillDraft,
+        sourcePackage: String,
+        rawContextText: String
+    ): ParsedBillDraft {
+        val inferred = localRuleParser.inferAutoTags(
+            sourcePackage = sourcePackage,
+            merchant = draft.merchant,
+            fullText = listOf(rawContextText, draft.merchant, draft.note, draft.tags)
+                .filter { it.isNotBlank() }
+                .joinToString(" "),
+            categoryName = draft.categoryName,
+            currency = draft.origCurrency
+        )
+        val merged = TagTextCodec.merge(draft.tags, inferred)
+        return if (merged == draft.tags) draft else draft.copy(tags = merged)
+    }
+
+    private fun normalizeExternalTags(raw: String): String {
+        if (raw.isBlank()) return ""
+        val parts = raw.split(EXTERNAL_TAG_SPLIT_REGEX)
+            .asSequence()
+            .map { it.trim().trimStart('#').trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .toList()
+        return TagTextCodec.format(parts)
+    }
+
+    private fun buildExternalNote(
+        merchant: String,
+        shopItem: String,
+        note: String
+    ): String {
+        val cleanMerchant = merchant.trim()
+        val item = shopItem.trim().takeUnless {
+            it.isEmpty() || (cleanMerchant.isNotEmpty() && it.equals(cleanMerchant, ignoreCase = true))
+        }.orEmpty()
+        val remark = note.trim().takeUnless {
+            it.isEmpty() || (cleanMerchant.isNotEmpty() && it.equals(cleanMerchant, ignoreCase = true))
+        }.orEmpty()
+
+        return when {
+            item.isEmpty() && remark.isEmpty() -> ""
+            item.isEmpty() -> remark
+            remark.isEmpty() -> item
+            remark.contains(item, ignoreCase = true) -> remark
+            item.contains(remark, ignoreCase = true) -> item
+            else -> "$item · $remark"
+        }
+    }
+
+    private fun resolveExternalCategory(
+        type: String,
+        categoryName: String?,
+        merchant: String,
+        fullText: String,
+        categories: List<CategoryEntity>
+    ): CategoryEntity? {
+        if (categories.isEmpty()) return null
+        val typedCategories = categories.filter { it.type.equals(type, ignoreCase = true) }
+            .ifEmpty { categories }
+        val target = categoryName?.trim().orEmpty()
+        if (target.isNotEmpty()) {
+            // 1. 精确 / 包含匹配用户已有分类
+            typedCategories.firstOrNull { it.name.equals(target, ignoreCase = true) }?.let { return it }
+            typedCategories.firstOrNull { it.name.contains(target, ignoreCase = true) }?.let { return it }
+
+            // 2. 接入 AutoAccounting 57 标准分类映射表 (JsCategoryMapper)
+            val mappedCandidates = JsCategoryMapper.mapToYubraeCandidates(target, type)
+            val nonFallbackCandidates = mappedCandidates.filterNot { it in FALLBACK_CATEGORY_NAMES }
+            findCategoryByCandidates(nonFallbackCandidates, typedCategories)?.let { return it }
+        }
+
+        return localRuleParser.resolveCategory(
+            type = type,
+            merchant = merchant,
+            fullText = fullText,
+            ruleDefaultCategoryName = target,
+            categories = categories
+        )
+    }
+
+    private fun findCategoryByCandidates(
+        candidates: List<String>,
+        typedCategories: List<CategoryEntity>
+    ): CategoryEntity? {
+        for (candidate in candidates) {
+            typedCategories.firstOrNull { it.name.equals(candidate, ignoreCase = true) }?.let { return it }
+        }
+        for (candidate in candidates) {
+            typedCategories.firstOrNull {
+                it.name.contains(candidate, ignoreCase = true) || candidate.contains(it.name, ignoreCase = true)
+            }?.let { return it }
+        }
+        return null
     }
 
     private fun buildScreenLogTitle(packageName: String, pageKind: ScreenPageKind): String {
@@ -1863,12 +2158,24 @@ class CaptureOrchestrator(
 
     private suspend fun maybeEnrichPaySuccessTx(
         existing: TransactionEntity,
+        existingLog: RawCaptureLogEntity?,
         incomingDraft: ParsedBillDraft,
+        incomingChannel: String,
+        incomingSourcePackage: String,
         orderNo: String,
         accountsById: Map<Long, AccountEntity>,
         allowRichEnrichment: Boolean
     ): Long {
-        val updatedNote = appendOrderNoIfMissing(existing.note, orderNo)
+        val mergedNoteBody = if (allowRichEnrichment) {
+            deduplicator.mergeNotesForEnrichment(
+                existingNote = existing.note,
+                incomingAccountHint = incomingDraft.accountHint,
+                incomingNote = incomingDraft.note
+            )
+        } else {
+            existing.note
+        }
+        val updatedNote = appendOrderNoIfMissing(mergedNoteBody, orderNo)
         val existingAccName = accountsById[existing.accountId]?.name.orEmpty().trim()
         val incomingAccName = incomingDraft.accountId?.let { accountsById[it]?.name.orEmpty().trim() }.orEmpty()
         val existingHasCardHint = CARD_LAST4_NOTE_REGEX.containsMatchIn(existing.note)
@@ -1899,7 +2206,15 @@ class CaptureOrchestrator(
         }
         val betterMerchant = chooseUnmaskedMerchant(existing.merchant, incomingDraft.merchant)
         val mergedTags = if (allowRichEnrichment) {
-            TagTextCodec.merge(existing.tags, incomingDraft.tags)
+            deduplicator.mergeTagsForEnrichment(
+                existingTags = existing.tags,
+                incomingTags = incomingDraft.tags,
+                existing = existing,
+                existingLog = existingLog,
+                incomingDraft = incomingDraft,
+                incomingChannel = incomingChannel,
+                incomingSourcePackage = incomingSourcePackage
+            )
         } else {
             existing.tags
         }
@@ -2022,24 +2337,77 @@ class CaptureOrchestrator(
         if (accounts.isEmpty()) return null
         val hint = accountNameOrHint?.trim().orEmpty()
         if (hint.isNotEmpty()) {
+            // 1. 精确账户名匹配
             accounts.firstOrNull { it.name.equals(hint, ignoreCase = true) }?.let { return it }
-            accounts.firstOrNull { it.name.contains(hint, ignoreCase = true) }?.let { return it }
 
             val activeIds = accounts.map { it.id }.toSet()
-            val matchedAlias = aliases
+            val enabledAliases = aliases
                 .filter { it.enabled && it.accountId in activeIds }
-                .sortedByDescending { it.priority }
-                .firstOrNull { alias ->
-                    when (alias.matchType.uppercase(Locale.ROOT)) {
-                        AliasMatchType.REGEX -> runCatching {
-                            Regex(alias.pattern, RegexOption.IGNORE_CASE).containsMatchIn(hint)
-                        }.getOrDefault(false)
-                        else -> hint.contains(alias.pattern, ignoreCase = true) ||
-                            alias.pattern.equals(hint, ignoreCase = true)
-                    }
+                .sortedWith(compareByDescending<AccountAliasEntity> { it.priority }.thenBy { it.id })
+
+            // 2. 银行卡尾号 4 位提取与指纹匹配（优先级高于宽泛关键字）
+            val cardLast4 = localRuleParser.extractAccountHint(hint).ifBlank {
+                if (hint.length == 4 && hint.all { it.isDigit() }) hint else ""
+            }
+            if (cardLast4.isNotBlank()) {
+                val last4Regex = Regex("(?<!\\d)${Regex.escape(cardLast4)}(?!\\d)")
+                enabledAliases.firstOrNull { alias ->
+                    alias.matchType.equals(AliasMatchType.CARD_LAST4, ignoreCase = true) &&
+                        alias.pattern.trim().equals(cardLast4, ignoreCase = true)
+                }?.let { alias ->
+                    accounts.firstOrNull { it.id == alias.accountId }?.let { return it }
                 }
+                accounts.firstOrNull { last4Regex.containsMatchIn(it.name) }?.let { return it }
+            }
+
+            val isCreditHint = hint.contains("信用卡") || hint.contains("贷记卡")
+            val isDebitHint = hint.contains("储蓄卡") || hint.contains("借记卡") || hint.contains("一卡通")
+
+            // 3. 双向包含匹配（账户名包含提示词 OR 提示词包含完整账户名），按卡种倾向与名字长度择优
+            val bidirectionalMatches = accounts
+                .filter { acc ->
+                    val accName = acc.name.trim()
+                    accName.length >= 2 && (
+                        accName.contains(hint, ignoreCase = true) ||
+                            (hint.contains(accName, ignoreCase = true) && !isGenericShellAccountKeyword(accName, hint))
+                        )
+                }
+                .sortedWith(
+                    compareByDescending<AccountEntity> { acc ->
+                        when {
+                            isCreditHint && acc.groupType == AccountGroup.CREDIT -> 2
+                            isDebitHint && acc.groupType == AccountGroup.DEBIT -> 2
+                            !isCreditHint && !isDebitHint && acc.groupType != AccountGroup.CREDIT -> 1
+                            else -> 0
+                        }
+                    }.thenByDescending { it.name.length }
+                )
+            bidirectionalMatches.firstOrNull()?.let { return it }
+
+            // 4. 别名匹配（REGEX / KEYWORD / PACKAGE）
+            val matchedAlias = enabledAliases.firstOrNull { alias ->
+                val pattern = alias.pattern.trim()
+                if (pattern.isEmpty()) return@firstOrNull false
+                when (alias.matchType.uppercase(Locale.ROOT)) {
+                    AliasMatchType.REGEX -> runCatching {
+                        Regex(pattern, RegexOption.IGNORE_CASE).containsMatchIn(hint)
+                    }.getOrDefault(false)
+                    AliasMatchType.CARD_LAST4 -> cardLast4.isNotBlank() && pattern.equals(cardLast4, ignoreCase = true)
+                    AliasMatchType.KEYWORD -> pattern.equals(hint, ignoreCase = true) ||
+                        (hint.contains(pattern, ignoreCase = true) && !isGenericShellAccountKeyword(pattern, hint))
+                    else -> pattern.equals(hint, ignoreCase = true)
+                }
+            }
             if (matchedAlias != null) {
                 accounts.firstOrNull { it.id == matchedAlias.accountId }?.let { return it }
+            }
+
+            // 5. 若提示词明确表明卡种但未命中具体卡名，按卡种组优先选择
+            if (isCreditHint) {
+                accounts.firstOrNull { it.groupType == AccountGroup.CREDIT }?.let { return it }
+            }
+            if (isDebitHint) {
+                accounts.firstOrNull { it.groupType == AccountGroup.DEBIT }?.let { return it }
             }
         }
 
@@ -2093,12 +2461,19 @@ class CaptureOrchestrator(
 
     companion object {
         private const val ORDER_DEDUP_SCAN_LIMIT = 500
+        private const val SMS_CONTENT_DEDUP_SCAN_LIMIT = 200
+        private const val SMS_CONTENT_DEDUP_MIN_LENGTH = 8
+        private const val SMS_NOTIFICATION_CONTENT_DEDUP_WINDOW_MILLIS = 7L * 86_400_000L
+        private const val SMS_BROADCAST_EXACT_DEDUP_WINDOW_MILLIS = 5_000L
         private const val HISTORY_CATEGORY_SCAN_LIMIT = 500
         private const val HISTORICAL_BILL_THRESHOLD_MILLIS = 120_000L
         private const val HISTORICAL_DEDUP_WINDOW_MILLIS = 180_000L
         private const val RED_PACKET_NAMED_LOOKBACK_MILLIS = 30L * 86_400_000L
         private const val RED_PACKET_TIME_ONLY_MAX_DELTA_MILLIS = 86_400_000L + 300_000L
         private const val PAY_SUCCESS_DEDUP_WINDOW_MILLIS = 120_000L
+
+        private val SMS_BRACKET_PREFIX_REGEX = Regex("^\\[\\d+条\\]\\s*")
+        private val EXTERNAL_TAG_SPLIT_REGEX = Regex("[,，;；|#\\s]+")
 
         private val FULL_DATETIME_REGEX = Regex(
             "(\\d{4})[-/.年](\\d{1,2})[-/.月](\\d{1,2})日?\\s*(\\d{1,2}):(\\d{2})(?::(\\d{2}))?"

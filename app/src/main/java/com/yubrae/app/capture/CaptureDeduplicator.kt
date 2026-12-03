@@ -810,6 +810,30 @@ class CaptureDeduplicator(
         }
     }
 
+    internal fun mergeTagsForEnrichment(
+        existingTags: String,
+        incomingTags: String,
+        existing: TransactionEntity,
+        existingLog: RawCaptureLogEntity?,
+        incomingDraft: ParsedBillDraft,
+        incomingChannel: String,
+        incomingSourcePackage: String
+    ): String = mergeTagsWithPlatformExclusion(
+        existingTags = existingTags,
+        incomingTags = incomingTags,
+        existing = existing,
+        existingLog = existingLog,
+        incomingDraft = incomingDraft,
+        incomingChannel = incomingChannel,
+        incomingSourcePackage = incomingSourcePackage
+    )
+
+    internal fun mergeNotesForEnrichment(
+        existingNote: String,
+        incomingAccountHint: String,
+        incomingNote: String
+    ): String = mergeNotes(existingNote, incomingAccountHint, incomingNote)
+
     private fun mergeTagsWithPlatformExclusion(
         existingTags: String,
         incomingTags: String,

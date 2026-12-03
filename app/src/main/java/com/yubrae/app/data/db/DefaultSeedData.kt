@@ -371,11 +371,18 @@ object DefaultSeedData {
     )
 
     private val PRESET_TAGS: List<TagSpec> = listOf(
-        // 渠道平台 (6) —— 使用 tag_* 专属多色卡通图标，与 115 个分类完全隔离
+        // 渠道平台 (13) —— 覆盖 11 大电商/本地生活平台 + 线下 + 跨境，配色与图标对齐 RecordUsageRanker.suggestTagStyle
         TagSpec("拼多多", "渠道平台", 0xFFE11D48L, 10, "tag_pdd"),
         TagSpec("淘宝", "渠道平台", 0xFFD97706L, 20, "tag_taobao"),
         TagSpec("京东", "渠道平台", 0xFFDC2626L, 30, "tag_jd"),
         TagSpec("美团", "渠道平台", 0xFFF59E0BL, 40, "tag_meituan"),
+        TagSpec("饿了么", "渠道平台", 0xFFF59E0BL, 41, "tag_meituan"),
+        TagSpec("抖音", "渠道平台", 0xFF475569L, 42, "music_note"),
+        TagSpec("小红书", "渠道平台", 0xFFE11D48L, 43, "book"),
+        TagSpec("得物", "渠道平台", 0xFF0D9488L, 44, "sport_shoe"),
+        TagSpec("唯品会", "渠道平台", 0xFFDB2777L, 45, "style"),
+        TagSpec("盒马", "渠道平台", 0xFF0284C7L, 46, "local_grocery_store"),
+        TagSpec("山姆", "渠道平台", 0xFF1D4ED8L, 47, "loyalty"),
         TagSpec("线下", "渠道平台", 0xFF0D9488L, 50, "tag_offline"),
         TagSpec("跨境", "渠道平台", 0xFF4F46E5L, 60, "tag_crossborder"),
         // 场景行程 (4)
@@ -759,13 +766,13 @@ object DefaultSeedData {
             name = "银行外币消费通用规则(USD/EUR/GBP)",
             sourcePackage = "*",
             channelType = "ANY",
-            regexPattern = "(?:尾号|信用卡|储蓄卡|借记卡|贷记卡|银行卡)(\\d{4})(?!\\d|\\.|元|块).*?(?:消费|支出|扣款|支付|spent|charged)\\s*(USD|EUR|GBP|HKD|JPY|SGD|AUD|CAD|CHF|TWD|KRW|CNY|RMB|US\\$|HK\\$|NT\\$|S\\$|A\\$|C\\$|JP¥|美元|美金|欧元|英镑|港币|港元|日元|新加坡元|新元|澳元|加元|瑞士法郎|瑞郎|新台币|韩元|\\$|€|£|¥)\\s*([0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?)",
+            regexPattern = "(?:尾号|信用卡|储蓄卡|借记卡|贷记卡|银行卡)(\\d{4})(?!\\d|\\.|元|块).*?(?:消费|支出|扣款|支付|spent|charged)\\s*(USD|EUR|GBP|HKD|JPY|SGD|AUD|CAD|CHF|TWD|KRW|US\\$|HK\\$|NT\\$|S\\$|A\\$|C\\$|JP¥|美元|美金|欧元|英镑|港币|港元|日元|新加坡元|新元|澳元|加元|瑞士法郎|瑞郎|新台币|韩元|\\$|€|£)\\s*([0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?)",
             transactionType = TransactionType.EXPENSE,
             amountGroup = 3,
             currencyGroup = 2,
             defaultCurrency = "USD",
             accountHintGroup = 1,
-            defaultCategoryName = "数字订阅",
+            defaultCategoryName = "其他支出",
             priority = 90,
             isBuiltIn = true
         ),
@@ -798,14 +805,14 @@ object DefaultSeedData {
         ParseRuleEntity(
             name = "英文境外卡/Wise/Revolut扣款通知",
             sourcePackage = "*",
-            channelType = "NOTIFICATION",
-            regexPattern = "(?:You spent|Paid|Charged|Payment of)\\s*(\\$|€|£|USD|EUR|GBP|CNY)\\s*([0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?)\\s*(?:at|to)\\s+([^.\\n]+)",
+            channelType = "ANY",
+            regexPattern = "(?:You spent|Paid|Charged|Payment of)\\s*(US\\$|HK\\$|NT\\$|S\\$|A\\$|C\\$|JP¥|\\$|€|£|USD|EUR|GBP|HKD|JPY|SGD|AUD|CAD|CHF|TWD|KRW|CNY)\\s*([0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?)\\s*(?:at|to)\\s+([^.\\n]+)",
             transactionType = TransactionType.EXPENSE,
             amountGroup = 2,
             currencyGroup = 1,
             defaultCurrency = "USD",
             merchantGroup = 3,
-            defaultCategoryName = "数字订阅",
+            defaultCategoryName = "其他支出",
             priority = 88,
             isBuiltIn = true
         )
@@ -1500,7 +1507,28 @@ object DefaultSeedData {
                 parseRuleDao.update(legacy.copy(name = unifiedRuleName))
             }
         }
-        val existingNames = parseRuleDao.getAll().mapTo(HashSet()) { it.name }
+        val latestRules = parseRuleDao.getAll()
+        val presetByName = PRESET_PARSE_RULES.associateBy { it.name }
+        val upgradeTargets = setOf(
+            "银行外币消费通用规则(USD/EUR/GBP)",
+            "英文境外卡/Wise/Revolut扣款通知"
+        )
+        for (existing in latestRules) {
+            if (!existing.isBuiltIn || existing.name !in upgradeTargets) continue
+            val target = presetByName[existing.name] ?: continue
+            if (existing.regexPattern != target.regexPattern ||
+                existing.channelType != target.channelType ||
+                existing.defaultCategoryName != target.defaultCategoryName
+            ) {
+                parseRuleDao.update(
+                    target.copy(
+                        id = existing.id,
+                        enabled = existing.enabled
+                    )
+                )
+            }
+        }
+        val existingNames = latestRules.mapTo(HashSet()) { it.name }
         val toInsert = PRESET_PARSE_RULES.filter { existingNames.add(it.name) }
         if (toInsert.isNotEmpty()) {
             parseRuleDao.insertAll(toInsert)

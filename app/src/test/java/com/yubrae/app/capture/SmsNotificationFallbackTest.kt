@@ -311,4 +311,211 @@ class SmsNotificationFallbackTest {
         assertEquals("USD", savedTx.origCurrency)
         assertEquals(MoneyAmount.parseToMicros("15.00"), savedTx.origAmountMicros)
     }
+
+    @Test
+    fun deduplicatesRepushedUnreadGoogleMessagesBankSmsAcrossHoursAndDays() = runTest {
+        val orchestrator = buildOrchestrator()
+        val baseTime = 1_733_200_000_000L
+        val unreadBankSms = "【工商银行】您尾号8877借记卡03月15日10:00消费人民币68.50元，余额1200.00元。"
+
+        // 1. 首次经 Google Messages 短信通知进入
+        val first = orchestrator.handleIncomingCapture(
+            CaptureInput(
+                channel = CaptureChannel.NOTIFICATION,
+                sourcePackage = "com.google.android.apps.messaging",
+                title = "95588",
+                content = unreadBankSms,
+                timestamp = baseTime
+            ),
+            showFloatingPrompt = true
+        )
+        assertEquals(ParseStatus.MATCHED_LOCAL, first.status)
+        assertFalse(first.mergedIntoExisting)
+        assertEquals(1, transactionDao.getAll().size)
+        assertEquals(1, promptTriggerCount)
+
+        // 2. 3 小时后因新短信到达被 Google Messages 重推（即使 postTime 刷新为 +3h）-> 必须去重
+        val repush3h = orchestrator.handleIncomingCapture(
+            CaptureInput(
+                channel = CaptureChannel.NOTIFICATION,
+                sourcePackage = "com.google.android.apps.messaging",
+                title = "95588",
+                content = unreadBankSms,
+                timestamp = baseTime + 3L * 3_600_000L
+            ),
+            showFloatingPrompt = true
+        )
+        assertEquals(ParseStatus.MERGED_DEDUP, repush3h.status)
+        assertTrue(repush3h.mergedIntoExisting)
+        assertEquals(first.transactionId, repush3h.transactionId)
+        assertEquals(1, transactionDao.getAll().size)
+        assertEquals(1, promptTriggerCount)
+
+        // 3. 2 天后设备重启再次重推同一未读旧短信 -> 依然必须去重
+        val repush2d = orchestrator.handleIncomingCapture(
+            CaptureInput(
+                channel = CaptureChannel.NOTIFICATION,
+                sourcePackage = "com.google.android.apps.messaging",
+                title = "95588",
+                content = unreadBankSms,
+                timestamp = baseTime + 2L * 86_400_000L
+            ),
+            showFloatingPrompt = true
+        )
+        assertEquals(ParseStatus.MERGED_DEDUP, repush2d.status)
+        assertTrue(repush2d.mergedIntoExisting)
+        assertEquals(first.transactionId, repush2d.transactionId)
+        assertEquals(1, transactionDao.getAll().size)
+        assertEquals(1, promptTriggerCount)
+
+        // 4. 校验 resolveNotificationTimestamp 对短信通知优先取有效的 notification.when
+        val origWhen = baseTime
+        val refreshedPostTime = baseTime + 5L * 3_600_000L
+        assertEquals(
+            origWhen,
+            KairoNotificationListenerService.resolveNotificationTimestamp(
+                isSmsNotifPkg = true,
+                notificationWhen = origWhen,
+                postTime = refreshedPostTime,
+                nowMillis = refreshedPostTime
+            )
+        )
+        assertEquals(
+            refreshedPostTime,
+            KairoNotificationListenerService.resolveNotificationTimestamp(
+                isSmsNotifPkg = false,
+                notificationWhen = origWhen,
+                postTime = refreshedPostTime,
+                nowMillis = refreshedPostTime
+            )
+        )
+        assertEquals(
+            refreshedPostTime,
+            KairoNotificationListenerService.resolveNotificationTimestamp(
+                isSmsNotifPkg = true,
+                notificationWhen = 0L,
+                postTime = refreshedPostTime,
+                nowMillis = refreshedPostTime
+            )
+        )
+    }
+
+    @Test
+    fun smsNotificationFallbackWorksWhenOnlySmsCaptureEnabledAndRoutesToJsSmsRules() = runTest {
+        val assetZip = listOf(
+            java.io.File("app/src/main/assets/rules/builtin_rules.zip"),
+            java.io.File("../app/src/main/assets/rules/builtin_rules.zip")
+        ).first { it.exists() }
+        val bundle = com.yubrae.app.capture.rules.JsRuleBundleLoader.loadFromZipFile(
+            file = assetZip,
+            source = com.yubrae.app.capture.rules.JsRuleSource.BUILTIN,
+            version = "2026.11.26.1"
+        ).getOrThrow()
+        val jsEngine = com.yubrae.app.capture.rules.SandboxedJsRuleEngine().apply { updateBundle(bundle) }
+
+        ruleDao.clearAll()
+        DefaultSeedData.ensurePresetParseRules(ruleDao)
+        // 仅开启 smsCaptureEnabled，关闭 notificationCaptureEnabled
+        currentSettings = AppSettings(
+            floatingConfirmEnabled = false,
+            notificationCaptureEnabled = false,
+            smsCaptureEnabled = true,
+            jsRulesEnabled = true
+        )
+        val orchestrator = CaptureOrchestrator(
+            rawCaptureLogDao = rawLogDao,
+            accountAliasDao = aliasDao,
+            parseRuleDao = ruleDao,
+            accountDao = accountDao,
+            categoryDao = categoryDao,
+            transactionDao = transactionDao,
+            ledgerService = ledgerService,
+            localRuleParser = LocalRuleParser(),
+            llmBillParser = LlmBillParser(OkHttpClient()),
+            deduplicator = CaptureDeduplicator(),
+            settingsProvider = { currentSettings },
+            jsRuleEngine = jsEngine
+        )
+
+        val baseTime = 1_733_250_000_000L
+        val cmbNotifFallback = CaptureInput(
+            channel = CaptureChannel.NOTIFICATION,
+            sourcePackage = "com.android.mms",
+            title = "95555",
+            content = "【招商银行】您账户6688于03月15日12:30在星巴克支付35.00元，余额9965.00元。",
+            timestamp = baseTime
+        )
+        val res = orchestrator.handleIncomingCapture(cmbNotifFallback, showFloatingPrompt = false)
+        assertEquals(ParseStatus.MATCHED_LOCAL, res.status)
+        assertTrue(
+            "Expected SMS notification fallback to hit BUILTIN_JS SMS rule, got: ${res.draft?.parserUsed}",
+            res.draft?.parserUsed?.startsWith("BUILTIN_JS:") == true
+        )
+        assertEquals("星巴克", res.draft?.merchant)
+        assertEquals(MoneyAmount.parseToMicros("35.00"), res.draft?.origAmountMicros)
+        assertFalse("Note must not leak balance: ${res.draft?.note}", res.draft?.note.orEmpty().contains("余额"))
+
+        // 未命中 JS 的普通人民币短信通知绝不误归“数字订阅”
+        val genericCnyNotif = CaptureInput(
+            channel = CaptureChannel.NOTIFICATION,
+            sourcePackage = "com.android.mms",
+            title = "95511",
+            content = "【平安银行】您尾号1234储蓄卡于03月15日消费RMB 45.00元，余额800.00元。"
+        )
+        val cnyRes = orchestrator.handleIncomingCapture(genericCnyNotif, showFloatingPrompt = false)
+        assertEquals(ParseStatus.MATCHED_LOCAL, cnyRes.status)
+        assertEquals("CNY", cnyRes.draft?.origCurrency)
+        assertEquals("其他支出", cnyRes.draft?.categoryName)
+    }
+
+    @Test
+    fun weChatStackedNotification_allowsPaymentTitlesStrippingPrefixAndBlocksGroupChats() {
+        val (payAllowed, payCleaned) = KairoNotificationListenerService.evaluateWeChatNotification(
+            title = "微信支付",
+            content = "[2条]微信支付凭证：已支付¥32.00",
+            isGroupConversation = false
+        )
+        assertTrue(payAllowed)
+        assertEquals("微信支付凭证：已支付¥32.00", payCleaned)
+
+        val (receiptAllowed, receiptCleaned) = KairoNotificationListenerService.evaluateWeChatNotification(
+            title = "微信收款助手",
+            content = "[3条] 微信支付收款18.00元",
+            isGroupConversation = false
+        )
+        assertTrue(receiptAllowed)
+        assertEquals("微信支付收款18.00元", receiptCleaned)
+
+        val (chatBlocked, _) = KairoNotificationListenerService.evaluateWeChatNotification(
+            title = "相亲相爱一家人",
+            content = "[2条]张三: 你微信支付付款32.00元了吗",
+            isGroupConversation = false
+        )
+        assertFalse(chatBlocked)
+
+        val (groupFlagBlocked, _) = KairoNotificationListenerService.evaluateWeChatNotification(
+            title = "微信支付",
+            content = "已支付¥32.00",
+            isGroupConversation = true
+        )
+        assertFalse(groupFlagBlocked)
+
+        // 校验通知默认白名单包含补齐的包名
+        val watched = KairoNotificationListenerService.DEFAULT_WATCHED_PACKAGES
+        listOf(
+            "cn.com.spdb.mobilebank.per",
+            "com.spdb.mobilebank.per",
+            "com.sankuai.meituan.takeoutnew",
+            "com.jd.jrapp",
+            "com.sdu.didi.psnger",
+            "com.xunmeng.pinduoduo",
+            "com.ss.android.ugc.aweme",
+            "com.ss.android.ugc.aweme.lite",
+            "me.ele",
+            "com.taobao.idlefish",
+            "com.dianping.v1"
+        ).forEach { pkg ->
+            assertTrue("Expected $pkg in DEFAULT_WATCHED_PACKAGES", pkg in watched)
+        }
+    }
 }

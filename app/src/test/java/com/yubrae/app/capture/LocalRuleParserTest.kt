@@ -664,6 +664,7 @@ class LocalRuleParserTest {
         val catDao = FakeCategoryDao()
         val ruleDao = FakeParseRuleDao()
         val walletId = accDao.insert(AccountEntity(name = "微信零钱", groupType = AccountGroup.WALLET, currencyCode = "CNY"))
+        val generalCreditId = accDao.insert(AccountEntity(name = "全币种信用卡", groupType = AccountGroup.CREDIT, currencyCode = "CNY"))
         val credit1277Id = accDao.insert(AccountEntity(name = "浦发信用卡1277", groupType = AccountGroup.CREDIT, currencyCode = "CNY"))
         aliasDao.insert(
             AccountAliasEntity(accountId = credit1277Id, matchType = AliasMatchType.CARD_LAST4, pattern = "1277", priority = 50)
@@ -688,7 +689,9 @@ class LocalRuleParserTest {
             assertEquals(MoneyAmount.parseToMicros("1277.00"), draft!!.origAmountMicros)
             assertEquals("CNY", draft.origCurrency)
             assertEquals("", draft.accountHint)
-            assertEquals(walletId, draft.accountId)
+            // 不误命中尾号 1277 专属卡，且因包含“信用卡”短信上下文优先落通用信用卡账户而非微信零钱
+            assertEquals(generalCreditId, draft.accountId)
+            assertTrue(draft.accountId != credit1277Id && draft.accountId != walletId)
             assertEquals("浦发银行", draft.merchant)
         }
 
@@ -703,7 +706,7 @@ class LocalRuleParserTest {
             assertNotNull(mixedDraft)
             assertEquals(MoneyAmount.parseToMicros("50.00"), mixedDraft!!.origAmountMicros)
             assertEquals("", mixedDraft.accountHint)
-            assertEquals(walletId, mixedDraft.accountId)
+            assertEquals(generalCreditId, mixedDraft.accountId)
         }
     }
 
@@ -823,13 +826,12 @@ class LocalRuleParserTest {
             assertFalse("Must not infer 通勤 for '$text', got $tags", tags.contains("通勤"))
         }
 
-        // 2. 通勤合法出行用例：地铁/公交/打车/铁路/NFC交通卡均正常命中
+        // 2. 通勤合法出行用例：地铁/公交/打车/NFC交通卡均正常命中（12306/高铁归差旅而非通勤）
         val commuteValidSamples = listOf(
             Triple("com.miui.tsmclient", "重庆畅通卡", "刷卡消费2.50元，卡内余额38.50元") to "地铁公交",
             Triple("com.tencent.mm", "深圳地铁", "微信支付：向深圳地铁乘车码付款4.00元") to "地铁公交",
             Triple("com.eg.android.AlipayGphone", "滴滴出行", "你向滴滴出行付款28.60元") to "交通出行",
             Triple("com.tencent.mm", "杭州公交", "向杭州公交乘车扣费2.00元") to "",
-            Triple("com.tencent.mm", "中国铁路12306", "购买G102次高铁车票553.00元") to "高铁火车",
             Triple("share", "出行通知", "刚刚在地铁闸机扣款5.00元，可用余额95.00元") to "交通出行"
         )
         commuteValidSamples.forEach { (triple, cat) ->
@@ -838,7 +840,7 @@ class LocalRuleParserTest {
             assertTrue("Expected 通勤 for '$merchant / $text', got $tags", tags.contains("通勤"))
         }
 
-        // 3. 差旅防误触发：商品修饰词与收货地址不触发 差旅
+        // 3. 差旅防误触发：商品修饰词与收货地址（含高铁模型/车站地标）不触发 差旅
         val travelFalsePositives = listOf(
             Triple("com.taobao.taobao", "数码配件店", "航空铝合金折叠手机支架") to "数码配件",
             Triple("com.xunmeng.pinduoduo", "日用店", "加厚一次性航空杯100只装") to "家居日用",
@@ -846,7 +848,9 @@ class LocalRuleParserTest {
             Triple("com.taobao.taobao", "香氛店", "法式酒店风无火香薰摆件") to "家居日用",
             Triple("com.xunmeng.pinduoduo", "洗护店", "便携旅行装洗发水沐浴露分装瓶") to "日用购物",
             Triple("com.taobao.taobao", "潮玩店", "99元机票盲盒兑换券") to "休闲娱乐",
-            Triple("com.sankuai.meituan.takeoutnew", "瑞幸咖啡", "配送地址：全季酒店大堂") to "外卖"
+            Triple("com.sankuai.meituan.takeoutnew", "瑞幸咖啡", "配送地址：全季酒店大堂") to "外卖",
+            Triple("com.jingdong.app.mall", "模型馆", "1:87 复兴号高铁模型摆件") to "日用购物",
+            Triple("com.taobao.taobao", "便利店", "收货地址：北京南站高铁站旁") to "超市便利"
         )
         travelFalsePositives.forEach { (triple, cat) ->
             val (pkg, merchant, text) = triple
@@ -854,19 +858,112 @@ class LocalRuleParserTest {
             assertFalse("Must not infer 差旅 for '$text', got $tags", tags.contains("差旅"))
         }
 
-        // 4. 差旅合法预订用例：机票/航旅/OTA/连锁酒店均正常命中
+        // 4. 差旅合法预订用例：机票/航旅/OTA/连锁酒店/12306高铁火车票均正常命中 差旅（且 12306 不再误标 通勤）
         val travelValidSamples = listOf(
             Triple("com.tencent.mm", "携程旅行", "机票预订 上海-北京 980.00元") to "机票船票",
             Triple("com.eg.android.AlipayGphone", "飞猪", "东方航空机票订单 1120.00元") to "",
             Triple("com.tencent.mm", "去哪儿旅行", "酒店预订 268.00元") to "",
             Triple("com.eg.android.AlipayGphone", "华住会", "汉庭酒店住宿订单 310.00元") to "酒店民宿",
             Triple("com.tencent.mm", "亚朵酒店", "亚朵住宿消费 480.00元") to "",
-            Triple("com.sankuai.meituan", "全季酒店(中关村店)", "预订大床房1晚 398.00元") to "酒店民宿"
+            Triple("com.sankuai.meituan", "全季酒店(中关村店)", "预订大床房1晚 398.00元") to "酒店民宿",
+            Triple("com.tencent.mm", "中国铁路12306", "购买G102次高铁车票553.00元") to "高铁火车",
+            Triple("com.eg.android.AlipayGphone", "铁路12306", "火车票订单 K123 次") to ""
         )
         travelValidSamples.forEach { (triple, cat) ->
             val (pkg, merchant, text) = triple
             val tags = TagTextCodec.parse(parser.inferAutoTags(pkg, merchant, text, categoryName = cat))
             assertTrue("Expected 差旅 for '$merchant / $text', got $tags", tags.contains("差旅"))
+            if (merchant.contains("12306") || text.contains("高铁") || text.contains("火车票")) {
+                assertFalse("12306/train ticket must not be tagged 通勤: $tags", tags.contains("通勤"))
+            }
         }
+    }
+
+    @Test
+    fun bankSmsWithoutCardAliasPrefersDebitOrCreditOverWeChatWalletAndExtractsSettledCny() = runTest {
+        val accDao = FakeAccountDao()
+        val aliasDao = FakeAccountAliasDao()
+        val catDao = FakeCategoryDao()
+        val ruleDao = FakeParseRuleDao()
+        DefaultSeedData.ensureAccountsAndTransitCard(accDao, aliasDao)
+        DefaultSeedData.ensurePresetCategories(catDao)
+        DefaultSeedData.ensurePresetParseRules(ruleDao)
+
+        val fullAccounts = accDao.getAll()
+        val fullAliases = aliasDao.getEnabled()
+        val fullCategories = catDao.getAll()
+        val fullRules = ruleDao.getEnabled()
+        val debitAcc = fullAccounts.first { it.groupType == AccountGroup.DEBIT }
+        val creditAcc = fullAccounts.first { it.groupType == AccountGroup.CREDIT }
+
+        // 1. 借记卡消费短信无尾号别名 -> 优先命中 银行储蓄卡（绝不落 微信零钱），且人民币不落 数字订阅
+        val cnyDebitSms = CaptureInput(
+            channel = CaptureChannel.SMS,
+            sourcePackage = "95566",
+            title = "短信 (95566)",
+            content = "【中国银行】您尾号5588借记卡于03月15日消费RMB 50.00元，当前余额1200.00元，记账金额以账单显示为准，详情 https://boc.cn/a"
+        )
+        val debitDraft = parser.parse(cnyDebitSms, fullRules, fullAliases, fullAccounts, fullCategories)
+        assertNotNull(debitDraft)
+        assertEquals("CNY", debitDraft!!.origCurrency)
+        assertEquals(MoneyAmount.parseToMicros("50.00"), debitDraft.origAmountMicros)
+        assertEquals(debitAcc.id, debitDraft.accountId)
+        assertEquals("其他支出", debitDraft.categoryName)
+        assertFalse("Note must strip URL: ${debitDraft.note}", debitDraft.note.contains("https://"))
+        assertFalse("Note must strip balance: ${debitDraft.note}", debitDraft.note.contains("当前余额"))
+        assertFalse("Note must strip disclaimer: ${debitDraft.note}", debitDraft.note.contains("以账单显示为准"))
+
+        // 2. 银行短信通知兜底同样优先储蓄卡而非微信零钱
+        val smsNotifFallback = CaptureInput(
+            channel = CaptureChannel.NOTIFICATION,
+            sourcePackage = "com.android.mms",
+            title = "95588",
+            content = "【工商银行】您尾号7799银行卡于12月3日支出¥88.00元，余额500.00元"
+        )
+        val notifDraft = parser.parse(smsNotifFallback, fullRules, fullAliases, fullAccounts, fullCategories)
+        assertNotNull(notifDraft)
+        assertEquals(debitAcc.id, notifDraft!!.accountId)
+        assertEquals("其他支出", notifDraft.categoryName)
+
+        // 3. 外币信用卡消费短信提取 折合人民币 实扣额写入 manualAccountAmountMicros，无订阅词默认 其他支出
+        val fxCmbSms = CaptureInput(
+            channel = CaptureChannel.SMS,
+            sourcePackage = "95555",
+            title = "短信 (95555)",
+            content = "【招商银行】您尾号9900信用卡03月15日消费USD 14.99（折合人民币108.50元），商户：Local Bakery"
+        )
+        val fxDraft = parser.parse(fxCmbSms, fullRules, fullAliases, fullAccounts, fullCategories)
+        assertNotNull(fxDraft)
+        assertEquals("USD", fxDraft!!.origCurrency)
+        assertEquals(MoneyAmount.parseToMicros("14.99"), fxDraft.origAmountMicros)
+        assertEquals(creditAcc.id, fxDraft.accountId)
+        assertEquals(MoneyAmount.parseToMicros("108.50"), fxDraft.manualAccountAmountMicros)
+        assertEquals("其他支出", fxDraft.categoryName)
+    }
+
+    @Test
+    fun cleanSingleChannelNote_stripsBoilerplateUrlsBalancesAndGenericTemplates() {
+        assertEquals(
+            "使用花呗支付",
+            LocalRuleParser.cleanSingleChannelNote("你有一笔32.00元的支出，使用花呗支付", merchant = "支付宝")
+        )
+        assertEquals(
+            "",
+            LocalRuleParser.cleanSingleChannelNote("你有一笔19.90元的扣款", merchant = "拼多多")
+        )
+        assertEquals(
+            "",
+            LocalRuleParser.cleanSingleChannelNote("拼多多支付", merchant = "拼多多")
+        )
+        val cleanedBank = LocalRuleParser.cleanSingleChannelNote(
+            "【浦发银行】信用卡1277消费新加坡元0.38,记账金额以账单显示为准，当前余额1000.00元，详情 https://pf1.cn/A/DcU7Q 回TD退订",
+            merchant = "浦发银行",
+            accountHint = "1277"
+        )
+        assertFalse(cleanedBank.contains("https://"))
+        assertFalse(cleanedBank.contains("记账金额以账单显示为准"))
+        assertFalse(cleanedBank.contains("当前余额"))
+        assertFalse(cleanedBank.contains("退订"))
+        assertFalse(cleanedBank.contains("【浦发银行】"))
     }
 }

@@ -6,6 +6,7 @@ import com.yubrae.app.core.model.CurrencyCatalog
 import com.yubrae.app.core.model.MoneyAmount
 import com.yubrae.app.data.db.AccountEntity
 import com.yubrae.app.data.db.CategoryEntity
+import com.yubrae.app.data.db.TagTextCodec
 import com.yubrae.app.data.db.TransactionType
 import com.yubrae.app.data.prefs.AppSettings
 import kotlinx.coroutines.Dispatchers
@@ -41,7 +42,10 @@ import java.util.Locale
 /**
  * OpenAI 兼容大模型兜底解析器（纯 JVM 可测）。
  */
-class LlmBillParser(private val okHttpClient: OkHttpClient) {
+class LlmBillParser(
+    private val okHttpClient: OkHttpClient,
+    private val localRuleParser: LocalRuleParser = LocalRuleParser()
+) {
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -88,7 +92,9 @@ class LlmBillParser(private val okHttpClient: OkHttpClient) {
                 rawContent = content,
                 timestamp = input.timestamp,
                 accounts = accounts,
-                categories = categories
+                categories = categories,
+                sourcePackage = input.sourcePackage,
+                sourceContextText = "${input.title}\n${input.content}".trim()
             )
         }
     }
@@ -158,7 +164,8 @@ class LlmBillParser(private val okHttpClient: OkHttpClient) {
                 rawContent = content,
                 nowMillis = nowMillis,
                 accounts = accounts,
-                categories = categories
+                categories = categories,
+                sourceContextText = cleanText
             )
         }
     }
@@ -524,7 +531,9 @@ class LlmBillParser(private val okHttpClient: OkHttpClient) {
         timestamp: Long,
         accounts: List<AccountEntity>,
         categories: List<CategoryEntity>,
-        parserUsed: String = "LLM"
+        parserUsed: String = "LLM",
+        sourcePackage: String = "",
+        sourceContextText: String = ""
     ): ParsedBillDraft? {
         val jsonSnippet = extractJsonObject(rawContent)
             ?: throw IllegalStateException("无法从 LLM 输出中提取 JSON 对象: ${rawContent.take(120)}")
@@ -534,7 +543,9 @@ class LlmBillParser(private val okHttpClient: OkHttpClient) {
             defaultTimestamp = timestamp,
             accounts = accounts,
             categories = categories,
-            parserUsed = parserUsed
+            parserUsed = parserUsed,
+            sourcePackage = sourcePackage,
+            sourceContextText = sourceContextText
         )
     }
 
@@ -542,7 +553,8 @@ class LlmBillParser(private val okHttpClient: OkHttpClient) {
         rawContent: String,
         nowMillis: Long,
         accounts: List<AccountEntity>,
-        categories: List<CategoryEntity>
+        categories: List<CategoryEntity>,
+        sourceContextText: String = ""
     ): List<ParsedBillDraft> {
         val jsonSnippet = extractFirstJsonArrayOrObject(rawContent)
             ?: throw IllegalStateException("无法从 LLM 输出中提取 JSON 数组或对象: ${rawContent.take(120)}")
@@ -572,7 +584,8 @@ class LlmBillParser(private val okHttpClient: OkHttpClient) {
                 defaultTimestamp = itemTimestamp,
                 accounts = accounts,
                 categories = categories,
-                parserUsed = "LLM_SMART_BATCH"
+                parserUsed = "LLM_SMART_BATCH",
+                sourceContextText = if (itemObjects.size == 1) sourceContextText else ""
             )
             if (parsed != null) {
                 drafts.add(parsed)
@@ -586,7 +599,9 @@ class LlmBillParser(private val okHttpClient: OkHttpClient) {
         defaultTimestamp: Long,
         accounts: List<AccountEntity>,
         categories: List<CategoryEntity>,
-        parserUsed: String
+        parserUsed: String,
+        sourcePackage: String = "",
+        sourceContextText: String = ""
     ): ParsedBillDraft? {
         val isTx = (obj["isTransaction"] as? JsonPrimitive)?.booleanOrNull ?: true
         if (!isTx) return null
@@ -605,11 +620,8 @@ class LlmBillParser(private val okHttpClient: OkHttpClient) {
             ?: throw IllegalStateException("LLM 返回非法金额: $amountRaw")
 
         val rawCurrency = primitiveString(obj, "currency").orEmpty()
-        val origCurrency = if (rawCurrency.isNotBlank()) {
-            CurrencyCatalog.find(rawCurrency).code
-        } else {
-            CurrencyCatalog.DEFAULT_BASE_CURRENCY
-        }
+        val origCurrency = localRuleParser.normalizeStrictCurrencyCode(rawCurrency)
+            ?: if (rawCurrency.isNotBlank()) CurrencyCatalog.find(rawCurrency).code else CurrencyCatalog.DEFAULT_BASE_CURRENCY
 
         val activeAccounts = accounts.filter { !it.archived }.ifEmpty { accounts }
         val accountHint = primitiveString(obj, "accountHint").orEmpty().trim()
@@ -650,6 +662,19 @@ class LlmBillParser(private val okHttpClient: OkHttpClient) {
             defaultTimestamp
         }
 
+        val resolvedCategoryName = resolvedCategory?.name ?: requestedCategoryName
+        val explicitLlmTags = extractTagsString(obj)
+        val inferredAutoTags = localRuleParser.inferAutoTags(
+            sourcePackage = sourcePackage,
+            merchant = merchant,
+            fullText = listOf(sourceContextText, merchant, note, explicitLlmTags)
+                .filter { it.isNotBlank() }
+                .joinToString(" "),
+            categoryName = resolvedCategoryName,
+            currency = origCurrency
+        )
+        val mergedTags = TagTextCodec.merge(explicitLlmTags, inferredAutoTags)
+
         return ParsedBillDraft(
             type = type,
             origAmountMicros = origAmountMicros,
@@ -657,13 +682,34 @@ class LlmBillParser(private val okHttpClient: OkHttpClient) {
             accountId = resolvedAccountId,
             accountHint = accountHint,
             categoryId = resolvedCategory?.id,
-            categoryName = resolvedCategory?.name ?: requestedCategoryName,
+            categoryName = resolvedCategoryName,
             merchant = merchant,
             note = note,
             timestamp = finalTimestamp,
             confidence = confidence,
-            parserUsed = parserUsed
+            parserUsed = parserUsed,
+            tags = mergedTags
         )
+    }
+
+    private fun extractTagsString(obj: JsonObject): String {
+        val elem = obj["tags"] ?: obj["tag"] ?: return ""
+        if (elem is JsonNull) return ""
+        return when (elem) {
+            is JsonPrimitive -> {
+                val raw = elem.contentOrNull.orEmpty()
+                if (raw.isBlank()) "" else TagTextCodec.format(
+                    raw.split(LLM_TAG_SPLIT_REGEX).map { it.trim().trimStart('#').trim() }
+                )
+            }
+            is JsonArray -> {
+                val items = elem.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                    .flatMap { it.split(LLM_TAG_SPLIT_REGEX) }
+                    .map { it.trim().trimStart('#').trim() }
+                TagTextCodec.format(items)
+            }
+            else -> ""
+        }
     }
 
     internal fun extractJsonObject(rawContent: String): String? =
@@ -773,6 +819,7 @@ $categoriesDesc
      "categoryName": "匹配的分类名称",
      "merchant": "商户或交易对方名称",
      "note": "简短中文备注",
+     "tags": "可选标签，英文逗号分隔（如 京东,跨境 或 差旅），无则空字符串",
      "confidence": 0.90
    }
         """.trimIndent()
@@ -796,6 +843,7 @@ $categoriesDesc
     "categoryName": "最匹配的分类名称",
     "accountName": "最匹配的账户名称",
     "note": "简短中文备注",
+    "tags": "可选标签，英文逗号分隔，无则空字符串",
     "timestampOffsetDays": 0
   }
 ]
@@ -840,6 +888,7 @@ $categoriesDesc
      "categoryName": "最匹配的分类名称",
      "merchant": "商户名称",
      "note": "简短商品明细或中文备注",
+     "tags": "可选标签，英文逗号分隔（如 山姆,盒马,差旅,跨境），无则空字符串",
      "date": "可选交易日期时间 yyyy-MM-dd HH:mm 或 yyyy-MM-dd，无则空字符串",
      "confidence": 0.90
    }
@@ -933,6 +982,7 @@ $categoriesDesc
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val WAV_MEDIA_TYPE = "audio/wav".toMediaType()
+        private val LLM_TAG_SPLIT_REGEX = Regex("[,，;；|#\\s]+")
         private val AUDIO_FALLBACK_STATUS_CODES = setOf(400, 404, 405, 415, 422, 501)
         private val AUDIO_UNSUPPORTED_HINTS = listOf(
             "whisper",

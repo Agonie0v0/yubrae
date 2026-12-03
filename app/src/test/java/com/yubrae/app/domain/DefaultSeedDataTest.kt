@@ -95,7 +95,7 @@ class DefaultSeedDataTest {
     }
 
     @Test
-    fun ensurePresetTags_seeds21TagsIn4GroupsAndPreservesCustomAndUpgradesSystemIcons() = runTest {
+    fun ensurePresetTags_seeds28TagsIn4GroupsAndPreservesCustomAndUpgradesSystemIcons() = runTest {
         val tagDao = FakeTagDao()
         val customSameNameId = tagDao.insert(
             TagEntity(name = "外卖", groupName = "自定义组", colorHex = 0xFF123456L, sortOrder = 1, isSystem = false)
@@ -111,11 +111,11 @@ class DefaultSeedDataTest {
         )
 
         val added = DefaultSeedData.ensurePresetTags(tagDao)
-        assertEquals(19, added)
+        assertEquals(26, added)
 
         val all = tagDao.getAll()
-        // 21 个官方标签 + 1 个用户自建的 “外卖” 标签；冗余系统标签 “公司报销” 已被无损清理
-        assertEquals(22, all.size)
+        // 28 个官方标签 + 1 个用户自建的 “外卖” 标签；冗余系统标签 “公司报销” 已被无损清理
+        assertEquals(29, all.size)
         assertFalse(all.any { it.id == redundantSystemId || (it.name == "公司报销" && it.isSystem) })
 
         val customExisting = all.first { it.name == "外卖" }
@@ -132,6 +132,13 @@ class DefaultSeedDataTest {
             "淘宝" to "tag_taobao",
             "京东" to "tag_jd",
             "美团" to "tag_meituan",
+            "饿了么" to "tag_meituan",
+            "抖音" to "music_note",
+            "小红书" to "book",
+            "得物" to "sport_shoe",
+            "唯品会" to "style",
+            "盒马" to "local_grocery_store",
+            "山姆" to "loyalty",
             "线下" to "tag_offline",
             "跨境" to "tag_crossborder",
             "通勤" to "tag_commute",
@@ -150,10 +157,18 @@ class DefaultSeedDataTest {
             "可抵税" to "tag_taxdeduct",
             "装修" to "tag_renovation"
         )
-        assertEquals(21, expectedIcons.size)
+        assertEquals(28, expectedIcons.size)
         expectedIcons.forEach { (name, iconKey) ->
             val tag = all.first { it.name == name }
             assertEquals("Unexpected icon key for tag $name", iconKey, tag.icon)
+        }
+        // 新增 7 大电商平台均归属渠道平台分组并与 RecordUsageRanker.suggestTagStyle 对齐
+        listOf("饿了么", "抖音", "小红书", "得物", "唯品会", "盒马", "山姆").forEach { platform ->
+            val tag = all.first { it.name == platform }
+            assertEquals("渠道平台", tag.groupName)
+            val (expectedIcon, expectedColor) = RecordUsageRanker.suggestTagStyle(platform)
+            assertEquals(expectedIcon, tag.icon)
+            assertEquals(expectedColor, tag.colorHex)
         }
 
         assertEquals(0, DefaultSeedData.ensurePresetTags(tagDao))
@@ -169,13 +184,13 @@ class DefaultSeedDataTest {
         val categories = catDao.getAll()
         val tags = tagDao.getAll()
 
-        // 1. 数量与去重校验：25 大类 + 90 二级 = 115 分类；21 标签；分类与标签零重名
+        // 1. 数量与去重校验：25 大类 + 90 二级 = 115 分类；28 标签；分类与标签零重名
         assertEquals(115, categories.size)
-        assertEquals(21, tags.size)
+        assertEquals(28, tags.size)
         val catNameKeys = categories.map { it.name to it.type }.toSet()
         assertEquals(115, catNameKeys.size)
         val tagNames = tags.map { it.name }.toSet()
-        assertEquals(21, tagNames.size)
+        assertEquals(28, tagNames.size)
         assertTrue(
             "Category and Tag names must not collide: ${categories.map { it.name }.toSet().intersect(tagNames)}",
             categories.map { it.name }.toSet().intersect(tagNames).isEmpty()
@@ -188,18 +203,20 @@ class DefaultSeedDataTest {
         val catVisualVariants = catIcons.map { CartoonCategoryIcons.resolveVisualVariantId(it) }.toSet()
         assertEquals("Expected 115 distinct cartoon drawings, got ${catVisualVariants.size}", 115, catVisualVariants.size)
 
-        // 3. 全部 21 个内置标签图标键 & Vector 图标 100% 唯一、全部适配卡通绘与标签库
+        // 3. 全部 28 个内置标签均适配卡通绘与标签图标库；21 个核心 tag_* 专属图标与 115 分类保持 100% 物理隔离
         val tagIcons = tags.map { it.icon }
         assertTrue(tagIcons.all { it.isNotBlank() && CartoonCategoryIcons.hasBespokeIcon(it) })
-        assertEquals(21, tagIcons.toSet().size)
-        assertEquals(21, tagIcons.mapNotNull { KairoIcons.tagIcon(it) }.toSet().size)
+        assertTrue(tagIcons.all { KairoIcons.tagIcon(it) != null })
+        val coreBespokeTagIcons = tags.filter { it.icon.startsWith("tag_") }.map { it.icon }.distinct()
+        assertEquals(21, coreBespokeTagIcons.size)
+        assertEquals(21, coreBespokeTagIcons.mapNotNull { KairoIcons.tagIcon(it) }.toSet().size)
 
-        // 4. 全部 115 分类 + 21 标签共计 136 个图标键与卡通绘图全局 100% 唯一、零跨界撞图
-        val combinedIcons = catIcons + tagIcons
+        // 4. 全部 115 分类 + 21 核心专属标签共计 136 个图标键与卡通绘图全局 100% 唯一、零跨界撞图
+        val combinedIcons = catIcons + coreBespokeTagIcons
         assertEquals(136, combinedIcons.toSet().size)
         val combinedVariants = combinedIcons.map { CartoonCategoryIcons.resolveVisualVariantId(it) }.toSet()
         assertEquals(
-            "Expected 136 globally unique cartoon drawings across 115 categories + 21 tags, got ${combinedVariants.size}",
+            "Expected 136 globally unique cartoon drawings across 115 categories + 21 core tags, got ${combinedVariants.size}",
             136,
             combinedVariants.size
         )
@@ -382,7 +399,7 @@ class DefaultSeedDataTest {
 
         val (catsAdded, tagsAdded) = repo.ensurePresetCatalogSeeded()
         assertTrue(catsAdded > 0)
-        assertEquals(21, tagsAdded)
+        assertEquals(28, tagsAdded)
         assertEquals(0 to 0, repo.ensurePresetCatalogSeeded())
 
         val id1 = repo.saveTag(TagEntity(name = "手冲咖啡", groupName = "日常", colorHex = 0xFFEA580CL))
@@ -431,10 +448,57 @@ class DefaultSeedDataTest {
         )
         assertEquals(listOf(secondId), ledgerDao.getAll().map { it.id })
         assertFalse(ledgerDao.getAll().any { it.name == "默认账本" })
-        assertEquals(21, tagDao.getAll().size)
+        assertEquals(28, tagDao.getAll().size)
         assertTrue(tagDao.getAll().all { it.icon.isNotBlank() })
         assertEquals("tag_pdd", tagDao.getAll().first { it.name == "拼多多" }.icon)
         assertEquals("tag_family", tagDao.getAll().first { it.name == "家人" }.icon)
+        assertEquals("loyalty", tagDao.getAll().first { it.name == "山姆" }.icon)
+    }
+
+    @Test
+    fun ensurePresetParseRules_upgradesLegacyForeignRulesWithoutDuplicatingOrReenabling() = runTest {
+        val ruleDao = FakeParseRuleDao()
+        val legacyFxId = ruleDao.insert(
+            ParseRuleEntity(
+                name = "银行外币消费通用规则(USD/EUR/GBP)",
+                sourcePackage = "*",
+                channelType = "ANY",
+                regexPattern = "old_pattern_with_CNY|RMB",
+                defaultCategoryName = "数字订阅",
+                priority = 90,
+                enabled = false,
+                isBuiltIn = true
+            )
+        )
+        val legacyWiseId = ruleDao.insert(
+            ParseRuleEntity(
+                name = "英文境外卡/Wise/Revolut扣款通知",
+                sourcePackage = "*",
+                channelType = "NOTIFICATION",
+                regexPattern = "old_wise_pattern",
+                defaultCategoryName = "数字订阅",
+                priority = 88,
+                enabled = true,
+                isBuiltIn = true
+            )
+        )
+
+        DefaultSeedData.ensurePresetParseRules(ruleDao)
+
+        val all = ruleDao.getAll()
+        assertEquals(10, all.size)
+        val upgradedFx = all.first { it.id == legacyFxId }
+        assertFalse("Foreign rule must not match CNY", upgradedFx.regexPattern.contains("CNY"))
+        assertFalse("Foreign rule must not match RMB", upgradedFx.regexPattern.contains("RMB"))
+        assertEquals("其他支出", upgradedFx.defaultCategoryName)
+        assertFalse("User disabled state must be preserved", upgradedFx.enabled)
+
+        val upgradedWise = all.first { it.id == legacyWiseId }
+        assertEquals("ANY", upgradedWise.channelType)
+        assertTrue(upgradedWise.regexPattern.contains("HKD"))
+        assertTrue(upgradedWise.regexPattern.contains("JPY"))
+        assertTrue(upgradedWise.regexPattern.contains("SGD"))
+        assertEquals("其他支出", upgradedWise.defaultCategoryName)
     }
 
     @Test

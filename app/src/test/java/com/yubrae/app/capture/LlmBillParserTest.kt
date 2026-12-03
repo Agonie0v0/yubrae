@@ -433,4 +433,105 @@ class LlmBillParserTest {
         assertEquals(1, capturedRequests.size)
         assertTrue(unauthRes.exceptionOrNull()!!.message!!.contains("401"))
     }
+
+    @Test
+    fun parseAndVisionAndBatch_extractExplicitTagsAndMergeInferredAutoTags() = runTest {
+        val settings = AppSettings(
+            llmEnabled = true,
+            llmBaseUrl = baseUrl(trailingSlash = false),
+            llmApiKey = "sk-tags-test",
+            llmModel = "gpt-4o-mini"
+        )
+
+        // 1. 单条兜底解析：JSON 返回数组形式 tags + 自动推断 跨境 与 京东
+        nextStatusCode = 200
+        nextResponseBody = wrapAssistantReply(
+            """
+            {
+              "isTransaction": true,
+              "type": "EXPENSE",
+              "amount": "29.99",
+              "currency": "美元",
+              "accountId": 2,
+              "categoryId": 20,
+              "categoryName": "数字订阅",
+              "merchant": "京东国际",
+              "note": "电子书订阅",
+              "tags": ["#刚需", "工作"]
+            }
+            """.trimIndent()
+        )
+        val singleRes = parser.parse(
+            CaptureInput(CaptureChannel.NOTIFICATION, "com.jingdong.app.mall", "消费提醒", "京东国际消费29.99美元"),
+            settings,
+            accounts,
+            categories
+        )
+        assertTrue(singleRes.isSuccess)
+        val singleDraft = singleRes.getOrThrow()!!
+        assertEquals("USD", singleDraft.origCurrency)
+        val singleTags = com.yubrae.app.data.db.TagTextCodec.parse(singleDraft.tags)
+        assertTrue("Expected LLM + auto tags, got $singleTags", singleTags.containsAll(listOf("刚需", "工作", "京东", "跨境")))
+        val singleSystemPrompt = Json.parseToJsonElement(lastRequestBody).jsonObject["messages"]!!
+            .jsonArray[0].jsonObject["content"]!!.jsonPrimitive.content
+        assertTrue("System prompt should request tags field", singleSystemPrompt.contains("\"tags\""))
+
+        // 2. 视觉小票识别：不返回 tags 时仍自动补跑推断 山姆 标签
+        nextResponseBody = wrapAssistantReply(
+            """
+            {
+              "isTransaction": true,
+              "type": "EXPENSE",
+              "amount": "268.00",
+              "currency": "RMB",
+              "accountId": 1,
+              "categoryId": 10,
+              "categoryName": "餐饮美食",
+              "merchant": "山姆会员商店",
+              "note": "瑞士卷与牛肉卷"
+            }
+            """.trimIndent()
+        )
+        val visionRes = parser.parseReceiptImage(
+            imageBase64 = Base64.getEncoder().encodeToString(byteArrayOf(1, 2, 3)),
+            mimeType = "image/jpeg",
+            settings = settings,
+            accounts = accounts,
+            categories = categories
+        )
+        assertTrue(visionRes.isSuccess)
+        val visionDraft = visionRes.getOrThrow()!!
+        assertEquals("CNY", visionDraft.origCurrency)
+        val visionTags = com.yubrae.app.data.db.TagTextCodec.parse(visionDraft.tags)
+        assertTrue("Expected inferred 山姆 tag on vision receipt, got $visionTags", visionTags.contains("山姆"))
+
+        // 3. 自然语言拆单：支持字符串 tags 并为 12306 自动补跑 差旅 标签
+        nextResponseBody = wrapAssistantReply(
+            """
+            [
+              {
+                "type": "EXPENSE",
+                "amount": "553.00",
+                "currency": "CNY",
+                "merchant": "中国铁路12306",
+                "categoryName": "餐饮美食",
+                "accountName": "微信零钱",
+                "note": "北京到上海高铁票",
+                "tags": "出差报销",
+                "timestampOffsetDays": 0
+              }
+            ]
+            """.trimIndent()
+        )
+        val batchRes = parser.parseNaturalLanguageBatch(
+            text = "今天在12306买了北京到上海高铁票553元",
+            settings = settings,
+            accounts = accounts,
+            categories = categories
+        )
+        assertTrue(batchRes.isSuccess)
+        val batchDraft = batchRes.getOrThrow().single()
+        val batchTags = com.yubrae.app.data.db.TagTextCodec.parse(batchDraft.tags)
+        assertTrue("Expected 出差报销 + 差旅, got $batchTags", batchTags.containsAll(listOf("出差报销", "差旅")))
+    }
 }
