@@ -62,11 +62,13 @@ import com.yubrae.app.data.prefs.AppSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * 悬浮窗自动记账确认卡片服务（底部单手热区 Compose 重构版）：
@@ -89,6 +91,10 @@ class FloatingConfirmService : Service() {
 
     private var windowFocusableForIme: Boolean = false
     private var activeUiState: FloatingEditorUiState? = null
+    private var activeInitialSnapshot: FloatingEditSnapshot? = null
+    private var isSubmittingCurrentAction: Boolean = false
+    private val queueCoordinator = FloatingConfirmQueueCoordinator()
+    private val inFlightConfirmJobs = LinkedHashSet<Job>()
 
     private data class LoadedContext(
         val settings: AppSettings,
@@ -180,8 +186,10 @@ class FloatingConfirmService : Service() {
         val isPreview = intent?.getBooleanExtra(EXTRA_PREVIEW_MODE, false) == true
         val txId = intent?.getLongExtra(EXTRA_TX_ID, -1L) ?: -1L
         if (!isPreview && txId <= 0L) {
-            debugWarn("onStartCommand: invalid txId=$txId, stopSelf")
-            stopSelfCleanly()
+            debugWarn("onStartCommand: invalid txId=$txId")
+            if (!queueCoordinator.hasPendingWork()) {
+                stopSelfCleanly()
+            }
             return START_NOT_STICKY
         }
 
@@ -206,14 +214,133 @@ class FloatingConfirmService : Service() {
             if (!isPreview) {
                 postFallbackNotification(this, payload)
             }
+            val currentActive = queueCoordinator.currentActivePayload()
+            if (currentActive != null && !currentActive.isPreviewMode && currentActive.transactionId > 0L && currentActive.transactionId != payload.transactionId) {
+                postFallbackNotification(this, currentActive)
+            }
+            queueCoordinator.drainRemainingRealPayloadsExcludingActive()
+                .filter { it.transactionId != payload.transactionId }
+                .forEach { postFallbackNotification(this, it) }
             stopSelfCleanly()
             return START_NOT_STICKY
         }
 
+        val decision = queueCoordinator.onIncoming(
+            incoming = payload,
+            isCurrentBeingEdited = isCurrentOverlayBeingEdited()
+        )
+        decision.txIdsToAutoConfirm.forEach { oldTxId ->
+            debugLog("onStartCommand: auto-confirm superseded tx=$oldTxId before tx=$txId")
+            autoConfirmInBackground(oldTxId)
+        }
+
+        when (decision.action) {
+            FloatingConfirmIncomingAction.IGNORE_KEEP_CURRENT -> {
+                debugLog("onStartCommand: keep current editing overlay, ignore incoming tx=$txId preview=$isPreview")
+            }
+            FloatingConfirmIncomingAction.ENQUEUE_WHILE_EDITING -> {
+                debugLog("onStartCommand: enqueued tx=$txId while user is editing active overlay")
+            }
+            FloatingConfirmIncomingAction.SHOW_IMMEDIATELY -> {
+                val target = decision.payloadToShow ?: payload
+                loadAndShowPayload(target)
+            }
+        }
+
+        return START_NOT_STICKY
+    }
+
+    /**
+     * Android 15 (API 35) `dataSync` 前台服务超时回调：
+     * 必须尽快清理悬浮窗、优雅处理待确认账单（自动确认或转系统通知）并立即调用 `stopSelf(startId)`，
+     * 避免系统抛出 `RemoteServiceException`。
+     * 不调用 `super.onTimeout` 以兼容 Android 8-14 运行时（父类 API < 35 无该重载）。
+     */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        debugWarn("onTimeout: startId=$startId fgsType=$fgsType")
         loadJob?.cancel()
         countdownJob?.cancel()
         previewJob?.cancel()
 
+        val plan = queueCoordinator.drainForTimeout(isCurrentBeingEdited = isCurrentOverlayBeingEdited())
+        removeOverlayView()
+        isSubmittingCurrentAction = false
+
+        val appCtx = applicationContext
+        plan.payloadsToNotify.forEach { payload ->
+            postFallbackNotification(appCtx, payload)
+        }
+        if (plan.payloadsToAutoConfirm.isNotEmpty()) {
+            val ledgerService = CaptureRuntimeHelper.ledgerServiceOrNull(appCtx)
+            if (ledgerService != null) {
+                // Service 即将立刻 stopSelf，独立短生命周期 IO 协程避免随 serviceScope 取消而丢失确认
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                    for (payload in plan.payloadsToAutoConfirm) {
+                        val confirmed = runCatching {
+                            ledgerService.confirmTransaction(payload.transactionId).isSuccess
+                        }.getOrDefault(false)
+                        if (!confirmed) {
+                            debugWarn("onTimeout: auto-confirm failed tx=${payload.transactionId}, fallback notif")
+                            postFallbackNotification(appCtx, payload)
+                        }
+                    }
+                }
+            } else {
+                plan.payloadsToAutoConfirm.forEach { payload ->
+                    postFallbackNotification(appCtx, payload)
+                }
+            }
+        }
+
+        runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
+        stopSelf(startId)
+    }
+
+    override fun onDestroy() {
+        loadJob?.cancel()
+        previewJob?.cancel()
+        countdownJob?.cancel()
+        queueCoordinator.clear()
+        isSubmittingCurrentAction = false
+        removeOverlayView()
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    private fun isCurrentOverlayBeingEdited(): Boolean {
+        if (isSubmittingCurrentAction) return true
+        val state = activeUiState ?: return false
+        if (state.isPreviewMode) return false
+        return state.countdownPaused ||
+            state.imeFocused ||
+            state.subPage != OverlaySubPage.MAIN ||
+            (!state.initialExpanded && state.isExpanded)
+    }
+
+    private fun autoConfirmInBackground(txId: Long) {
+        if (txId <= 0L) return
+        val appCtx = applicationContext
+        val job = serviceScope.launch(Dispatchers.IO) {
+            withContext(NonCancellable) {
+                runCatching {
+                    CaptureRuntimeHelper.ledgerServiceOrNull(appCtx)?.confirmTransaction(txId)
+                }.onFailure { err ->
+                    debugWarn("autoConfirmInBackground failed tx=$txId: ${err.message}")
+                }
+            }
+        }
+        inFlightConfirmJobs.add(job)
+        job.invokeOnCompletion { inFlightConfirmJobs.remove(job) }
+    }
+
+    private fun loadAndShowPayload(payload: OverlayPayload) {
+        loadJob?.cancel()
+        countdownJob?.cancel()
+        previewJob?.cancel()
+        isSubmittingCurrentAction = false
+
+        val isPreview = payload.isPreviewMode
+        val txId = payload.transactionId
         loadJob = serviceScope.launch {
             val loaded = withContext(Dispatchers.IO) {
                 val container = CaptureRuntimeHelper.containerOrNull(applicationContext)
@@ -232,26 +359,28 @@ class FloatingConfirmService : Service() {
 
             val shown = showInteractiveOverlay(payload, loaded)
             if (!shown) {
-                debugWarn("onStartCommand: showInteractiveOverlay failed, fallback notif tx=$txId")
+                debugWarn("loadAndShowPayload: showInteractiveOverlay failed, fallback notif tx=$txId")
                 if (!isPreview) {
                     postFallbackNotification(this@FloatingConfirmService, payload)
                 }
+                queueCoordinator.drainRemainingRealPayloadsExcludingActive()
+                    .forEach { queued -> postFallbackNotification(this@FloatingConfirmService, queued) }
                 stopSelfCleanly()
             } else {
-                debugLog("onStartCommand: compose overlay shown tx=$txId preview=$isPreview")
+                debugLog("loadAndShowPayload: compose overlay shown tx=$txId preview=$isPreview")
             }
         }
-
-        return START_NOT_STICKY
     }
 
-    override fun onDestroy() {
-        loadJob?.cancel()
-        previewJob?.cancel()
-        countdownJob?.cancel()
-        removeOverlayView()
-        serviceScope.cancel()
-        super.onDestroy()
+    private fun advanceQueueOrStop() {
+        isSubmittingCurrentAction = false
+        val next = queueCoordinator.onCurrentFinished()
+        if (next != null) {
+            debugLog("advanceQueueOrStop: showing next queued tx=${next.transactionId}")
+            loadAndShowPayload(next)
+        } else {
+            stopSelfCleanly()
+        }
     }
 
     private fun startSafeForeground() {
@@ -372,6 +501,7 @@ class FloatingConfirmService : Service() {
 
         val state = buildInitialUiState(payload, loaded)
         activeUiState = state
+        activeInitialSnapshot = captureEditSnapshot(state)
 
         val owner = OverlayComposeOwner().apply { onAttach() }
         overlayComposeOwner = owner
@@ -398,7 +528,7 @@ class FloatingConfirmService : Service() {
                     onDelete = { performDeleteAndDismiss(state) },
                     onDismissOnly = {
                         countdownJob?.cancel()
-                        stopSelfCleanly()
+                        advanceQueueOrStop()
                     }
                 )
             }
@@ -466,6 +596,8 @@ class FloatingConfirmService : Service() {
             debugWarn("showInteractiveOverlay: wm.addView failed tx=${payload.transactionId}: ${attachResult.exceptionOrNull()?.message}")
             owner.onDetach()
             overlayComposeOwner = null
+            activeUiState = null
+            activeInitialSnapshot = null
             return false
         }
 
@@ -548,10 +680,11 @@ class FloatingConfirmService : Service() {
             }
             if (state.countdownPaused) return@launch
             state.remainingSeconds = 0
+            isSubmittingCurrentAction = true
             withContext(Dispatchers.IO) {
                 CaptureRuntimeHelper.ledgerServiceOrNull(applicationContext)?.confirmTransaction(state.txId)
             }
-            stopSelfCleanly()
+            advanceQueueOrStop()
         }
     }
 
@@ -649,111 +782,100 @@ class FloatingConfirmService : Service() {
         }
     }
 
+    private fun captureEditSnapshot(state: FloatingEditorUiState): FloatingEditSnapshot =
+        FloatingEditSnapshot(
+            type = state.type,
+            origAmountMicros = state.origAmountMicros,
+            origCurrency = state.origCurrency.trim().uppercase(),
+            accountId = state.accountId,
+            toAccountId = state.toAccountId,
+            categoryId = state.categoryId,
+            ledgerId = state.ledgerId,
+            merchant = state.merchant.trim(),
+            note = state.note.trim(),
+            tags = TagTextCodec.format(TagTextCodec.parse(state.tags)),
+            reimburseStatus = state.reimburseStatus,
+            excludeFromStats = state.excludeFromStats,
+            excludeFromBudget = state.excludeFromBudget,
+            preserveInitialRate = state.preserveInitialRate
+        )
+
     private fun performQuickConfirmAndDismiss(state: FloatingEditorUiState) {
+        if (isSubmittingCurrentAction) return
         countdownJob?.cancel()
         if (state.isPreviewMode) {
             Toast.makeText(applicationContext, "预览演示：已模拟确认入账（未写入真实账单）", Toast.LENGTH_SHORT).show()
-            stopSelfCleanly()
+            advanceQueueOrStop()
             return
         }
+        isSubmittingCurrentAction = true
         serviceScope.launch {
             withContext(Dispatchers.IO) {
                 CaptureRuntimeHelper.ledgerServiceOrNull(applicationContext)?.confirmTransaction(state.txId)
             }
-            stopSelfCleanly()
+            advanceQueueOrStop()
         }
     }
 
     private fun performDeleteAndDismiss(state: FloatingEditorUiState) {
+        if (isSubmittingCurrentAction) return
         countdownJob?.cancel()
         if (state.isPreviewMode) {
-            stopSelfCleanly()
+            advanceQueueOrStop()
             return
         }
+        isSubmittingCurrentAction = true
         serviceScope.launch {
             withContext(Dispatchers.IO) {
                 CaptureRuntimeHelper.ledgerServiceOrNull(applicationContext)?.deleteTransaction(state.txId)
             }
-            stopSelfCleanly()
+            advanceQueueOrStop()
         }
     }
 
     private fun performSaveConfirmAndDismiss(state: FloatingEditorUiState) {
+        if (isSubmittingCurrentAction) return
         countdownJob?.cancel()
         if (state.isPreviewMode) {
             Toast.makeText(applicationContext, "预览演示：已模拟保存修改（未写入真实账单）", Toast.LENGTH_SHORT).show()
-            stopSelfCleanly()
+            advanceQueueOrStop()
             return
         }
+        isSubmittingCurrentAction = true
+        val initialSnapshot = activeInitialSnapshot ?: captureEditSnapshot(state)
+        val editedSnapshot = captureEditSnapshot(state)
+        val accounts = state.accounts
         serviceScope.launch {
-            val accounts = state.accounts
             val saveSuccess = withContext(Dispatchers.IO) {
-                val ledgerService = CaptureRuntimeHelper.ledgerServiceOrNull(applicationContext)
+                val container = CaptureRuntimeHelper.containerOrNull(applicationContext)
                     ?: return@withContext false
-                val effectiveAccountId = state.accountId.takeIf { it > 0L }
-                    ?: accounts.firstOrNull()?.id
-                    ?: return@withContext false
-                val selectedAccCurrency = accounts.firstOrNull { it.id == effectiveAccountId }?.currencyCode.orEmpty()
-                val preservedManualAmount = if (
-                    state.preserveInitialRate &&
-                    state.initialAccountAmountMicros > 0L &&
-                    selectedAccCurrency.isNotBlank() &&
-                    !state.origCurrency.equals(selectedAccCurrency, ignoreCase = true)
-                ) {
-                    state.initialAccountAmountMicros
-                } else {
-                    null
-                }
-                val preservedManualRate = if (
-                    preservedManualAmount == null &&
-                    state.preserveInitialRate &&
-                    state.initialRateToAccountMicros != null &&
-                    selectedAccCurrency.isNotBlank() &&
-                    !state.origCurrency.equals(selectedAccCurrency, ignoreCase = true)
-                ) {
-                    state.initialRateToAccountMicros
-                } else {
-                    null
-                }
+                val ledgerService = container.ledgerService
+                val latestDbTx = runCatching {
+                    container.database.transactionDao().getById(state.txId)
+                }.getOrNull()
 
-                val effectiveToAccountId = if (state.type == TransactionType.TRANSFER) {
-                    state.toAccountId?.takeIf { it != effectiveAccountId }
-                        ?: accounts.firstOrNull { it.id != effectiveAccountId }?.id
-                } else {
-                    null
-                }
+                val request = FloatingConfirmMergePolicy.buildMergedSaveRequest(
+                    txId = state.txId,
+                    initialSnapshot = initialSnapshot,
+                    editedSnapshot = editedSnapshot,
+                    latestDbTx = latestDbTx,
+                    accounts = accounts,
+                    fallbackTimestamp = state.timestamp,
+                    fallbackSourceType = state.sourceType,
+                    fallbackRawEventId = state.rawEventId,
+                    fallbackAttachmentPaths = state.attachmentPaths,
+                    fallbackRefundOfTxId = state.refundOfTxId,
+                    fallbackReimbursedTxId = state.reimbursedTxId,
+                    initialAccountAmountMicros = state.initialAccountAmountMicros,
+                    initialRateToAccountMicros = state.initialRateToAccountMicros
+                ) ?: return@withContext false
 
-                val request = RecordTransactionRequest(
-                    existingId = state.txId,
-                    type = state.type,
-                    timestamp = state.timestamp,
-                    origAmountMicros = state.origAmountMicros,
-                    origCurrency = state.origCurrency,
-                    accountId = effectiveAccountId,
-                    manualAccountAmountMicros = preservedManualAmount,
-                    manualRateToAccountMicros = preservedManualRate,
-                    toAccountId = effectiveToAccountId,
-                    categoryId = if (state.type == TransactionType.TRANSFER) null else state.categoryId,
-                    merchant = state.merchant.trim(),
-                    note = state.note.trim(),
-                    tags = TagTextCodec.format(TagTextCodec.parse(state.tags)),
-                    reimburseStatus = if (state.type == TransactionType.EXPENSE) state.reimburseStatus else ReimburseStatus.NONE,
-                    sourceType = state.sourceType,
-                    rawEventId = state.rawEventId,
-                    status = TransactionStatus.CONFIRMED,
-                    ledgerId = state.ledgerId,
-                    excludeFromStats = state.excludeFromStats,
-                    excludeFromBudget = state.excludeFromBudget,
-                    refundOfTxId = state.refundOfTxId,
-                    attachmentPaths = state.attachmentPaths,
-                    reimbursedTxId = state.reimbursedTxId
-                )
                 ledgerService.saveTransaction(request).isSuccess
             }
             if (!saveSuccess) {
                 Toast.makeText(applicationContext, "保存失败，请稍后重试", Toast.LENGTH_SHORT).show()
             }
-            stopSelfCleanly()
+            advanceQueueOrStop()
         }
     }
 
@@ -767,13 +889,27 @@ class FloatingConfirmService : Service() {
         overlayWrapper = null
         overlayLayoutParams = null
         activeUiState = null
+        activeInitialSnapshot = null
         windowFocusableForIme = false
     }
 
     private fun stopSelfCleanly() {
         removeOverlayView()
-        runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
-        stopSelf()
+        val pendingJobs = inFlightConfirmJobs.filter { it.isActive }
+        if (pendingJobs.isEmpty()) {
+            runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
+            stopSelf()
+            return
+        }
+        serviceScope.launch {
+            withTimeoutOrNull(2_000L) {
+                pendingJobs.forEach { it.join() }
+            }
+            if (!queueCoordinator.hasPendingWork()) {
+                runCatching { ServiceCompat.stopForeground(this@FloatingConfirmService, ServiceCompat.STOP_FOREGROUND_REMOVE) }
+                stopSelf()
+            }
+        }
     }
 
     data class OverlayPayload(
@@ -1043,5 +1179,444 @@ class FloatingConfirmService : Service() {
                 NotificationManagerCompat.from(appContext).notify(notifId, notification)
             }
         }
+    }
+}
+
+internal data class FloatingEditSnapshot(
+    val type: String,
+    val origAmountMicros: Long,
+    val origCurrency: String,
+    val accountId: Long,
+    val toAccountId: Long?,
+    val categoryId: Long?,
+    val ledgerId: Long,
+    val merchant: String,
+    val note: String,
+    val tags: String,
+    val reimburseStatus: String,
+    val excludeFromStats: Boolean,
+    val excludeFromBudget: Boolean,
+    val preserveInitialRate: Boolean
+)
+
+internal enum class FloatingConfirmIncomingAction {
+    SHOW_IMMEDIATELY,
+    ENQUEUE_WHILE_EDITING,
+    IGNORE_KEEP_CURRENT
+}
+
+internal data class FloatingConfirmIncomingDecision(
+    val action: FloatingConfirmIncomingAction,
+    val txIdsToAutoConfirm: List<Long> = emptyList(),
+    val payloadToShow: FloatingConfirmService.OverlayPayload? = null
+)
+
+internal data class FloatingConfirmTimeoutPlan(
+    val payloadsToAutoConfirm: List<FloatingConfirmService.OverlayPayload>,
+    val payloadsToNotify: List<FloatingConfirmService.OverlayPayload>
+)
+
+/**
+ * 悬浮确认窗编辑态保存合并策略（纯 Kotlin，无 Android 依赖）：
+ * 对比打开时的初始快照与用户保存时的编辑快照，仅将用户显式改动的字段覆写到最新 DB 记录，
+ * 完整保留弹窗打开期间后台跨通道合单补全的尾号账户、商户、商品名/单号备注、外币实扣额及自动标签。
+ */
+internal object FloatingConfirmMergePolicy {
+
+    fun buildMergedSaveRequest(
+        txId: Long,
+        initialSnapshot: FloatingEditSnapshot,
+        editedSnapshot: FloatingEditSnapshot,
+        latestDbTx: TransactionEntity?,
+        accounts: List<AccountEntity>,
+        fallbackTimestamp: Long,
+        fallbackSourceType: String,
+        fallbackRawEventId: Long?,
+        fallbackAttachmentPaths: String,
+        fallbackRefundOfTxId: Long?,
+        fallbackReimbursedTxId: Long?,
+        initialAccountAmountMicros: Long,
+        initialRateToAccountMicros: Long?
+    ): RecordTransactionRequest? {
+        val normInitial = normalizeSnapshot(initialSnapshot)
+        val normEdited = normalizeSnapshot(editedSnapshot)
+
+        val typeChanged = normEdited.type != normInitial.type
+        val amountChanged = normEdited.origAmountMicros != normInitial.origAmountMicros
+        val currencyChanged = !normEdited.origCurrency.equals(normInitial.origCurrency, ignoreCase = true)
+        val accountChanged = normEdited.accountId != normInitial.accountId
+        val toAccountChanged = normEdited.toAccountId != normInitial.toAccountId
+        val categoryChanged = normEdited.categoryId != normInitial.categoryId
+        val ledgerChanged = normEdited.ledgerId != normInitial.ledgerId
+        val merchantChanged = normEdited.merchant != normInitial.merchant
+        val noteChanged = normEdited.note != normInitial.note
+        val reimburseChanged = normEdited.reimburseStatus != normInitial.reimburseStatus
+        val excludeStatsChanged = normEdited.excludeFromStats != normInitial.excludeFromStats
+        val excludeBudgetChanged = normEdited.excludeFromBudget != normInitial.excludeFromBudget
+
+        val finalType = if (typeChanged) normEdited.type else (latestDbTx?.type ?: normEdited.type)
+        val finalOrigAmountMicros = if (amountChanged) {
+            normEdited.origAmountMicros
+        } else {
+            latestDbTx?.origAmountMicros?.takeIf { it > 0L } ?: normEdited.origAmountMicros
+        }
+        val finalOrigCurrency = if (currencyChanged) {
+            normEdited.origCurrency
+        } else {
+            latestDbTx?.origCurrency?.trim()?.uppercase()?.ifBlank { normEdited.origCurrency }
+                ?: normEdited.origCurrency
+        }
+
+        val candidateAccountId = if (accountChanged) {
+            normEdited.accountId
+        } else {
+            latestDbTx?.accountId?.takeIf { it > 0L } ?: normEdited.accountId
+        }
+        val finalAccountId = candidateAccountId.takeIf { it > 0L }
+            ?: accounts.firstOrNull()?.id
+            ?: return null
+
+        val selectedAccCurrency = accounts.firstOrNull { it.id == finalAccountId }?.currencyCode
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: latestDbTx?.takeIf { it.accountId == finalAccountId }?.accountCurrency.orEmpty().trim()
+
+        val canPreserveConversion = !amountChanged &&
+            !currencyChanged &&
+            !accountChanged &&
+            normEdited.preserveInitialRate &&
+            selectedAccCurrency.isNotBlank() &&
+            !finalOrigCurrency.equals(selectedAccCurrency, ignoreCase = true)
+
+        val preservedManualAmount = if (canPreserveConversion) {
+            when {
+                latestDbTx != null &&
+                    latestDbTx.accountAmountMicros > 0L &&
+                    latestDbTx.accountCurrency.equals(selectedAccCurrency, ignoreCase = true) ->
+                    latestDbTx.accountAmountMicros
+                latestDbTx == null && initialAccountAmountMicros > 0L ->
+                    initialAccountAmountMicros
+                else -> null
+            }
+        } else {
+            null
+        }
+        val preservedManualRate = if (canPreserveConversion && preservedManualAmount == null) {
+            when {
+                latestDbTx != null &&
+                    latestDbTx.rateToAccountMicros > 0L &&
+                    latestDbTx.accountCurrency.equals(selectedAccCurrency, ignoreCase = true) ->
+                    latestDbTx.rateToAccountMicros
+                latestDbTx == null && initialRateToAccountMicros != null && initialRateToAccountMicros > 0L ->
+                    initialRateToAccountMicros
+                else -> null
+            }
+        } else {
+            null
+        }
+
+        val finalToAccountId = if (finalType == TransactionType.TRANSFER) {
+            val candidateTo = if (toAccountChanged) {
+                normEdited.toAccountId
+            } else {
+                latestDbTx?.toAccountId ?: normEdited.toAccountId
+            }
+            candidateTo?.takeIf { it != finalAccountId }
+                ?: accounts.firstOrNull { it.id != finalAccountId }?.id
+        } else {
+            null
+        }
+        val finalManualToAmount = if (
+            finalType == TransactionType.TRANSFER &&
+            !typeChanged &&
+            !amountChanged &&
+            !currencyChanged &&
+            !accountChanged &&
+            !toAccountChanged &&
+            latestDbTx != null &&
+            latestDbTx.toAccountId == finalToAccountId
+        ) {
+            latestDbTx.toAmountMicros
+        } else {
+            null
+        }
+
+        val finalCategoryId = if (finalType == TransactionType.TRANSFER) {
+            null
+        } else if (categoryChanged) {
+            normEdited.categoryId
+        } else {
+            latestDbTx?.categoryId ?: normEdited.categoryId
+        }
+
+        val finalMerchant = if (merchantChanged) {
+            normEdited.merchant
+        } else {
+            latestDbTx?.merchant?.trim() ?: normEdited.merchant
+        }
+
+        val finalNote = if (noteChanged) {
+            normEdited.note
+        } else {
+            latestDbTx?.note?.trim() ?: normEdited.note
+        }
+
+        val finalTags = mergeTagsThreeWay(
+            initialTagsRaw = normInitial.tags,
+            editedTagsRaw = normEdited.tags,
+            latestDbTagsRaw = latestDbTx?.tags
+        )
+
+        val finalLedgerId = if (ledgerChanged) {
+            normEdited.ledgerId
+        } else {
+            latestDbTx?.ledgerId?.takeIf { it > 0L } ?: normEdited.ledgerId
+        }
+
+        val finalReimburseStatus = if (finalType == TransactionType.EXPENSE) {
+            if (reimburseChanged) {
+                normEdited.reimburseStatus
+            } else {
+                latestDbTx?.reimburseStatus ?: normEdited.reimburseStatus
+            }
+        } else {
+            ReimburseStatus.NONE
+        }
+
+        val finalExcludeFromStats = if (excludeStatsChanged) {
+            normEdited.excludeFromStats
+        } else {
+            latestDbTx?.excludeFromStats ?: normEdited.excludeFromStats
+        }
+        val finalExcludeFromBudget = if (excludeBudgetChanged) {
+            normEdited.excludeFromBudget
+        } else {
+            latestDbTx?.excludeFromBudget ?: normEdited.excludeFromBudget
+        }
+
+        return RecordTransactionRequest(
+            existingId = txId,
+            type = finalType,
+            timestamp = latestDbTx?.timestamp ?: fallbackTimestamp,
+            origAmountMicros = finalOrigAmountMicros,
+            origCurrency = finalOrigCurrency,
+            accountId = finalAccountId,
+            manualAccountAmountMicros = preservedManualAmount,
+            manualRateToAccountMicros = preservedManualRate,
+            toAccountId = finalToAccountId,
+            manualToAmountMicros = finalManualToAmount,
+            categoryId = finalCategoryId,
+            merchant = finalMerchant,
+            note = finalNote,
+            tags = finalTags,
+            reimburseStatus = finalReimburseStatus,
+            sourceType = latestDbTx?.sourceType ?: fallbackSourceType,
+            rawEventId = latestDbTx?.rawEventId ?: fallbackRawEventId,
+            status = TransactionStatus.CONFIRMED,
+            ledgerId = finalLedgerId,
+            excludeFromStats = finalExcludeFromStats,
+            excludeFromBudget = finalExcludeFromBudget,
+            refundOfTxId = latestDbTx?.refundOfTxId ?: fallbackRefundOfTxId,
+            attachmentPaths = latestDbTx?.attachmentPaths ?: fallbackAttachmentPaths,
+            reimbursedTxId = latestDbTx?.reimbursedTxId ?: fallbackReimbursedTxId,
+            discountAmountMicros = latestDbTx?.discountAmountMicros ?: 0L,
+            feeAmountMicros = latestDbTx?.feeAmountMicros ?: 0L
+        )
+    }
+
+    internal fun mergeTagsThreeWay(
+        initialTagsRaw: String,
+        editedTagsRaw: String,
+        latestDbTagsRaw: String?
+    ): String {
+        val initialTags = TagTextCodec.parse(initialTagsRaw)
+        val editedTags = TagTextCodec.parse(editedTagsRaw)
+        if (latestDbTagsRaw == null) {
+            return TagTextCodec.format(editedTags)
+        }
+        val latestTags = TagTextCodec.parse(latestDbTagsRaw)
+        if (editedTags == initialTags) {
+            return TagTextCodec.format(latestTags)
+        }
+        val initialSet = initialTags.toSet()
+        val editedSet = editedTags.toSet()
+        val removedByUser = initialTags.filter { it !in editedSet }.toSet()
+        val addedByUser = editedTags.filter { it !in initialSet }
+
+        val merged = LinkedHashSet<String>()
+        latestTags.forEach { tag ->
+            if (tag !in removedByUser) merged.add(tag)
+        }
+        addedByUser.forEach { tag ->
+            merged.add(tag)
+        }
+        return TagTextCodec.format(merged.toList())
+    }
+
+    private fun normalizeSnapshot(snapshot: FloatingEditSnapshot): FloatingEditSnapshot =
+        snapshot.copy(
+            origCurrency = snapshot.origCurrency.trim().uppercase(),
+            merchant = snapshot.merchant.trim(),
+            note = snapshot.note.trim(),
+            tags = TagTextCodec.format(TagTextCodec.parse(snapshot.tags))
+        )
+}
+
+/**
+ * 悬浮确认窗连发队列与自动确认流转状态机（纯 Kotlin，无 Android 依赖）：
+ * - 非编辑态收到新账单：自动确认前序待确认账单并立即切换展示新账单，杜绝前序滞留 PENDING；
+ * - 编辑态收到新账单：按 FIFO 入队，待当前保存/确认/删除/收起后顺延弹出，绝不打断用户编辑；
+ * - Android 15 FGS onTimeout：输出优雅收尾计划（自动确认倒计时中账单 + 通知提醒编辑态与排队账单）。
+ */
+internal class FloatingConfirmQueueCoordinator(
+    private val maxQueueSize: Int = DEFAULT_MAX_QUEUE_SIZE
+) {
+    private var activePayload: FloatingConfirmService.OverlayPayload? = null
+    private val pendingQueue: ArrayDeque<FloatingConfirmService.OverlayPayload> = ArrayDeque()
+
+    fun currentActivePayload(): FloatingConfirmService.OverlayPayload? = activePayload
+
+    fun queuedPayloadsSnapshot(): List<FloatingConfirmService.OverlayPayload> = pendingQueue.toList()
+
+    fun hasPendingWork(): Boolean = activePayload != null || pendingQueue.isNotEmpty()
+
+    fun onIncoming(
+        incoming: FloatingConfirmService.OverlayPayload,
+        isCurrentBeingEdited: Boolean
+    ): FloatingConfirmIncomingDecision {
+        val current = activePayload
+        if (current == null) {
+            activePayload = incoming
+            return FloatingConfirmIncomingDecision(
+                action = FloatingConfirmIncomingAction.SHOW_IMMEDIATELY,
+                payloadToShow = incoming
+            )
+        }
+
+        if (incoming.isPreviewMode) {
+            if (!current.isPreviewMode && isCurrentBeingEdited) {
+                return FloatingConfirmIncomingDecision(
+                    action = FloatingConfirmIncomingAction.IGNORE_KEEP_CURRENT
+                )
+            }
+            val autoConfirmIds = buildList {
+                if (!current.isPreviewMode && current.transactionId > 0L) {
+                    add(current.transactionId)
+                }
+            }
+            activePayload = incoming
+            return FloatingConfirmIncomingDecision(
+                action = FloatingConfirmIncomingAction.SHOW_IMMEDIATELY,
+                txIdsToAutoConfirm = autoConfirmIds,
+                payloadToShow = incoming
+            )
+        }
+
+        if (current.isPreviewMode) {
+            activePayload = incoming
+            return FloatingConfirmIncomingDecision(
+                action = FloatingConfirmIncomingAction.SHOW_IMMEDIATELY,
+                payloadToShow = incoming
+            )
+        }
+
+        if (current.transactionId == incoming.transactionId) {
+            return if (isCurrentBeingEdited) {
+                FloatingConfirmIncomingDecision(
+                    action = FloatingConfirmIncomingAction.IGNORE_KEEP_CURRENT
+                )
+            } else {
+                activePayload = incoming
+                FloatingConfirmIncomingDecision(
+                    action = FloatingConfirmIncomingAction.SHOW_IMMEDIATELY,
+                    payloadToShow = incoming
+                )
+            }
+        }
+
+        if (isCurrentBeingEdited) {
+            val autoConfirmOverflow = mutableListOf<Long>()
+            val existingIdx = pendingQueue.indexOfFirst { it.transactionId == incoming.transactionId }
+            if (existingIdx >= 0) {
+                pendingQueue[existingIdx] = incoming
+            } else {
+                if (pendingQueue.size >= maxQueueSize) {
+                    val dropped = pendingQueue.removeFirst()
+                    if (!dropped.isPreviewMode && dropped.transactionId > 0L) {
+                        autoConfirmOverflow.add(dropped.transactionId)
+                    }
+                }
+                pendingQueue.addLast(incoming)
+            }
+            return FloatingConfirmIncomingDecision(
+                action = FloatingConfirmIncomingAction.ENQUEUE_WHILE_EDITING,
+                txIdsToAutoConfirm = autoConfirmOverflow
+            )
+        }
+
+        val autoConfirmIds = buildList {
+            if (current.transactionId > 0L) {
+                add(current.transactionId)
+            }
+        }
+        pendingQueue.removeAll { it.transactionId == incoming.transactionId }
+        activePayload = incoming
+        return FloatingConfirmIncomingDecision(
+            action = FloatingConfirmIncomingAction.SHOW_IMMEDIATELY,
+            txIdsToAutoConfirm = autoConfirmIds,
+            payloadToShow = incoming
+        )
+    }
+
+    fun onCurrentFinished(): FloatingConfirmService.OverlayPayload? {
+        if (pendingQueue.isEmpty()) {
+            activePayload = null
+            return null
+        }
+        val next = pendingQueue.removeFirst()
+        activePayload = next
+        return next
+    }
+
+    fun drainRemainingRealPayloadsExcludingActive(): List<FloatingConfirmService.OverlayPayload> {
+        val remaining = pendingQueue.filter { !it.isPreviewMode && it.transactionId > 0L }
+        pendingQueue.clear()
+        activePayload = null
+        return remaining
+    }
+
+    fun drainForTimeout(isCurrentBeingEdited: Boolean): FloatingConfirmTimeoutPlan {
+        val toConfirm = mutableListOf<FloatingConfirmService.OverlayPayload>()
+        val toNotify = mutableListOf<FloatingConfirmService.OverlayPayload>()
+
+        val current = activePayload
+        if (current != null && !current.isPreviewMode && current.transactionId > 0L) {
+            if (!isCurrentBeingEdited && current.autoConfirmSeconds > 0) {
+                toConfirm.add(current)
+            } else {
+                toNotify.add(current)
+            }
+        }
+        for (queued in pendingQueue) {
+            if (!queued.isPreviewMode && queued.transactionId > 0L) {
+                toNotify.add(queued)
+            }
+        }
+
+        activePayload = null
+        pendingQueue.clear()
+        return FloatingConfirmTimeoutPlan(
+            payloadsToAutoConfirm = toConfirm,
+            payloadsToNotify = toNotify
+        )
+    }
+
+    fun clear() {
+        activePayload = null
+        pendingQueue.clear()
+    }
+
+    companion object {
+        const val DEFAULT_MAX_QUEUE_SIZE = 20
     }
 }

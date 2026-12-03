@@ -92,6 +92,8 @@ class KairoAccessibilityService : AccessibilityService() {
 
     private var scanJob: Job? = null
     private var settingsSyncJob: Job? = null
+    private var pendingDiagAutoFlushJob: Job? = null
+    private var idleWindowResetJob: Job? = null
 
     @Volatile
     private var latestSettings: AppSettings? = null
@@ -106,6 +108,9 @@ class KairoAccessibilityService : AccessibilityService() {
 
     @Volatile
     private var lastEcommerceContentScanAt: Long = 0L
+
+    @Volatile
+    private var lastWatchedEventAtMillis: Long = 0L
 
     @Volatile
     private var latestWindowPackage: String = ""
@@ -158,9 +163,14 @@ class KairoAccessibilityService : AccessibilityService() {
         cachedContainer = CaptureRuntimeHelper.containerOrNull(applicationContext)
         settingsSyncJob?.cancel()
         settingsSyncJob = null
+        pendingDiagAutoFlushJob?.cancel()
+        pendingDiagAutoFlushJob = null
+        idleWindowResetJob?.cancel()
+        idleWindowResetJob = null
         lastAppliedPackageNames = null
         desiredPackageNames = null
         lastEcommerceContentScanAt = 0L
+        lastWatchedEventAtMillis = 0L
         checkoutSessionTracker.reset()
         latestWindowPackage = ""
         latestWindowClassName = ""
@@ -236,23 +246,34 @@ class KairoAccessibilityService : AccessibilityService() {
             ) {
                 val cls = event.className?.toString()?.trim().orEmpty()
                 if (isWindowClassCandidate(cls)) {
-                    flushPendingScanDiagnosticIfNeeded()
-                    latestWindowPackage = ""
-                    latestWindowClassName = ""
-                    latestWindowId = -1
-                    lastStage1ScanWasAuthOrCashier = false
-                    synchronized(cacheLock) {
-                        lastActivePackage = ""
-                        lastActiveDedupKey = ""
-                        lastActiveRawKey = ""
-                        lastActiveRawAt = 0L
-                    }
-                    activeScanPackage = ""
-                    dirtyContentWhileScanning = false
+                    resetActiveWindowStateAndFlushDiagnostics()
                 }
             }
             return
         }
+
+        // 动态 packageNames 过滤已排除本 App 与桌面，不再依赖离场事件；
+        // 每次白名单事件到来时检查是否跨越静默窗口或切换包名，并刷新延迟超时自复位任务。
+        val prevWatchedEventAt = lastWatchedEventAtMillis
+        lastWatchedEventAtMillis = nowMillis
+        val staleByIdle = isActiveTrackingStale(prevWatchedEventAt, nowMillis)
+        if (shouldResetActiveWindowOnEvent(
+                lastWatchedEventAtMillis = prevWatchedEventAt,
+                nowMillis = nowMillis,
+                lastWindowPackage = latestWindowPackage,
+                currentPackage = pkg
+            )
+        ) {
+            flushPendingScanDiagnosticIfNeeded()
+            if (staleByIdle) {
+                latestWindowClassName = ""
+                latestWindowId = -1
+                lastStage1ScanWasAuthOrCashier = false
+                lastEcommerceContentScanAt = 0L
+            }
+            clearAllLastActiveTracking()
+        }
+        scheduleIdleWindowReset()
 
         val activePending = checkoutSessionTracker.peekActivePendingCheckout(nowMillis)
         if (activePending != null && activePending.isCashierStage) {
@@ -405,9 +426,14 @@ class KairoAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         settingsSyncJob?.cancel()
         settingsSyncJob = null
+        pendingDiagAutoFlushJob?.cancel()
+        pendingDiagAutoFlushJob = null
+        idleWindowResetJob?.cancel()
+        idleWindowResetJob = null
         lastAppliedPackageNames = null
         desiredPackageNames = null
         lastEcommerceContentScanAt = 0L
+        lastWatchedEventAtMillis = 0L
         mainHandler.removeCallbacksAndMessages(null)
         scanJob?.cancel()
         clearPendingDiagnostics()
@@ -536,6 +562,7 @@ class KairoAccessibilityService : AccessibilityService() {
                             isDebugEnabled = isDebugEnabled
                         )
                     }
+                    schedulePendingDiagAutoFlush()
                 }
             } else if (isFinalAttempt) {
                 clearPendingEmptyDiagnostic()
@@ -887,6 +914,61 @@ class KairoAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun clearAllLastActiveTracking() {
+        synchronized(cacheLock) {
+            lastActivePackage = ""
+            lastActiveDedupKey = ""
+            lastActiveRawKey = ""
+            lastActiveRawAt = 0L
+        }
+    }
+
+    private fun resetActiveWindowStateAndFlushDiagnostics() {
+        flushPendingScanDiagnosticIfNeeded()
+        latestWindowPackage = ""
+        latestWindowClassName = ""
+        latestWindowId = -1
+        lastStage1ScanWasAuthOrCashier = false
+        lastEcommerceContentScanAt = 0L
+        clearAllLastActiveTracking()
+        if (scanJob?.isActive != true) {
+            activeScanPackage = ""
+            dirtyContentWhileScanning = false
+        }
+    }
+
+    private fun scheduleIdleWindowReset() {
+        idleWindowResetJob?.cancel()
+        idleWindowResetJob = serviceScope.launch {
+            delay(ACTIVE_WINDOW_IDLE_RESET_MS)
+            val nowMillis = System.currentTimeMillis()
+            if (isActiveTrackingStale(lastWatchedEventAtMillis, nowMillis) && scanJob?.isActive != true) {
+                resetActiveWindowStateAndFlushDiagnostics()
+            }
+        }
+    }
+
+    private fun schedulePendingDiagAutoFlush() {
+        pendingDiagAutoFlushJob?.cancel()
+        pendingDiagAutoFlushJob = serviceScope.launch {
+            delay(PENDING_DIAG_AUTO_FLUSH_DELAY_MS)
+            if (scanJob?.isActive == true) {
+                delay(PENDING_DIAG_AUTO_FLUSH_DELAY_MS)
+            }
+            flushPendingScanDiagnosticIfNeeded()
+        }
+    }
+
+    private fun cancelPendingDiagAutoFlushIfEmpty() {
+        val isEmpty = synchronized(pendingDiagLock) {
+            pendingScanDiagnostic == null && pendingEmptyDiagnostic == null
+        }
+        if (isEmpty) {
+            pendingDiagAutoFlushJob?.cancel()
+            pendingDiagAutoFlushJob = null
+        }
+    }
+
     private fun tryBuildJsOcrFallbackOutcome(
         snapshot: ScreenSnapshot,
         container: AppContainer,
@@ -986,6 +1068,7 @@ class KairoAccessibilityService : AccessibilityService() {
                     nodeStats = nodeStats
                 )
             }
+            schedulePendingDiagAutoFlush()
         }
     }
 
@@ -994,23 +1077,29 @@ class KairoAccessibilityService : AccessibilityService() {
             pendingScanDiagnostic = null
             pendingEmptyDiagnostic = null
         }
+        pendingDiagAutoFlushJob?.cancel()
+        pendingDiagAutoFlushJob = null
     }
 
     private fun clearPendingScanDiagnostic() {
         synchronized(pendingDiagLock) {
             pendingScanDiagnostic = null
         }
+        cancelPendingDiagAutoFlushIfEmpty()
     }
 
     private fun clearPendingEmptyDiagnostic() {
         synchronized(pendingDiagLock) {
             pendingEmptyDiagnostic = null
         }
+        cancelPendingDiagAutoFlushIfEmpty()
     }
 
     private fun takePendingScanDiagnostic(): PendingDiagnosticCandidate? =
         synchronized(pendingDiagLock) {
             pendingScanDiagnostic.also { pendingScanDiagnostic = null }
+        }.also {
+            cancelPendingDiagAutoFlushIfEmpty()
         }
 
     private fun dispatchPendingDiagnosticCandidate(candidate: PendingDiagnosticCandidate) {
@@ -1034,6 +1123,8 @@ class KairoAccessibilityService : AccessibilityService() {
             pendingScanDiagnostic = null
             pendingEmptyDiagnostic = null
         }
+        pendingDiagAutoFlushJob?.cancel()
+        pendingDiagAutoFlushJob = null
         if (candidate != null) {
             dispatchPendingDiagnosticCandidate(candidate)
         }
@@ -1738,7 +1829,10 @@ class KairoAccessibilityService : AccessibilityService() {
         nowMillis: Long,
         cooldownMillis: Long
     ): Boolean = synchronized(cacheLock) {
-        if (lastActivePackage == pkg && lastActiveDedupKey == dedupKey) {
+        if (lastActivePackage == pkg &&
+            lastActiveDedupKey == dedupKey &&
+            !isActiveTrackingStale(lastActiveRawAt, nowMillis)
+        ) {
             lastActiveRawKey = rawKey
             lastActiveRawAt = nowMillis
             return false
@@ -1849,6 +1943,8 @@ class KairoAccessibilityService : AccessibilityService() {
         private const val SAME_PAGE_COOLDOWN_MILLIS = 15_000L
         private const val PAY_SUCCESS_COOLDOWN_MILLIS = 120_000L
         private const val DIAG_DEBUG_COOLDOWN_MILLIS = 5_000L
+        internal const val PENDING_DIAG_AUTO_FLUSH_DELAY_MS = 2_500L
+        internal const val ACTIVE_WINDOW_IDLE_RESET_MS = 12_000L
 
         private const val SCORE_CLASSIFIED_PAGE = 500
         private const val SCORE_COMPLETION_SIGNAL = 400
@@ -1949,6 +2045,26 @@ class KairoAccessibilityService : AccessibilityService() {
                 base.removeAll { it.lowercase(Locale.ROOT) in ecommerceLower }
             }
             return if (base.isEmpty()) setOf(selfPackageName) else base.toSortedSet()
+        }
+
+        internal fun isActiveTrackingStale(
+            lastActivityAtMillis: Long,
+            nowMillis: Long,
+            idleResetMillis: Long = ACTIVE_WINDOW_IDLE_RESET_MS
+        ): Boolean = lastActivityAtMillis > 0L &&
+            idleResetMillis > 0L &&
+            (nowMillis - lastActivityAtMillis) >= idleResetMillis
+
+        internal fun shouldResetActiveWindowOnEvent(
+            lastWatchedEventAtMillis: Long,
+            nowMillis: Long,
+            lastWindowPackage: String,
+            currentPackage: String,
+            idleResetMillis: Long = ACTIVE_WINDOW_IDLE_RESET_MS
+        ): Boolean {
+            if (lastWindowPackage.isBlank()) return false
+            if (lastWindowPackage != currentPackage) return true
+            return isActiveTrackingStale(lastWatchedEventAtMillis, nowMillis, idleResetMillis)
         }
 
         internal fun shouldDropNonStage1EcommerceEvent(

@@ -196,4 +196,47 @@ class RecordUsageRankerTest {
         val fallbackIcon = RecordUsageRanker.suggestTagStyle("咖啡续命").first
         assertTrue(fallbackIcon.isNotBlank() && fallbackIcon != "category")
     }
+
+    @Test
+    fun buildTagBrowserData_groupsAllSevenNewEcommercePlatformsIntoChannelPlatformWithIcons() {
+        val sevenNewPlatforms = listOf("饿了么", "抖音", "小红书", "得物", "唯品会", "盒马", "山姆")
+        val legacyPresetTags = listOf(
+            TagEntity(id = 1L, name = "淘宝", groupName = "渠道平台", colorHex = 0xFFD97706L, sortOrder = 10, icon = "tag_taobao"),
+            // 模拟历史遗留：自动落库到「自定义」且无图标的平台标签
+            TagEntity(id = 2L, name = "抖音", groupName = "自定义", colorHex = 0xFF475569L, sortOrder = 99, isSystem = false, icon = "")
+        )
+        val txs = listOf(
+            tx(10L, tags = "饿了么,小红书,得物,手冲咖啡", daysAgo = 1L),
+            tx(11L, tags = "唯品会,盒马,山姆", daysAgo = 2L)
+        )
+
+        val browserData = RecordUsageRanker.buildTagBrowserData(
+            query = "",
+            selectedGroup = null,
+            availableTags = legacyPresetTags,
+            selectedTagNames = listOf("抖音", "盒马"),
+            allTransactions = txs,
+            nowMillis = now
+        )
+
+        val channelSection = browserData.sections.firstOrNull { it.groupName == "渠道平台" }
+        assertTrue("Expected 渠道平台 section", channelSection != null)
+        val customSection = browserData.sections.firstOrNull { it.groupName == "自定义" }
+        assertTrue("Expected 自定义 section for 手冲咖啡", customSection != null)
+
+        val channelItemsByName = channelSection!!.tags.associateBy { it.name }
+        for (platform in sevenNewPlatforms) {
+            assertEquals("Expected suggestTagGroup=渠道平台 for $platform", "渠道平台", RecordUsageRanker.suggestTagGroup(platform))
+            val item = channelItemsByName[platform]
+            assertTrue("Expected $platform in 渠道平台 section, got sections=${browserData.sections.map { it.groupName to it.tags.map { t -> t.name } }}", item != null)
+            assertEquals("渠道平台", item!!.groupName)
+            assertTrue("Expected non-blank icon for $platform", item.icon.isNotBlank())
+            assertEquals(RecordUsageRanker.suggestTagStyle(platform).first, item.icon)
+            assertFalse("Platform $platform must not fall back to 自定义", customSection!!.tags.any { it.name == platform })
+        }
+
+        // 普通未知标签依然留在「自定义」
+        assertEquals("自定义", RecordUsageRanker.suggestTagGroup("手冲咖啡"))
+        assertTrue(customSection!!.tags.any { it.name == "手冲咖啡" })
+    }
 }
