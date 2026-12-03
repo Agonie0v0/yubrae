@@ -2241,4 +2241,81 @@ class CaptureOrchestratorPaySuccessTest {
             assertEquals("Expected title for $pkg", expectedTitle, log.title)
         }
     }
+
+    @Test
+    fun billDetailEnrichingRecentPaySuccess_mergesGoodsNoteAndAppliesPlatformExclusiveTags() = runTest {
+        val orchestrator = buildOrchestrator()
+        val baseTime = 1_733_200_000_000L
+        val wechatWallet = accountDao.getByName("微信零钱")!!
+        val amountMicros = MoneyAmount.parseToMicros("89.00")!!
+
+        // 1. 支付成功页先入库（空备注 + 泛化平台标签 淘宝）
+        val paySnap = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "WalletPaidSuccessUI",
+            texts = listOf("支付成功", "拼多多平台商户", "¥89.00", "完成"),
+            capturedAtMillis = baseTime
+        )
+        val payOutcome = ScreenParseOutcome(
+            pageKind = ScreenPageKind.PAY_SUCCESS,
+            draft = ParsedBillDraft(
+                type = TransactionType.EXPENSE,
+                origAmountMicros = amountMicros,
+                origCurrency = "CNY",
+                accountId = wechatWallet.id,
+                categoryId = null,
+                merchant = "拼多多平台商户",
+                note = "支付成功",
+                timestamp = baseTime,
+                confidence = 0.92f,
+                parserUsed = "SCREEN_PAY_SUCCESS",
+                tags = "拼多多"
+            )
+        )
+        val r1 = orchestrator.handleScreenCapture(paySnap, payOutcome)
+        assertEquals(ParseStatus.MATCHED_LOCAL, r1.status)
+
+        // 2. 25 秒后进入账单详情页，补入商品名 + 单号 + 若带入冲突平台标签(如 淘宝)与非平台标签(如 刚需)
+        val detailOrderNo = "420000999988887777"
+        val detailSnap = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "MMWebViewUI",
+            texts = listOf("账单详情", "拼多多平台商户", "-89.00", "商品", "纯棉床上四件套", "交易单号", detailOrderNo),
+            capturedAtMillis = baseTime + 25_000L
+        )
+        val detailOutcome = ScreenParseOutcome(
+            pageKind = ScreenPageKind.BILL_DETAIL,
+            orderNo = detailOrderNo,
+            draft = ParsedBillDraft(
+                type = TransactionType.EXPENSE,
+                origAmountMicros = amountMicros,
+                origCurrency = "CNY",
+                accountId = wechatWallet.id,
+                categoryId = null,
+                merchant = "拼多多平台商户",
+                note = "纯棉床上四件套",
+                timestamp = baseTime,
+                confidence = 0.95f,
+                parserUsed = "SCREEN_BILL_DETAIL",
+                externalOrderNo = detailOrderNo,
+                tags = "淘宝,刚需"
+            )
+        )
+        val r2 = orchestrator.handleScreenCapture(detailSnap, detailOutcome)
+        assertEquals(ParseStatus.MERGED_DEDUP, r2.status)
+        assertEquals(r1.transactionId, r2.transactionId)
+
+        val mergedTx = transactionDao.getById(r1.transactionId!!)!!
+        assertTrue("Expected BILL_DETAIL goods note to be merged, got: ${mergedTx.note}", mergedTx.note.contains("纯棉床上四件套"))
+        assertTrue("Expected orderNo in merged note, got: ${mergedTx.note}", mergedTx.note.contains(detailOrderNo))
+        assertFalse("Generic PAY_SUCCESS boilerplate must be dropped: ${mergedTx.note}", mergedTx.note.contains("支付成功"))
+        val mergedTags = com.yubrae.app.data.db.TagTextCodec.parse(mergedTx.tags)
+        assertTrue("Non-platform tag 刚需 must be merged: $mergedTags", mergedTags.contains("刚需"))
+        assertEquals(
+            "Platform tags must remain mutually exclusive (only 1 platform tag): $mergedTags",
+            1,
+            mergedTags.count { it in LocalRuleParser.SHOPPING_PLATFORM_TAGS }
+        )
+        assertTrue("Original platform 拼多多 should win over conflicting 淘宝: $mergedTags", mergedTags.contains("拼多多"))
+    }
 }

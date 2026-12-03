@@ -56,18 +56,32 @@ class KairoNotificationListenerService : NotificationListenerService() {
 
         val extras = notification.extras ?: Bundle.EMPTY
         val title = readCharSeq(extras, Notification.EXTRA_TITLE)
-        val body = extractNotificationContent(extras)
+        val rawBody = extractNotificationContent(extras)
         val focusParam = readCharSeq(extras, KEY_MIUI_FOCUS_PARAM)
         val focusTexts = CheckoutNotificationConfirmHelper.extractHyperOsFocusTexts(focusParam)
-        if (title.isBlank() && body.isBlank() && focusTexts.isEmpty()) return
+        if (title.isBlank() && rawBody.isBlank() && focusTexts.isEmpty()) return
 
-        if (pkg == PKG_WECHAT && !isLikelyWeChatPayment(title, body, extras)) {
-            return
+        var body = rawBody
+        if (pkg == PKG_WECHAT) {
+            val (isWeChatPayment, cleanedBody) = evaluateWeChatNotification(
+                title = title,
+                content = rawBody,
+                isGroupConversation = extras.getBoolean("android.isGroupConversation", false)
+            )
+            if (!isWeChatPayment) return
+            body = cleanedBody
         }
 
-        val timestamp = sbn.postTime.takeIf { it > 0L } ?: System.currentTimeMillis()
+        val nowMillis = System.currentTimeMillis()
+        val isSmsNotifPkg = SmsNotificationFilter.isSmsNotificationPackage(pkg)
+        val timestamp = resolveNotificationTimestamp(
+            isSmsNotifPkg = isSmsNotifPkg,
+            notificationWhen = notification.`when`,
+            postTime = sbn.postTime,
+            nowMillis = nowMillis
+        )
         val dedupKey = "$pkg|$title|$body|${focusParam.hashCode()}"
-        if (!tryAcquireCooldownSlot(recentDispatchCache, dedupKey, timestamp, SAME_POST_DEBOUNCE_MS)) {
+        if (!tryAcquireCooldownSlot(recentDispatchCache, dedupKey, nowMillis, SAME_POST_DEBOUNCE_MS)) {
             return
         }
 
@@ -80,6 +94,27 @@ class KairoNotificationListenerService : NotificationListenerService() {
         serviceScope.launch {
             val container = CaptureRuntimeHelper.containerOrNull(applicationContext) ?: return@launch
             val settings = runSuspendCatching { container.settingsStore.getSnapshot() }.getOrNull()
+
+            if (isSmsNotifPkg) {
+                if (isOngoing) return@launch
+                if (settings != null && !settings.smsCaptureEnabled) return@launch
+                if (!SmsNotificationFilter.isLikelyFinancialSmsNotification(title, body, localRuleParser)) {
+                    return@launch
+                }
+                val engine = container.captureEngine ?: return@launch
+                engine.handleIncomingCapture(
+                    input = CaptureInput(
+                        channel = CaptureChannel.NOTIFICATION,
+                        sourcePackage = pkg,
+                        title = title,
+                        content = body,
+                        timestamp = timestamp
+                    ),
+                    showFloatingPrompt = true
+                )
+                return@launch
+            }
+
             if (settings != null && !settings.notificationCaptureEnabled) return@launch
 
             if (isStage1CandidatePkg) {
@@ -98,26 +133,6 @@ class KairoNotificationListenerService : NotificationListenerService() {
             }
 
             if (isOngoing) return@launch
-
-            val isSmsNotifPkg = SmsNotificationFilter.isSmsNotificationPackage(pkg)
-            if (isSmsNotifPkg) {
-                if (settings != null && !settings.smsCaptureEnabled) return@launch
-                if (!SmsNotificationFilter.isLikelyFinancialSmsNotification(title, body, localRuleParser)) {
-                    return@launch
-                }
-                val engine = container.captureEngine ?: return@launch
-                engine.handleIncomingCapture(
-                    input = CaptureInput(
-                        channel = CaptureChannel.NOTIFICATION,
-                        sourcePackage = pkg,
-                        title = title,
-                        content = body,
-                        timestamp = timestamp
-                    ),
-                    showFloatingPrompt = true
-                )
-                return@launch
-            }
 
             if (!isPackageWatched(pkg, container)) return@launch
 
@@ -245,6 +260,9 @@ class KairoNotificationListenerService : NotificationListenerService() {
         container: com.yubrae.app.AppContainer
     ): Boolean {
         if (pkg in DEFAULT_WATCHED_PACKAGES) return true
+        runSuspendCatching {
+            container.cloudRuleRepository.awaitInitialized(CLOUD_RULE_INIT_WAIT_MS)
+        }
         val dynamicNoticePackages = runCatching {
             container.cloudRuleRepository.currentWatchedNoticePackages()
         }.getOrDefault(emptySet())
@@ -286,19 +304,6 @@ class KairoNotificationListenerService : NotificationListenerService() {
         } else {
             primary.trim()
         }
-    }
-
-    private fun isLikelyWeChatPayment(title: String, content: String, extras: Bundle): Boolean {
-        if (extras.getBoolean("android.isGroupConversation", false)) return false
-
-        val normalizedTitle = title.trim()
-        val combined = "$normalizedTitle\n$content"
-        if (WECHAT_GROUP_PREFIX_REGEX.containsMatchIn(content.trim())) return false
-
-        if (WECHAT_PAYMENT_TITLES.any { normalizedTitle.contains(it) }) {
-            return true
-        }
-        return WECHAT_PAYMENT_CONTENT_CUES.any { combined.contains(it) }
     }
 
     private fun readCharSeq(extras: Bundle, key: String): String =
@@ -346,8 +351,59 @@ class KairoNotificationListenerService : NotificationListenerService() {
         private const val KEY_MIUI_FOCUS_PARAM = "miui.focus.param"
         private const val SAME_POST_DEBOUNCE_MS = 3_000L
         private const val STAGE1_DIAG_COOLDOWN_MS = 5_000L
+        private const val CLOUD_RULE_INIT_WAIT_MS = 2_000L
+        private const val MIN_VALID_NOTIFICATION_WHEN_MS = 1_577_836_800_000L // 2020-01-01T00:00:00Z
+        private const val FUTURE_TIMESTAMP_SKEW_MS = 60_000L
 
-        private val WECHAT_GROUP_PREFIX_REGEX = Regex("^\\[\\d+条\\]")
+        private val WECHAT_GROUP_PREFIX_REGEX = Regex("^\\[\\d+条\\]\\s*")
+
+        /**
+         * 短信通知时间戳解析：优先采用有效且不超前于当前时间的 `notification.when`，
+         * 避免 Google Messages 等短信 App 重推未读旧短信时因 `sbn.postTime` 刷新造成时间戳漂移。
+         */
+        internal fun resolveNotificationTimestamp(
+            isSmsNotifPkg: Boolean,
+            notificationWhen: Long,
+            postTime: Long,
+            nowMillis: Long = System.currentTimeMillis()
+        ): Long {
+            if (isSmsNotifPkg &&
+                notificationWhen >= MIN_VALID_NOTIFICATION_WHEN_MS &&
+                notificationWhen <= nowMillis + FUTURE_TIMESTAMP_SKEW_MS
+            ) {
+                return notificationWhen
+            }
+            return postTime.takeIf { it > 0L } ?: nowMillis
+        }
+
+        /**
+         * 微信通知过滤与折叠前缀清洗：
+         * 先校验 `WECHAT_PAYMENT_TITLES`（允许 `[2条]` 折叠支付通知放行并剥离前导 `[n条]`），
+         * 再拦截非支付会话的 `[n条]` 群聊/折叠普通聊天通知。
+         */
+        internal fun evaluateWeChatNotification(
+            title: String,
+            content: String,
+            isGroupConversation: Boolean
+        ): Pair<Boolean, String> {
+            if (isGroupConversation) return false to content
+
+            val normalizedTitle = title.trim()
+            val trimmedContent = content.trim()
+            val strippedContent = WECHAT_GROUP_PREFIX_REGEX.replaceFirst(trimmedContent, "").trim()
+
+            if (WECHAT_PAYMENT_TITLES.any { normalizedTitle.contains(it) }) {
+                return true to strippedContent.ifBlank { trimmedContent }
+            }
+
+            if (WECHAT_GROUP_PREFIX_REGEX.containsMatchIn(trimmedContent)) {
+                return false to content
+            }
+
+            val combined = "$normalizedTitle\n$trimmedContent"
+            val matched = WECHAT_PAYMENT_CONTENT_CUES.any { combined.contains(it) }
+            return matched to trimmedContent
+        }
 
         private val WECHAT_PAYMENT_TITLES = setOf(
             "微信支付", "微信收款", "微信收款助手", "微信收款商业版", "微信转账", "服务通知", "零钱通", "退款发起通知"
@@ -364,12 +420,21 @@ class KairoNotificationListenerService : NotificationListenerService() {
         )
 
         val DEFAULT_WATCHED_PACKAGES = setOf(
-            // 国民钱包与支付平台
+            // 国民钱包、支付、电商与出行平台
             PKG_WECHAT,
             PKG_ALIPAY,
             "com.unionpay",
             "com.jd.jrapp",
+            "com.jingdong.app.mall",
+            "com.xunmeng.pinduoduo",
             "com.sankuai.meituan",
+            "com.sankuai.meituan.takeoutnew",
+            "com.dianping.v1",
+            "me.ele",
+            "com.ss.android.ugc.aweme",
+            "com.ss.android.ugc.aweme.lite",
+            "com.taobao.idlefish",
+            "com.sdu.didi.psnger",
             // 手机钱包与 NFC 交通卡服务
             "com.miui.tsmclient",
             "com.mipay.wallet",
@@ -398,6 +463,7 @@ class KairoNotificationListenerService : NotificationListenerService() {
             "com.yitong.mbank.psbc",
             "com.ecitic.bank.mobile",
             "com.spdb.mobilebank.per",
+            "cn.com.spdb.mobilebank.per",
             "com.cib.cibmb",
             "cn.com.cmbc.newmbank",
             "com.cebbank.mobile.cemb",

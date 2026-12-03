@@ -489,6 +489,105 @@ class SandboxedJsRuleEngineTest {
         assertEquals("安全商户", recovered.shopName)
     }
 
+    @Test
+    fun smsNotificationFallbackHitsJsSmsRulesCleansNotesAndPrefersDebitAccount() = runTest {
+        val engine = createEngineWithBuiltinBundle()
+        val now = 1_773_548_400_000L
+
+        // 1. 短信通知兜底（channel=NOTIFICATION, sourcePackage=com.android.mms）命中 50 条 JS 短信规则并清洗余额噪音
+        val smsNotifInput = CaptureInput(
+            channel = CaptureChannel.NOTIFICATION,
+            sourcePackage = "com.android.mms",
+            title = "95555",
+            content = "【招商银行】您账户1234于03月15日12:30在星巴克支付35.00元，余额9965.00元。",
+            timestamp = now
+        )
+        val smsNotifDraft = engine.parseIncoming(smsNotifInput, aliases, accounts, categories)
+        assertNotNull(smsNotifDraft)
+        assertEquals("星巴克", smsNotifDraft!!.merchant)
+        assertEquals(MoneyAmount.parseToMicros("35.00"), smsNotifDraft.origAmountMicros)
+        assertTrue("Note must strip balance: ${smsNotifDraft.note}", !smsNotifDraft.note.contains("余额"))
+
+        // 2. 银行短信无尾号别名时优先落储蓄卡(DEBIT)而非微信零钱(WALLET)
+        val minimalAccounts = listOf(
+            AccountEntity(id = 1L, name = "微信零钱", groupType = AccountGroup.WALLET, currencyCode = "CNY"),
+            AccountEntity(id = 2L, name = "银行储蓄卡", groupType = AccountGroup.DEBIT, currencyCode = "CNY"),
+            AccountEntity(id = 3L, name = "全币种信用卡", groupType = AccountGroup.CREDIT, currencyCode = "CNY")
+        )
+        val unmatchedDebitSms = CaptureInput(
+            channel = CaptureChannel.SMS,
+            sourcePackage = "95588",
+            title = "短信 (95588)",
+            content = "【工商银行】尾号9090卡03月15日09:10支出(消费)56.80元",
+            timestamp = now
+        )
+        val debitDraft = engine.parseIncoming(unmatchedDebitSms, emptyList(), minimalAccounts, categories)
+        assertNotNull(debitDraft)
+        assertEquals("Expected bank SMS without alias to fall back to DEBIT instead of WALLET", 2L, debitDraft!!.accountId)
+
+        // 3. 拼多多支付通知清洗掉泛化 "拼多多支付" 备注噪音
+        val pddNotice = CaptureInput(
+            channel = CaptureChannel.NOTIFICATION,
+            sourcePackage = "com.xunmeng.pinduoduo",
+            title = "拼多多",
+            content = "你有一笔19.90元的扣款",
+            timestamp = now
+        )
+        val pddDraft = engine.parseIncoming(pddNotice, aliases, accounts, categories)
+        assertNotNull(pddDraft)
+        assertEquals("", pddDraft!!.note)
+        assertTrue(pddDraft.tags.contains("拼多多"))
+
+        // 4. 外币银行短信命中 JS 规则时提取 折合人民币 实扣额写入 manualAccountAmountMicros（仅当目标账户为 CNY 时生效）
+        val fxRuleEntry = JsRuleEntry(
+            meta = JsRuleMeta(
+                ruleName = "rule_fx_test",
+                ruleChineseName = "招行外币测试规则",
+                ruleApp = "com.android.phone",
+                ruleType = "app",
+                path = "app/com.android.phone/短信招行外币测试.js"
+            ),
+            script = """
+                var rule_fx_test = {
+                    get: function(raw) {
+                        var d = JSON.parse(raw);
+                        if (d.body.indexOf('USD 14.99') >= 0) {
+                            return { type: 'Expend', money: 14.99, currency: 'USD', shopName: 'OpenAI', shopItem: '消费', accountNameFrom: '招商信用卡(6688)', channel: '招商银行[外币]' };
+                        }
+                        return null;
+                    }
+                };
+            """.trimIndent()
+        )
+        val fxBundle = JsRuleBundle(
+            source = JsRuleSource.BUILTIN,
+            version = "test",
+            updatedAt = "",
+            changelog = "",
+            commonJs = "",
+            categoryJs = "",
+            smsRules = listOf(fxRuleEntry),
+            smsRulesByBank = mapOf("招商银行" to listOf(fxRuleEntry)),
+            unindexedSmsRules = emptyList(),
+            noticeRulesByPackage = emptyMap(),
+            ocrRulesByPackage = emptyMap(),
+            allRules = listOf(fxRuleEntry)
+        )
+        val fxEngine = SandboxedJsRuleEngine().apply { updateBundle(fxBundle) }
+        val fxJsSms = CaptureInput(
+            channel = CaptureChannel.SMS,
+            sourcePackage = "95555",
+            title = "短信 (95555)",
+            content = "【招商银行】您尾号6688信用卡03月15日消费USD 14.99（折合人民币108.50元），商户：OpenAI",
+            timestamp = now
+        )
+        val fxJsDraft = fxEngine.parseIncoming(fxJsSms, aliases, accounts, categories)
+        assertNotNull(fxJsDraft)
+        assertEquals("USD", fxJsDraft!!.origCurrency)
+        assertEquals(MoneyAmount.parseToMicros("14.99"), fxJsDraft.origAmountMicros)
+        assertEquals(MoneyAmount.parseToMicros("108.50"), fxJsDraft.manualAccountAmountMicros)
+    }
+
     private fun createEngineWithBuiltinBundle(): SandboxedJsRuleEngine {
         val assetZip = locateProjectFile("app/src/main/assets/rules/builtin_rules.zip")
         val bundle = JsRuleBundleLoader.loadFromZipFile(

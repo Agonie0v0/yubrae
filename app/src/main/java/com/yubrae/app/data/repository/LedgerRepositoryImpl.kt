@@ -1,6 +1,7 @@
 package com.yubrae.app.data.repository
 
 import androidx.room.withTransaction
+import com.yubrae.app.capture.LocalRuleParser
 import com.yubrae.app.core.contract.BudgetProgress
 import com.yubrae.app.core.contract.CategoryStat
 import com.yubrae.app.core.contract.ConversionPreview
@@ -35,6 +36,7 @@ import com.yubrae.app.data.db.RecurringRuleEntity
 import com.yubrae.app.data.db.ReimburseStatus
 import com.yubrae.app.data.db.TagDao
 import com.yubrae.app.data.db.TagEntity
+import com.yubrae.app.data.db.TagTextCodec
 import com.yubrae.app.data.db.TransactionDao
 import com.yubrae.app.data.db.TransactionEntity
 import com.yubrae.app.data.db.TransactionStatus
@@ -42,6 +44,7 @@ import com.yubrae.app.data.db.TransactionType
 import com.yubrae.app.data.prefs.AppSettings
 import com.yubrae.app.data.prefs.SettingsStore
 import com.yubrae.app.domain.LedgerAnalytics
+import com.yubrae.app.domain.RecordUsageRanker
 import com.yubrae.app.domain.RecurringScheduleCalculator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -315,7 +318,46 @@ class LedgerRepositoryImpl(
             entity.copy(id = newId)
         }
         applyBalanceDelta(saved, direction = 1L, now = now)
+        ensureTagsRegistered(request.tags)
         return Result.success(saved)
+    }
+
+    /**
+     * 写库时自动补全缺失的 TagEntity，避免自动记账/导入标签沦为 tags 表不可见的孤儿标签。
+     */
+    private suspend fun ensureTagsRegistered(rawTags: String) {
+        val dao = tagDao ?: return
+        val parsedNames = TagTextCodec.parse(rawTags)
+        if (parsedNames.isEmpty()) return
+        val existingTags = dao.getAll()
+        val existingKeys = existingTags.mapTo(HashSet()) { it.name.trim().lowercase(Locale.ROOT) }
+        var nextSortOrder = (existingTags.maxOfOrNull { it.sortOrder } ?: 0) + 10
+        val toInsert = mutableListOf<TagEntity>()
+        for (rawName in parsedNames) {
+            val clean = rawName.trim()
+            if (clean.isEmpty()) continue
+            if (!existingKeys.add(clean.lowercase(Locale.ROOT))) continue
+            val (suggestedIcon, suggestedColor) = RecordUsageRanker.suggestTagStyle(clean)
+            val groupName = if (clean in LocalRuleParser.SHOPPING_PLATFORM_TAGS || clean in CHANNEL_PLATFORM_EXTRA_TAGS) {
+                "渠道平台"
+            } else {
+                "自定义"
+            }
+            toInsert.add(
+                TagEntity(
+                    name = clean,
+                    groupName = groupName,
+                    colorHex = suggestedColor,
+                    sortOrder = nextSortOrder,
+                    isSystem = false,
+                    icon = suggestedIcon
+                )
+            )
+            nextSortOrder += 10
+        }
+        if (toInsert.isNotEmpty()) {
+            dao.insertAll(toInsert)
+        }
     }
 
     override suspend fun deleteTransaction(transactionId: Long): Result<Unit> {
@@ -1568,5 +1610,6 @@ class LedgerRepositoryImpl(
         private const val SOURCE_MANUAL_AMOUNT = "MANUAL_AMOUNT"
         private const val SOURCE_MANUAL_RATE = "MANUAL_RATE"
         private const val MAX_RECURRING_CATCHUP_RUNS = 24
+        private val CHANNEL_PLATFORM_EXTRA_TAGS = setOf("线下", "跨境")
     }
 }

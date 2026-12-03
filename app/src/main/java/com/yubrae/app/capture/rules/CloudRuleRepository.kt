@@ -5,6 +5,7 @@ import com.yubrae.app.BuildConfig
 import com.yubrae.app.capture.LocalRuleParser
 import com.yubrae.app.update.AppUpdateManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
@@ -17,6 +18,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -103,6 +105,7 @@ class CloudRuleRepository private constructor(
         .build()
 
     private val repoMutex = Mutex()
+    private val initCompleted = CompletableDeferred<Unit>()
     private val activeDir = File(storageDir, ACTIVE_DIR_NAME)
     private val activeZipFile = File(activeDir, ACTIVE_ZIP_NAME)
     private val activeMetaFile = File(activeDir, ACTIVE_META_NAME)
@@ -113,23 +116,57 @@ class CloudRuleRepository private constructor(
     @Volatile
     private var activeSha256: String = ""
 
-    val ruleEngine = SandboxedJsRuleEngine(localRuleParser = localRuleParser)
+    val ruleEngine = SandboxedJsRuleEngine(localRuleParser = localRuleParser).also { engine ->
+        engine.bindInitializer { timeoutMillis ->
+            awaitInitialized(timeoutMillis)
+        }
+    }
 
     private val _status = MutableStateFlow(CloudRuleStatus())
     val status: StateFlow<CloudRuleStatus> = _status.asStateFlow()
 
     suspend fun initialize() {
-        if (initialized) return
+        if (initialized) {
+            initCompleted.complete(Unit)
+            return
+        }
         withContext(Dispatchers.IO) {
             repoMutex.withLock {
-                if (initialized) return@withLock
+                if (initialized) {
+                    initCompleted.complete(Unit)
+                    return@withLock
+                }
                 val activeLoaded = tryLoadActiveRulesLocked()
                 if (!activeLoaded) {
                     clearActiveStorageLocked()
                     loadBuiltinLocked(lastCheckedAtMillis = 0L, lastError = null)
                 }
                 initialized = true
+                initCompleted.complete(Unit)
             }
+        }
+    }
+
+    /**
+     * 幂等初始化入口：并发调用仅执行一次解压加载。
+     */
+    suspend fun ensureInitialized() {
+        if (initialized) return
+        initialize()
+    }
+
+    /**
+     * 带超时保护的冷启动就绪等待：若尚未初始化则主动触发一次初始化，防止后台短信/通知冷唤醒绕过 JS 规则。
+     */
+    suspend fun awaitInitialized(timeoutMillis: Long = 3_000L): Boolean {
+        if (initialized || initCompleted.isCompleted) return true
+        val safeTimeout = timeoutMillis.coerceAtLeast(100L)
+        return withContext(Dispatchers.IO) {
+            withTimeoutOrNull(safeTimeout) {
+                ensureInitialized()
+                initCompleted.await()
+                true
+            } ?: initialized
         }
     }
 

@@ -8,6 +8,7 @@ import com.yubrae.app.data.db.AccountAliasEntity
 import com.yubrae.app.data.db.AccountEntity
 import com.yubrae.app.data.db.AccountGroup
 import com.yubrae.app.data.db.AliasMatchType
+import com.yubrae.app.data.db.CaptureChannel
 import com.yubrae.app.data.db.CategoryEntity
 import com.yubrae.app.data.db.ParseRuleEntity
 import com.yubrae.app.data.db.TagTextCodec
@@ -203,6 +204,12 @@ class LocalRuleParser {
                     categoryName = resolvedCategoryName,
                     currency = currency
                 )
+                val settledAccountAmountMicros = resolveSettledAccountAmountMicros(
+                    text = combinedText,
+                    origCurrency = currency,
+                    accountId = accountId,
+                    accounts = accounts
+                )
 
                 return ParsedBillDraft(
                     type = rule.transactionType,
@@ -213,10 +220,11 @@ class LocalRuleParser {
                     categoryId = category?.id,
                     categoryName = resolvedCategoryName,
                     merchant = cleanedMerchant,
-                    note = buildCompactNote(input.title, input.content, cleanedMerchant),
+                    note = buildCompactNote(input.title, input.content, cleanedMerchant, accountHint),
                     timestamp = input.timestamp,
                     confidence = 0.94f,
                     parserUsed = "LOCAL_RULE:${rule.name}",
+                    manualAccountAmountMicros = settledAccountAmountMicros,
                     tags = autoTags
                 )
             }
@@ -274,6 +282,12 @@ class LocalRuleParser {
             categoryName = resolvedCategoryName,
             currency = currency
         )
+        val settledAccountAmountMicros = resolveSettledAccountAmountMicros(
+            text = combinedText,
+            origCurrency = currency,
+            accountId = accountId,
+            accounts = accounts
+        )
 
         return ParsedBillDraft(
             type = type,
@@ -284,10 +298,11 @@ class LocalRuleParser {
             categoryId = category?.id,
             categoryName = resolvedCategoryName,
             merchant = merchant,
-            note = buildCompactNote(input.title, input.content, merchant),
+            note = buildCompactNote(input.title, input.content, merchant, accountHint),
             timestamp = input.timestamp,
             confidence = 0.78f,
             parserUsed = "LOCAL_HEURISTIC",
+            manualAccountAmountMicros = settledAccountAmountMicros,
             tags = autoTags
         )
     }
@@ -353,16 +368,45 @@ class LocalRuleParser {
             if (matched) return alias.accountId
         }
 
-        // 3. 若消费币种为外币，尝试匹配同币种账户（优先 FOREIGN 组）
+        // 3. 若消费币种为外币，尝试匹配同币种账户（优先 FOREIGN 组）；银行短信/银行卡兜底优先储蓄卡或信用卡
         val upperCurrency = currency.uppercase(Locale.ROOT)
+        val isSmsSource = input.channel.equals(CaptureChannel.SMS, ignoreCase = true) ||
+            SmsNotificationFilter.isSmsNotificationPackage(input.sourcePackage)
+        val hasExplicitWalletCue = WALLET_ACCOUNT_CUES.any { fullText.contains(it, ignoreCase = true) }
+        val hasBankCardCue = BANK_ACCOUNT_CUES.any { fullText.contains(it, ignoreCase = true) }
+        val isCreditCardCue = CREDIT_CARD_CUES.any { fullText.contains(it, ignoreCase = true) }
+        val preferBankFallback = (isSmsSource || hasBankCardCue) && !hasExplicitWalletCue
+
         val sameCurrencyAccounts = accounts.filter { it.currencyCode.equals(upperCurrency, ignoreCase = true) }
         if (sameCurrencyAccounts.isNotEmpty()) {
-            val preferred = if (upperCurrency != CurrencyCatalog.DEFAULT_BASE_CURRENCY) {
-                sameCurrencyAccounts.firstOrNull { it.groupType == AccountGroup.FOREIGN }
-            } else {
-                sameCurrencyAccounts.firstOrNull { it.groupType == AccountGroup.WALLET || it.groupType == AccountGroup.DEBIT }
+            val preferred = when {
+                upperCurrency != CurrencyCatalog.DEFAULT_BASE_CURRENCY -> {
+                    sameCurrencyAccounts.firstOrNull { it.groupType == AccountGroup.FOREIGN }
+                }
+                preferBankFallback && isCreditCardCue -> {
+                    sameCurrencyAccounts.firstOrNull { it.groupType == AccountGroup.CREDIT }
+                        ?: sameCurrencyAccounts.firstOrNull { it.groupType == AccountGroup.DEBIT }
+                }
+                preferBankFallback -> {
+                    sameCurrencyAccounts.firstOrNull { it.groupType == AccountGroup.DEBIT }
+                        ?: sameCurrencyAccounts.firstOrNull { it.groupType == AccountGroup.CREDIT }
+                }
+                else -> {
+                    sameCurrencyAccounts.firstOrNull { it.groupType == AccountGroup.WALLET || it.groupType == AccountGroup.DEBIT }
+                }
             }
             return (preferred ?: sameCurrencyAccounts.first()).id
+        }
+
+        if (preferBankFallback) {
+            val bankFallback = if (isCreditCardCue) {
+                accounts.firstOrNull { it.groupType == AccountGroup.CREDIT }
+                    ?: accounts.firstOrNull { it.groupType == AccountGroup.DEBIT }
+            } else {
+                accounts.firstOrNull { it.groupType == AccountGroup.DEBIT }
+                    ?: accounts.firstOrNull { it.groupType == AccountGroup.CREDIT }
+            }
+            if (bankFallback != null) return bankFallback.id
         }
 
         return accounts.firstOrNull()?.id
@@ -527,9 +571,51 @@ class LocalRuleParser {
             upper in setOf("AUD", "A$", "澳元") -> "AUD"
             upper in setOf("CAD", "C$", "加元") -> "CAD"
             upper in setOf("CHF", "瑞郎", "瑞士法郎") -> "CHF"
-            upper in setOf("TWD", "NT$", "新台币") -> "TWD"
+            upper in setOf("TWD", "NT$", "新台币", "台币") -> "TWD"
             upper in setOf("KRW", "₩", "韩元") -> "KRW"
             else -> CurrencyCatalog.detectCurrencyFromText(trimmed, defaultCode)
+        }
+    }
+
+    /**
+     * 严格币种规范化：仅返回 CurrencyCatalog 中合法的 ISO 4217 币种代码；无法识别时返回 null，避免造出脏币种。
+     */
+    internal fun normalizeStrictCurrencyCode(raw: String?): String? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        val normalized = normalizeCurrencyToken(trimmed, defaultCode = "").trim().uppercase(Locale.ROOT)
+        if (normalized.isEmpty()) return null
+        return KNOWN_CURRENCY_CODES.firstOrNull { it.equals(normalized, ignoreCase = true) }
+    }
+
+    /**
+     * 从外币消费短信/通知中提取显式实扣人民币金额（如“折合人民币108.50元” / “折合CNY 108.50”）。
+     */
+    internal fun extractSettledCnyMicros(text: String, origCurrency: String): Long? {
+        if (origCurrency.equals(CurrencyCatalog.DEFAULT_BASE_CURRENCY, ignoreCase = true)) return null
+        if (text.isBlank()) return null
+        val cleaned = stripBalanceClauses(text)
+        val match = SETTLED_CNY_AMOUNT_REGEX.find(cleaned) ?: return null
+        val numStr = match.groupValues.getOrNull(1)?.takeIf { it.isNotBlank() }
+            ?: match.groupValues.getOrNull(2)?.takeIf { it.isNotBlank() }
+            ?: return null
+        return MoneyAmount.parseToMicros(numStr)?.takeIf { it > 0L }
+    }
+
+    internal fun resolveSettledAccountAmountMicros(
+        text: String,
+        origCurrency: String,
+        accountId: Long?,
+        accounts: List<AccountEntity>
+    ): Long? {
+        val settledCny = extractSettledCnyMicros(text, origCurrency) ?: return null
+        val targetAccCurrency = accountId?.let { id ->
+            accounts.firstOrNull { it.id == id }?.currencyCode
+        } ?: CurrencyCatalog.DEFAULT_BASE_CURRENCY
+        return if (targetAccCurrency.equals(CurrencyCatalog.DEFAULT_BASE_CURRENCY, ignoreCase = true)) {
+            settledCny
+        } else {
+            null
         }
     }
 
@@ -820,9 +906,19 @@ class LocalRuleParser {
         }
     }
 
-    private fun buildCompactNote(title: String, content: String, merchant: String): String {
+    private fun buildCompactNote(
+        title: String,
+        content: String,
+        merchant: String,
+        accountHint: String = ""
+    ): String {
         val raw = content.trim().ifBlank { title.trim() }
-        return if (raw.length <= 80) raw else raw.take(77) + "..."
+        return cleanSingleChannelNote(
+            rawNote = raw,
+            merchant = merchant,
+            accountHint = accountHint,
+            maxLength = 80
+        )
     }
 
     private fun matchesSourcePackage(rulePkg: String, inputPkg: String): Boolean {
@@ -971,7 +1067,7 @@ class LocalRuleParser {
         )
 
         private val COMMUTE_TAG_CATEGORIES = setOf(
-            "地铁公交", "网约打车", "共享单车", "高铁火车", "交通出行", "交通", "通勤"
+            "地铁公交", "网约打车", "共享单车", "交通出行", "交通", "通勤"
         )
 
         private val COMMUTE_EXPLICIT_PHRASES = listOf(
@@ -980,13 +1076,12 @@ class LocalRuleParser {
             "公交乘车", "公交刷卡", "公共交通", "公交出行", "轨道交通", "刷卡乘车", "车费",
             "滴滴", "高德打车", "曹操出行", "t3出行", "花小猪", "享道出行", "如祺出行",
             "首汽约车", "神州专车", "网约车", "出租车", "打车",
-            "共享单车", "哈啰单车", "青桔单车", "美团单车", "哈啰出行",
-            "12306", "中国铁路", "铁路购票", "火车票", "高铁票", "动车票", "高铁车票", "动车车票"
+            "共享单车", "哈啰单车", "青桔单车", "美团单车", "哈啰出行"
         )
 
         private val COMMUTE_MERCHANT_KEYWORDS = listOf(
             "地铁", "公交", "轻轨", "轨道交通", "滴滴", "打车", "网约车", "出租车",
-            "共享单车", "12306", "铁路"
+            "共享单车"
         )
 
         private val COMMUTE_NON_RIDE_ITEM_MODIFIERS = listOf(
@@ -1005,11 +1100,12 @@ class LocalRuleParser {
         )
 
         private val TRAVEL_TAG_CATEGORIES = setOf(
-            "差旅住宿", "机票船票", "酒店民宿", "旅游门票", "差旅", "住宿", "旅行"
+            "差旅住宿", "机票船票", "高铁火车", "酒店民宿", "旅游门票", "差旅", "住宿", "旅行"
         )
 
         private val TRAVEL_BOOKING_BRANDS = listOf(
             "携程", "飞猪", "去哪儿", "同程", "途牛", "马蜂窝", "航旅纵横",
+            "12306", "中国铁路",
             "国航", "东航", "南航", "海航", "厦航", "川航", "深航", "山航",
             "春秋航空", "吉祥航空", "航空公司", "airlines", "airways",
             "华住", "亚朵", "全季", "汉庭", "如家", "桔子酒店", "桔子水晶",
@@ -1021,13 +1117,14 @@ class LocalRuleParser {
 
         private val TRAVEL_EXPLICIT_PHRASES = listOf(
             "机票预订", "机票订单", "往返机票", "单程机票", "登机牌", "电子客票", "航班", "船票",
+            "铁路购票", "火车票", "高铁票", "动车票", "高铁车票", "动车车票",
             "酒店预订", "酒店订单", "酒店住宿", "民宿预订", "民宿订单", "宾馆住宿",
             "订房", "房费", "入住", "房晚", "大床房", "双床房", "标间", "钟点房",
             "flight", "airline", "hotel"
         )
 
         private val TRAVEL_MERCHANT_KEYWORDS = listOf(
-            "酒店", "宾馆", "民宿", "客栈", "旅馆", "度假村", "航空", "航旅"
+            "酒店", "宾馆", "民宿", "客栈", "旅馆", "度假村", "航空", "航旅", "12306", "铁路"
         )
 
         private val TRAVEL_NON_BOOKING_ITEM_MODIFIERS = listOf(
@@ -1040,7 +1137,8 @@ class LocalRuleParser {
             "(?:收货地址|配送地址|收件地址|寄送地址|送货地址|联系地址|送达地址|收货人|收件人|地址)[:：]?\\s*[^\\n;；。·]*" +
                 "|航空(?:铝合金|铝|级|杯|水杯|箱|包|材质|材料|模型|玩具|件|配件|路|街|巷|大道|区|小区|大厦)" +
                 "|机票盲盒" +
-                "|(?:飞机|客机|航班)(?:模型|玩具|摆件|积木|周边)" +
+                "|(?:飞机|客机|航班|高铁|动车|火车|列车|铁路)\\s*(?:模型|玩具|积木|拼图|绘本|贴纸|摆件|手办|挂件|车模|周边|同款|拼装)" +
+                "|(?:高铁|火车)站(?:旁|边|附近|对面|门口|路口|出口|入口)" +
                 "|(?:酒店|宾馆|民宿|客栈|旅馆)(?:同款|风|风格|专用|用品|布草|香薰|拖鞋|洗漱|毛巾|浴巾|枕头|床单|四件套|一次性|模型|玩具|旁|边|附近|对面|门口|楼下|大堂)" +
                 "|(?:便携|分装|迷你|小样|出差)?旅行(?:装|套装|分装|瓶|包|袋|盒|杯|壶|茶具|枕|收纳|箱|配件|用品)",
             RegexOption.IGNORE_CASE
@@ -1080,6 +1178,97 @@ class LocalRuleParser {
             "(?:当前余额|可用余额|账户余额|卡内余额|卡余额|卡上余额|剩余金额|剩余余额|余额|可用额度|剩余额度)(?:为|：|:|\\s)*(?:人民币|RMB|CNY|USD|EUR|GBP|HKD|JPY|SGD|AUD|CAD|CHF|TWD|KRW|US\\$|HK\\$|NT\\$|S\\$|A\\$|C\\$|JP¥|美元|美金|欧元|英镑|港币|港元|日元|新加坡元|新元|澳元|加元|瑞士法郎|瑞郎|新台币|韩元|[¥￥$€£])?\\s*[0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?\\s*(?:$SUFFIX_CURRENCY_PATTERN)?",
             RegexOption.IGNORE_CASE
         )
+
+        private val KNOWN_CURRENCY_CODES: Set<String> = CurrencyCatalog.all.mapTo(HashSet()) { it.code }
+
+        private val BANK_ACCOUNT_CUES = listOf(
+            "银行", "尾号", "储蓄卡", "信用卡", "借记卡", "贷记卡", "银行卡", "一卡通", "账户", "账号", "农信", "农商"
+        )
+
+        private val CREDIT_CARD_CUES = listOf(
+            "信用卡", "贷记卡", "信用账户", "visa", "mastercard", "master", "运通", "amex", "jcb"
+        )
+
+        private val WALLET_ACCOUNT_CUES = listOf(
+            "微信零钱", "零钱通", "支付宝余额", "余额宝", "支付宝", "微信支付", "花呗", "财付通"
+        )
+
+        private val SETTLED_CNY_AMOUNT_REGEX = Regex(
+            "(?:(?:折合|约合|折算|折|实扣|实际扣款|入账|结算)(?:金额)?(?:为|：|:|\\s)*(?:人民币|RMB|CNY|[¥￥])\\s*([0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?)\\s*元?|" +
+                "(?:折合|约合|折算|折|实扣|实际扣款|入账|结算)(?:金额)?(?:为|：|:|\\s)*([0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?)\\s*(?:元|人民币|RMB|CNY))",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val NOTE_URL_REGEX = Regex(
+            "(?:https?://\\S+|www\\.\\S+|\\b(?:pf1|t|dwz|url|u|mrw)\\.cn/\\S+)",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val NOTE_UNSUBSCRIBE_AND_DISCLAIMER_REGEX = Regex(
+            "(?:[，,。.;；\\s]*(?:回[复]?\\s*(?:td|t|n|r)\\s*退订|退订\\s*回[复]?\\s*(?:td|t|n|r)|拒收请回[^，,。;；\\n]*|记账金额以账单显示为准|以账单显示为准|点击查看详情[>》]*|查看详情[>》]*|详情请(?:查|见|登录|点击)[^，,。;；\\n]*|详情[:：]?|谨防诈骗[^。\\n]*|详询\\d{4,12}[^。\\n]*|如有疑问[^。\\n]*))",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val NOTE_GENERIC_PAYMENT_SENTENCE_REGEX = Regex(
+            "(?:你|您)(?:有|收到)一笔\\s*[¥￥$€£]?[0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?\\s*元的(?:支出|扣款|消费|付款|退款|入账)[，,。！!\\s]*",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val NOTE_JS_CHANNEL_SHELL_REGEX = Regex(
+            "^(?:微信支付|微信红包|支付宝|支付宝小荷包|支付宝零花钱|云闪付|拼多多|京东|京东商城|美团|美团月付|滴滴出行|网商银行|[\\u4e00-\\u9fa5]{2,8}银行)\\s*\\[[^\\]]+\\]$"
+        )
+
+        private val NOTE_GENERIC_SINGLE_PHRASES = setOf(
+            "拼多多支付", "微信支付", "支付宝支付", "支付宝", "云闪付", "京东支付",
+            "美团订单支付", "美团月付消费", "银行卡支付", "信用卡支付", "快捷支付", "在线支付"
+        )
+
+        private val NOTE_BANK_SIGNATURE_REGEX = Regex("[【\\[]\\s*[^】\\]\\n]{2,16}?(?:银行|信用卡|农信社?|邮储|农商行?)\\s*[】\\]]")
+
+        private val NOTE_MULTI_PUNCT_REGEX = Regex("([，,。;；·|])\\s*[，,。;；·|]+")
+
+        private val NOTE_CARD_LAST4_DIGITS_REGEX = Regex("\\d{4}")
+
+        /**
+         * 单通道（短信 / 通知 / JS 规则 / 外部协议）备注统一清洗：
+         * 剥离网址、余额、退订语、免责声明与泛化模板噪音（如“你有一笔xx元的扣款”、“拼多多支付”），保留干净可读的商品/消费摘要。
+         */
+        internal fun cleanSingleChannelNote(
+            rawNote: String,
+            merchant: String = "",
+            accountHint: String = "",
+            maxLength: Int = 80
+        ): String {
+            var s = rawNote.trim()
+            if (s.isEmpty()) return ""
+
+            // 1. 剥离 URL、余额子句、免责/退订语及泛化“你有一笔xx元的扣款”模板前缀
+            s = NOTE_URL_REGEX.replace(s, " ")
+            s = BALANCE_CLAUSE_REGEX.replace(s, " ")
+            s = NOTE_UNSUBSCRIBE_AND_DISCLAIMER_REGEX.replace(s, " ")
+            s = NOTE_GENERIC_PAYMENT_SENTENCE_REGEX.replace(s, " ")
+            s = NOTE_BANK_SIGNATURE_REGEX.replace(s, " ")
+
+            // 2. 折叠空白与重复标点
+            s = s.replace(Regex("[\\r\\n]+"), " ")
+                .replace(Regex("\\s+"), " ")
+                .replace(NOTE_MULTI_PUNCT_REGEX, "$1")
+                .trim(' ', ',', '，', '。', '.', ';', '；', ':', '：', '·', '|', '-', '—')
+
+            // 3. 过滤纯通道壳 / 泛化无信息短语
+            val lower = s.lowercase(Locale.ROOT)
+            val isGenericShell = s.isEmpty() ||
+                NOTE_JS_CHANNEL_SHELL_REGEX.matches(s) ||
+                lower in NOTE_GENERIC_SINGLE_PHRASES ||
+                (merchant.isNotBlank() && s.equals(merchant.trim(), ignoreCase = true))
+
+            if (isGenericShell) {
+                val tail = NOTE_CARD_LAST4_DIGITS_REGEX.find(accountHint)?.value.orEmpty()
+                return if (tail.isNotBlank() && !merchant.contains(tail)) "尾号$tail" else ""
+            }
+
+            return if (s.length <= maxLength) s else s.take((maxLength - 3).coerceAtLeast(1)) + "..."
+        }
 
         private val VERB_AMOUNT_REGEX = Regex(
             "(?:出站扣费|乘车扣费|刷卡消费|刷卡扣费|本次消费|本次扣费|本次扣款|刷卡|扣费|实扣|车费|消费|支出|扣款|付款|支付|转出|代扣|收入|入账|转入|到账|收款|退款|退回|报销|spent|paid|charged|payment\\s+of|received|credited|debited)(?:成功|完成)?\\s*" +

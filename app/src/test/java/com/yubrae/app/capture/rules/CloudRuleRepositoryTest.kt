@@ -1,6 +1,10 @@
 package com.yubrae.app.capture.rules
 
 import com.yubrae.app.testutil.TestHttpServer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -547,5 +551,31 @@ class CloudRuleRepositoryTest {
         )
         return candidates.firstOrNull { it.exists() && it.isFile }
             ?: error("Cannot locate project test fixture file: $relativeFromRoot (user.dir=${System.getProperty("user.dir")})")
+    }
+
+    @Test
+    fun awaitInitialized_isIdempotentUnderConcurrencyAndLoadsBuiltinOnce() = runTest {
+        val builtinZipBytes = locateProjectFile("app/src/main/assets/rules/builtin_rules.zip").readBytes()
+        val loadCount = AtomicInteger(0)
+        val repo = CloudRuleRepository(
+            storageDir = tempFolder.newFolder("repo-concurrent-init"),
+            okHttpClient = OkHttpClient(),
+            builtinZipProvider = {
+                loadCount.incrementAndGet()
+                builtinZipBytes
+            }
+        )
+
+        val results = coroutineScope {
+            List(6) {
+                async(Dispatchers.IO) {
+                    repo.awaitInitialized(3_000L)
+                }
+            }.awaitAll()
+        }
+        assertTrue(results.all { it })
+        assertEquals(1, loadCount.get())
+        assertEquals(128, repo.status.value.totalCount)
+        assertNotNull(repo.ruleEngine.currentBundle())
     }
 }

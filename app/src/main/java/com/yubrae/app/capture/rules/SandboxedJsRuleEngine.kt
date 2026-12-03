@@ -1,6 +1,7 @@
 package com.yubrae.app.capture.rules
 
 import com.yubrae.app.capture.LocalRuleParser
+import com.yubrae.app.capture.SmsNotificationFilter
 import com.yubrae.app.core.contract.CaptureInput
 import com.yubrae.app.core.contract.ParsedBillDraft
 import com.yubrae.app.core.model.CurrencyCatalog
@@ -48,6 +49,19 @@ class SandboxedJsRuleEngine(
     @Volatile
     private var activeBundle: JsRuleBundle? = null
     private var compiledState: CompiledBundleState? = null
+
+    @Volatile
+    private var initializer: (suspend (Long) -> Unit)? = null
+
+    internal fun bindInitializer(block: suspend (Long) -> Unit) {
+        initializer = block
+    }
+
+    suspend fun awaitReady(timeoutMillis: Long = 3_000L) {
+        if (activeBundle != null) return
+        val initBlock = initializer ?: return
+        runCatching { initBlock(timeoutMillis) }
+    }
 
     fun updateBundle(bundle: JsRuleBundle?) {
         synchronized(engineLock) {
@@ -196,16 +210,35 @@ class SandboxedJsRuleEngine(
                 matchSms(sender = input.title, body = body, timestampMillis = input.timestamp)
             }
             input.channel.equals(CaptureChannel.NOTIFICATION, ignoreCase = true) -> {
-                matchNotice(
-                    packageName = input.sourcePackage,
-                    title = input.title,
-                    content = input.content,
-                    timestampMillis = input.timestamp
-                )
+                if (SmsNotificationFilter.isSmsNotificationPackage(input.sourcePackage)) {
+                    val body = input.content.ifBlank { input.title }
+                    matchSms(sender = input.title, body = body, timestampMillis = input.timestamp)
+                } else {
+                    matchNotice(
+                        packageName = input.sourcePackage,
+                        title = input.title,
+                        content = input.content,
+                        timestampMillis = input.timestamp
+                    )
+                }
             }
             input.channel.equals(CaptureChannel.SCREEN, ignoreCase = true) -> {
                 val screenText = if (input.content.isNotBlank()) input.content else input.title
                 matchOcr(packageName = input.sourcePackage, screenText = screenText)
+            }
+            input.channel.equals(CaptureChannel.SHARE, ignoreCase = true) -> {
+                val body = input.content.ifBlank { input.title }
+                matchSms(sender = input.title, body = body, timestampMillis = input.timestamp)
+                    ?: run {
+                        val pkg = input.sourcePackage.trim()
+                        val targetPkg = if (pkg.isBlank() || pkg.equals("share", ignoreCase = true)) "*" else pkg
+                        matchNotice(
+                            packageName = targetPkg,
+                            title = input.title,
+                            content = input.content,
+                            timestampMillis = input.timestamp
+                        )
+                    }
             }
             else -> null
         } ?: return null
@@ -358,10 +391,15 @@ class SandboxedJsRuleEngine(
         val defaultCatName = if (mappedType == TransactionType.INCOME) "其他收入" else "其他支出"
         val resolvedCategoryName = resolvedCategory?.name ?: defaultCatName
 
-        val compactNote = raw.shopItem.trim()
-            .ifBlank { raw.channel.trim() }
+        val rawNoteSource = raw.shopItem.trim()
             .ifBlank { input.content.trim().ifBlank { input.title.trim() } }
-            .let { if (it.length <= 80) it else it.take(77) + "..." }
+            .ifBlank { raw.channel.trim() }
+        val compactNote = LocalRuleParser.cleanSingleChannelNote(
+            rawNote = rawNoteSource,
+            merchant = merchant,
+            accountHint = extractedTail.ifBlank { accountHint },
+            maxLength = 80
+        )
 
         val autoTags = localRuleParser.inferAutoTags(
             sourcePackage = input.sourcePackage,
@@ -369,6 +407,13 @@ class SandboxedJsRuleEngine(
             fullText = categoryHaystack,
             categoryName = resolvedCategoryName,
             currency = currency
+        )
+
+        val settledAccountAmountMicros = localRuleParser.resolveSettledAccountAmountMicros(
+            text = combinedText,
+            origCurrency = currency,
+            accountId = accountId,
+            accounts = activeAccounts
         )
 
         return ParsedBillDraft(
@@ -386,6 +431,7 @@ class SandboxedJsRuleEngine(
             timestamp = resolvedTimestamp,
             confidence = 0.95f,
             parserUsed = "${bundleSource.prefix}:$ruleLabel",
+            manualAccountAmountMicros = settledAccountAmountMicros,
             tags = autoTags
         )
     }

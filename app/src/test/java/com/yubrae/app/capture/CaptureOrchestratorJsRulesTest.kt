@@ -383,6 +383,191 @@ class CaptureOrchestratorJsRulesTest {
         assertTrue(screenDraft.parserUsed.startsWith("BUILTIN_JS:"))
     }
 
+    @Test
+    fun handleExternalBillRecord_supportsFullContractTransferCategoryMappingCurrencyTagsAndOrderDedup() = runTest {
+        val recordedRequests = mutableListOf<com.yubrae.app.core.contract.RecordTransactionRequest>()
+        var capturedSourceBadge = ""
+        val recordingLedger = object : com.yubrae.app.core.contract.LedgerService by ledgerService {
+            override suspend fun saveTransaction(
+                request: com.yubrae.app.core.contract.RecordTransactionRequest
+            ): Result<com.yubrae.app.data.db.TransactionEntity> {
+                recordedRequests.add(request)
+                return ledgerService.saveTransaction(request)
+            }
+        }
+        val orchestrator = CaptureOrchestrator(
+            rawCaptureLogDao = rawLogDao,
+            accountAliasDao = aliasDao,
+            parseRuleDao = ruleDao,
+            accountDao = accountDao,
+            categoryDao = categoryDao,
+            transactionDao = transactionDao,
+            ledgerService = recordingLedger,
+            localRuleParser = LocalRuleParser(),
+            llmBillParser = LlmBillParser(OkHttpClient()),
+            deduplicator = CaptureDeduplicator(),
+            settingsProvider = { currentSettings },
+            richFloatingPromptLauncher = { _, _, _, _, _, badge, _ -> capturedSourceBadge = badge },
+            jsRuleEngine = jsRuleEngine
+        )
+        val now = 1_773_600_000_000L
+        val cmbDebit = accountDao.getByName("招商银行储蓄卡")!!
+        val cmbCredit = accountDao.getByName("招商信用卡6688")!!
+
+        // 1. 全字段支出：AutoAccounting 分类映射("早餐"->"三餐外食")、多分隔符 tags + 自动标签合并、币种别名规范化("RMB"->"CNY")、单号/优惠/手续费、不重复拼接备注
+        currentSettings = currentSettings.copy(floatingConfirmEnabled = true)
+        val expRes = orchestrator.handleExternalBillRecord(
+            channel = CaptureChannel.AUTO_ACCOUNTING,
+            sourcePackage = "com.jingdong.app.mall",
+            type = TransactionType.EXPENSE,
+            origAmountMicros = MoneyAmount.parseToMicros("38.50")!!,
+            origCurrency = "RMB",
+            accountNameOrHint = "招商银行储蓄卡(1234)",
+            categoryName = "早餐",
+            merchant = "京东自营早餐铺",
+            note = "你有一笔38.50元的扣款，买豆浆油条 https://jd.cn/x",
+            timestamp = now,
+            showFloatingPrompt = true,
+            tags = "#刚需 早餐打卡|报销",
+            shopItem = "有机豆浆套餐",
+            externalOrderNo = "EXT_ORDER_20261203_001",
+            feeMicros = MoneyAmount.parseToMicros("1.00")!!,
+            discountMicros = MoneyAmount.parseToMicros("3.50")!!,
+            sourceBadge = "AutoAccounting"
+        )
+        assertEquals(ParseStatus.MATCHED_LOCAL, expRes.status)
+        assertEquals("AutoAccounting", capturedSourceBadge)
+        val expReq = recordedRequests.last()
+        assertEquals(MoneyAmount.parseToMicros("1.00")!!, expReq.feeAmountMicros)
+        assertEquals(MoneyAmount.parseToMicros("3.50")!!, expReq.discountAmountMicros)
+        val expTx = transactionDao.getById(expRes.transactionId!!)!!
+        assertEquals(TransactionType.EXPENSE, expTx.type)
+        assertEquals("CNY", expTx.origCurrency)
+        assertEquals(cmbDebit.id, expTx.accountId)
+        assertEquals("三餐外食", categoryDao.getById(expTx.categoryId!!)!!.name)
+        assertTrue("Expected shopItem in note: ${expTx.note}", expTx.note.contains("有机豆浆套餐"))
+        assertTrue("Expected orderNo in note: ${expTx.note}", expTx.note.contains("EXT_ORDER_20261203_001"))
+        assertTrue("Note must strip URL: ${expTx.note}", !expTx.note.contains("https://"))
+        val expTags = com.yubrae.app.data.db.TagTextCodec.parse(expTx.tags)
+        assertTrue("Expected user tags & auto 京东 tag, got $expTags", expTags.containsAll(listOf("刚需", "早餐打卡", "报销", "京东")))
+
+        // 1b. 同外部单号重复推送 -> 强单号防重
+        val dupRes = orchestrator.handleExternalBillRecord(
+            channel = CaptureChannel.AUTO_ACCOUNTING,
+            sourcePackage = "com.jingdong.app.mall",
+            type = TransactionType.EXPENSE,
+            origAmountMicros = MoneyAmount.parseToMicros("38.50")!!,
+            origCurrency = "CNY",
+            accountNameOrHint = "招商银行储蓄卡(1234)",
+            categoryName = "早餐",
+            merchant = "京东自营早餐铺",
+            note = "重复推送",
+            timestamp = now + 10_000L,
+            showFloatingPrompt = false,
+            externalOrderNo = "EXT_ORDER_20261203_001"
+        )
+        assertEquals(ParseStatus.MERGED_DEDUP, dupRes.status)
+        assertEquals(expTx.id, dupRes.transactionId)
+
+        // 2. 外部转账（双向包含 + CARD_LAST4）：保留 TRANSFER 语义不再降级为支出
+        val transferRes = orchestrator.handleExternalBillRecord(
+            channel = CaptureChannel.AUTO_ACCOUNTING,
+            sourcePackage = "com.qianji.app",
+            type = TransactionType.TRANSFER,
+            origAmountMicros = MoneyAmount.parseToMicros("1500.00")!!,
+            origCurrency = "人民币",
+            accountNameOrHint = "招行尾号1234储蓄卡",
+            toAccountNameOrHint = "招商银行信用卡(6688)",
+            categoryName = null,
+            merchant = "信用卡还款",
+            note = "还本月账单",
+            timestamp = now + 120_000L,
+            showFloatingPrompt = false,
+            sourceBadge = "钱迹协议"
+        )
+        assertEquals(ParseStatus.MATCHED_LOCAL, transferRes.status)
+        val transferTx = transactionDao.getById(transferRes.transactionId!!)!!
+        assertEquals(TransactionType.TRANSFER, transferTx.type)
+        assertEquals(cmbDebit.id, transferTx.accountId)
+        assertEquals(cmbCredit.id, transferTx.toAccountId)
+        assertEquals("CNY", transferTx.origCurrency)
+
+        // 3. 垃圾币种不造脏币种，优雅回退账户/本位币；AutoAccounting "公交地铁" 映射为 "地铁公交"
+        val badCurRes = orchestrator.handleExternalBillRecord(
+            channel = CaptureChannel.AUTO_ACCOUNTING,
+            sourcePackage = "external",
+            type = TransactionType.EXPENSE,
+            origAmountMicros = MoneyAmount.parseToMicros("4.00")!!,
+            origCurrency = "GARBAGE_COIN",
+            accountNameOrHint = "微信零钱",
+            categoryName = "公交地铁",
+            merchant = "深圳地铁",
+            note = "深圳地铁",
+            timestamp = now + 240_000L,
+            showFloatingPrompt = false
+        )
+        assertEquals(ParseStatus.MATCHED_LOCAL, badCurRes.status)
+        val badCurTx = transactionDao.getById(badCurRes.transactionId!!)!!
+        assertEquals("CNY", badCurTx.origCurrency)
+        assertEquals("地铁公交", categoryDao.getById(badCurTx.categoryId!!)!!.name)
+        assertEquals("Note must not mechanically duplicate merchant", "", badCurTx.note)
+    }
+
+    @Test
+    fun awaitsColdStartCloudRuleRepositoryBeforeParsingAndSupportsShareChannelJs() = runTest {
+        val assetZipBytes = locateProjectFile("app/src/main/assets/rules/builtin_rules.zip").readBytes()
+        val tempDir = java.nio.file.Files.createTempDirectory("kairo-coldstart-test").toFile()
+        try {
+            // 构造尚未 initialize() 的冷启动 CloudRuleRepository
+            val coldRepo = com.yubrae.app.capture.rules.CloudRuleRepository(
+                storageDir = tempDir,
+                okHttpClient = OkHttpClient(),
+                builtinZipProvider = { assetZipBytes }
+            )
+            assertNull("Bundle should start null before cold-start await", coldRepo.ruleEngine.currentBundle())
+
+            val coldOrchestrator = CaptureOrchestrator(
+                rawCaptureLogDao = rawLogDao,
+                accountAliasDao = aliasDao,
+                parseRuleDao = ruleDao,
+                accountDao = accountDao,
+                categoryDao = categoryDao,
+                transactionDao = transactionDao,
+                ledgerService = ledgerService,
+                settingsProvider = { currentSettings },
+                jsRuleEngine = coldRepo.ruleEngine
+            )
+
+            // 1. 首次收到短信时自动等待初始化完成并直接命中 JS 规则
+            val coldSms = CaptureInput(
+                channel = CaptureChannel.SMS,
+                sourcePackage = "95555",
+                title = "短信 (95555)",
+                content = "【招商银行】您账户1234于03月15日12:30在星巴克支付35.00元",
+                timestamp = 1_773_650_000_000L
+            )
+            val coldRes = coldOrchestrator.handleIncomingCapture(coldSms, showFloatingPrompt = false)
+            assertEquals(ParseStatus.MATCHED_LOCAL, coldRes.status)
+            assertTrue("Expected cold-start JS match, got: ${coldRes.draft?.parserUsed}", coldRes.draft?.parserUsed?.startsWith("BUILTIN_JS:") == true)
+            assertNotNull(coldRepo.ruleEngine.currentBundle())
+
+            // 2. SHARE 分享文本也可按需命中 JS 短信规则
+            val shareSms = CaptureInput(
+                channel = CaptureChannel.SHARE,
+                sourcePackage = "share",
+                title = "分享账单",
+                content = "【招商银行】您账户1234于03月15日18:30在瑞幸咖啡支付19.90元",
+                timestamp = 1_773_650_200_000L
+            )
+            val shareRes = coldOrchestrator.handleIncomingCapture(shareSms, showFloatingPrompt = false)
+            assertEquals(ParseStatus.MATCHED_LOCAL, shareRes.status)
+            assertTrue("Expected SHARE text to match JS rule, got: ${shareRes.draft?.parserUsed}", shareRes.draft?.parserUsed?.startsWith("BUILTIN_JS:") == true)
+            assertEquals("瑞幸咖啡", shareRes.draft?.merchant)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
     private fun locateProjectFile(relativeFromRoot: String): File {
         val candidates = listOf(
             File(relativeFromRoot),
