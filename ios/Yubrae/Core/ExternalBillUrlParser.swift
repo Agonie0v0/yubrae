@@ -1,6 +1,6 @@
 import Foundation
 
-/// 解析后的外部快捷记账协议参数（与 Android `ExternalBillProtocolParser.kt` 完全对齐）。
+/// 解析后的外部快捷记账协议参数（与 Android `ExternalBillProtocolParser.kt` 对齐）。
 public struct ExternalBillParams: Equatable, Sendable {
     public let origAmountMicros: Int64
     public let type: String
@@ -13,6 +13,8 @@ public struct ExternalBillParams: Equatable, Sendable {
     public let currency: String?
     public let showFloatingPrompt: Bool
     public let sourceScheme: String
+    public let tags: String
+    public let shopItem: String
 
     public init(
         origAmountMicros: Int64,
@@ -25,7 +27,9 @@ public struct ExternalBillParams: Equatable, Sendable {
         timestamp: Int64 = currentEpochMillis(),
         currency: String? = nil,
         showFloatingPrompt: Bool = true,
-        sourceScheme: String = "yubrae"
+        sourceScheme: String = "yubrae",
+        tags: String = "",
+        shopItem: String = ""
     ) {
         self.origAmountMicros = origAmountMicros
         self.type = type
@@ -38,6 +42,8 @@ public struct ExternalBillParams: Equatable, Sendable {
         self.currency = currency
         self.showFloatingPrompt = showFloatingPrompt
         self.sourceScheme = sourceScheme
+        self.tags = tags
+        self.shopItem = shopItem
     }
 }
 
@@ -119,15 +125,29 @@ public enum ExternalBillUrlParser {
         }
 
         let type = parseType(getParam("type"))
-        let category = nonEmptyTrimmed(getParam("category"))
-        let account = nonEmptyTrimmed(getParam("account") ?? getParam("accountName"))
-        let toAccount = nonEmptyTrimmed(getParam("toAccount") ?? getParam("toAccountName"))
-        let remark = (getParam("remark") ?? getParam("note") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let merchantRaw = (getParam("merchant") ?? getParam("shopName") ?? remark)
+        let category = nonEmptyTrimmed(getParam("category") ?? getParam("cateName"))
+        let account = nonEmptyTrimmed(
+            getParam("account") ?? getParam("accountName") ?? getParam("accountNameFrom")
+        )
+        let toAccount = nonEmptyTrimmed(
+            getParam("toAccount") ?? getParam("toAccountName") ?? getParam("account2") ?? getParam("accountName2") ?? getParam("accountNameTo")
+        )
+        let rawRemark = (getParam("remark") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawNote = (getParam("note") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let remark: String
+        if !rawRemark.isEmpty && !rawNote.isEmpty && rawRemark != rawNote {
+            remark = "\(rawRemark) · \(rawNote)"
+        } else {
+            remark = !rawRemark.isEmpty ? rawRemark : rawNote
+        }
+        let shopItem = (getParam("shopItem") ?? getParam("goods") ?? getParam("item") ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let merchantRaw = (getParam("merchant") ?? getParam("shopName") ?? getParam("shop") ?? remark)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let merchant = String(merchantRaw.prefix(40))
-        let timestamp = parseTimestamp(getParam("time"), fallbackMillis: nowMillis)
-        let currency = nonEmptyTrimmed(getParam("currency")).map { CurrencyCatalog.find($0).code }
+        let tags = normalizeTags(getParam("tags") ?? getParam("tag") ?? "")
+        let timestamp = parseTimestamp(getParam("time") ?? getParam("date"), fallbackMillis: nowMillis)
+        let currency = nonEmptyTrimmed(getParam("currency")).map { CurrencyCatalog.normalizeAlias($0) }
 
         let showPrompt: Bool
         if let rawPrompt = getParam("showPrompt")?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
@@ -148,8 +168,22 @@ public enum ExternalBillUrlParser {
             timestamp: timestamp,
             currency: currency,
             showFloatingPrompt: showPrompt,
-            sourceScheme: url.scheme?.lowercased() ?? "yubrae"
+            sourceScheme: url.scheme?.lowercased() ?? "yubrae",
+            tags: tags,
+            shopItem: shopItem
         )
+    }
+
+    /// 规范化外部传入的标签串（支持 `,`、`、`、`;`、`|`、`#` 与空白分隔，去重后以英文逗号拼接）。
+    public static func normalizeTags(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let sep = CharacterSet(charactersIn: ",，;；|#").union(.whitespacesAndNewlines)
+        let parts = trimmed
+            .components(separatedBy: sep)
+            .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "#").union(.whitespacesAndNewlines)) }
+            .filter { !$0.isEmpty }
+        return TagTextCodec.format(parts)
     }
 
     /// 构造标准 `yubrae://addbill?...` 快捷记账链接（便于 iOS 快捷指令配置与分享）。
@@ -163,7 +197,10 @@ public enum ExternalBillUrlParser {
         account: String? = nil,
         merchant: String? = nil,
         remark: String? = nil,
-        showPrompt: Bool = true
+        showPrompt: Bool = true,
+        toAccount: String? = nil,
+        tags: String? = nil,
+        shopItem: String? = nil
     ) -> URL? {
         var components = URLComponents()
         components.scheme = scheme
@@ -181,11 +218,26 @@ public enum ExternalBillUrlParser {
         if let account, !account.isEmpty {
             items.append(URLQueryItem(name: "account", value: account))
         }
+        if let toAccount, !toAccount.isEmpty {
+            items.append(URLQueryItem(name: "toAccount", value: toAccount))
+        }
         if let merchant, !merchant.isEmpty {
             items.append(URLQueryItem(name: "merchant", value: merchant))
         }
         if let remark, !remark.isEmpty {
             items.append(URLQueryItem(name: "remark", value: remark))
+        }
+        if let tags {
+            let normalized = normalizeTags(tags)
+            if !normalized.isEmpty {
+                items.append(URLQueryItem(name: "tags", value: normalized))
+            }
+        }
+        if let shopItem {
+            let cleanItem = shopItem.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleanItem.isEmpty {
+                items.append(URLQueryItem(name: "shopItem", value: cleanItem))
+            }
         }
         if !showPrompt {
             items.append(URLQueryItem(name: "showPrompt", value: "false"))

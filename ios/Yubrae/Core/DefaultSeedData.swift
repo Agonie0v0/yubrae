@@ -280,11 +280,18 @@ public enum DefaultSeedData {
         "category": "square.grid.2x2.fill",
         "label": "tag.square.fill",
 
-        // 预置标签专属图标（21 个，与全量 115 预置分类 SF Symbols 零重叠）
+        // 预置标签专属图标（28 个，与全量 115 预置分类 SF Symbols 零重叠）
         "tag_pdd": "flame.circle.fill",
         "tag_taobao": "bag.badge.plus",
         "tag_jd": "shippingbox.circle.fill",
         "tag_meituan": "fork.knife.circle.fill",
+        "tag_eleme": "bicycle.circle",
+        "tag_douyin": "play.rectangle.fill",
+        "tag_xhs": "text.book.closed.fill",
+        "tag_dewu": "seal.fill",
+        "tag_vipshop": "star.square.fill",
+        "tag_hema": "fish.circle.fill",
+        "tag_sams": "cart.circle.fill",
         "tag_offline": "mappin.and.ellipse",
         "tag_crossborder": "globe.asia.australia.fill",
         "tag_commute": "tram.circle.fill",
@@ -564,11 +571,18 @@ public enum DefaultSeedData {
     ]
 
     private static let presetTags: [TagSpec] = [
-        // 渠道平台 (6) —— 使用 tag_* 专属图标，与 115 个分类 SF Symbols 完全隔离
+        // 渠道平台 (13) —— 使用 tag_* 专属图标，与 115 个分类 SF Symbols 完全隔离
         TagSpec(name: "拼多多", groupName: "渠道平台", colorHex: 0xFFE11D48, sortOrder: 10, icon: "tag_pdd"),
         TagSpec(name: "淘宝", groupName: "渠道平台", colorHex: 0xFFD97706, sortOrder: 20, icon: "tag_taobao"),
         TagSpec(name: "京东", groupName: "渠道平台", colorHex: 0xFFDC2626, sortOrder: 30, icon: "tag_jd"),
         TagSpec(name: "美团", groupName: "渠道平台", colorHex: 0xFFF59E0B, sortOrder: 40, icon: "tag_meituan"),
+        TagSpec(name: "饿了么", groupName: "渠道平台", colorHex: 0xFF0097FF, sortOrder: 41, icon: "tag_eleme"),
+        TagSpec(name: "抖音", groupName: "渠道平台", colorHex: 0xFF475569, sortOrder: 42, icon: "tag_douyin"),
+        TagSpec(name: "小红书", groupName: "渠道平台", colorHex: 0xFFE11D48, sortOrder: 43, icon: "tag_xhs"),
+        TagSpec(name: "得物", groupName: "渠道平台", colorHex: 0xFF0D9488, sortOrder: 44, icon: "tag_dewu"),
+        TagSpec(name: "唯品会", groupName: "渠道平台", colorHex: 0xFFDB2777, sortOrder: 45, icon: "tag_vipshop"),
+        TagSpec(name: "盒马", groupName: "渠道平台", colorHex: 0xFF0284C7, sortOrder: 46, icon: "tag_hema"),
+        TagSpec(name: "山姆", groupName: "渠道平台", colorHex: 0xFF1D4ED8, sortOrder: 47, icon: "tag_sams"),
         TagSpec(name: "线下", groupName: "渠道平台", colorHex: 0xFF0D9488, sortOrder: 50, icon: "tag_offline"),
         TagSpec(name: "跨境", groupName: "渠道平台", colorHex: 0xFF4F46E5, sortOrder: 60, icon: "tag_crossborder"),
         // 场景行程 (4)
@@ -651,6 +665,13 @@ public enum DefaultSeedData {
         "淘宝": ["shopping_bag"],
         "京东": ["local_shipping"],
         "美团": ["fastfood"],
+        "饿了么": ["tag_meituan", "delivery_dining"],
+        "抖音": ["music_note"],
+        "小红书": ["book"],
+        "得物": ["sport_shoe"],
+        "唯品会": ["style"],
+        "盒马": ["local_grocery_store"],
+        "山姆": ["loyalty"],
         "线下": ["storefront"],
         "跨境": ["public"],
         "通勤": ["subway"],
@@ -1452,7 +1473,20 @@ public enum DefaultSeedData {
             AccountAliasDto(id: 12, accountId: 6, matchType: AliasMatchType.KEYWORD, pattern: "Mastercard", priority: 60),
             AccountAliasDto(id: 13, accountId: 7, matchType: AliasMatchType.KEYWORD, pattern: "美元账户", priority: 70),
             AccountAliasDto(id: 14, accountId: 8, matchType: AliasMatchType.KEYWORD, pattern: "欧元账户", priority: 70),
-            AccountAliasDto(id: 15, accountId: 9, matchType: AliasMatchType.KEYWORD, pattern: "英镑账户", priority: 70)
+            AccountAliasDto(id: 15, accountId: 9, matchType: AliasMatchType.KEYWORD, pattern: "英镑账户", priority: 70),
+            // 对齐 Android 手机钱包/NFC 公交卡别名（兼容 Apple Pay 快捷交通卡与跨端备份）
+            AccountAliasDto(id: 16, accountId: 3, matchType: AliasMatchType.KEYWORD, pattern: "重庆畅通卡", priority: 110),
+            AccountAliasDto(id: 17, accountId: 3, matchType: AliasMatchType.KEYWORD, pattern: "畅通卡", priority: 100),
+            AccountAliasDto(id: 18, accountId: 3, matchType: AliasMatchType.KEYWORD, pattern: "互联互通", priority: 90),
+            AccountAliasDto(id: 19, accountId: 3, matchType: AliasMatchType.KEYWORD, pattern: "一卡通", priority: 90),
+            AccountAliasDto(id: 20, accountId: 3, matchType: AliasMatchType.KEYWORD, pattern: "交通联合", priority: 90),
+            AccountAliasDto(id: 21, accountId: 3, matchType: AliasMatchType.KEYWORD, pattern: "羊城通", priority: 90),
+            AccountAliasDto(id: 22, accountId: 3, matchType: AliasMatchType.KEYWORD, pattern: "岭南通", priority: 90),
+            AccountAliasDto(id: 23, accountId: 3, matchType: AliasMatchType.KEYWORD, pattern: "深圳通", priority: 90),
+            AccountAliasDto(id: 24, accountId: 3, matchType: AliasMatchType.KEYWORD, pattern: "上海交通卡", priority: 90),
+            AccountAliasDto(id: 25, accountId: 3, matchType: AliasMatchType.KEYWORD, pattern: "京津冀", priority: 90),
+            AccountAliasDto(id: 26, accountId: 3, matchType: AliasMatchType.KEYWORD, pattern: "八达通", priority: 90),
+            AccountAliasDto(id: 27, accountId: 3, matchType: AliasMatchType.KEYWORD, pattern: "地铁卡", priority: 90)
         ]
 
         return (accounts, aliases)

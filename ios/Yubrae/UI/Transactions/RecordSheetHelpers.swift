@@ -502,6 +502,29 @@ public enum IOSRecordUsageRanker {
         return (icon, color)
     }
 
+    /// 根据标签名称智能推荐所属分组（确保新增电商平台与系统场景标签归入规范分组而非「自定义」）。
+    public static func suggestTagGroup(name: String) -> String {
+        let text = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !text.isEmpty else { return "自定义" }
+        if ["拼多多", "拼单", "百亿补贴", "淘宝", "天猫", "闲鱼", "京东", "京喜", "美团", "大众点评",
+            "饿了么", "拉扎斯", "ele.me", "抖音", "douyin", "小红书", "xiaohongshu", "xhs",
+            "得物", "识装", "duapp", "poizon", "唯品会", "唯品", "vipshop", "盒马", "freshippo",
+            "山姆", "samsclub", "sam's club", "线下", "门店", "实体", "堂食", "跨境", "海淘", "免税", "进口", "关税"
+        ].contains(where: { text.contains($0) }) {
+            return "渠道平台"
+        }
+        if ["通勤", "差旅", "出差", "旅行", "旅游", "囤货", "大促", "双11", "双十一", "618"].contains(where: { text.contains($0) }) {
+            return "场景行程"
+        }
+        if ["刚需", "分期", "立减", "优惠", "满减", "折扣", "冲动", "剁手", "大额"].contains(where: { text.contains($0) }) {
+            return "消费属性"
+        }
+        if ["自己", "家人", "父母", "伴侣", "对象", "aa", "均摊", "抵税", "退税", "装修"].contains(where: { text.contains($0) }) {
+            return "对象账务"
+        }
+        return "自定义"
+    }
+
     private static let tagFallbackIcons: [String] = [
         "tag_essential", "tag_discount", "tag_commute", "tag_travel", "tag_self",
         "tag_offline", "sell", "bookmark", "star", "flag"
@@ -511,7 +534,14 @@ public enum IOSRecordUsageRanker {
         (["拼多多", "拼单", "百亿补贴"], "tag_pdd", 0xFFE11D48),
         (["淘宝", "天猫", "闲鱼"], "tag_taobao", 0xFFD97706),
         (["京东", "京喜"], "tag_jd", 0xFFDC2626),
-        (["美团", "饿了么", "外卖", "闪购"], "tag_meituan", 0xFFF59E0B),
+        (["美团", "大众点评", "外卖", "闪购"], "tag_meituan", 0xFFF59E0B),
+        (["饿了么", "拉扎斯", "ele.me"], "tag_eleme", 0xFF0097FF),
+        (["抖音", "抖音商城", "douyin"], "tag_douyin", 0xFF475569),
+        (["小红书", "xiaohongshu", "xhs"], "tag_xhs", 0xFFE11D48),
+        (["得物", "识装", "duapp", "poizon"], "tag_dewu", 0xFF0D9488),
+        (["唯品会", "唯品", "vipshop"], "tag_vipshop", 0xFFDB2777),
+        (["盒马", "盒马鲜生", "freshippo"], "tag_hema", 0xFF0284C7),
+        (["山姆", "山姆会员", "samsclub", "sam's club"], "tag_sams", 0xFF1D4ED8),
         (["线下", "门店", "实体", "堂食"], "tag_offline", 0xFF0D9488),
         (["跨境", "海淘", "免税", "进口", "关税"], "tag_crossborder", 0xFF4F46E5),
         (["通勤", "地铁", "公交", "早晚高峰"], "tag_commute", 0xFF0369A1),

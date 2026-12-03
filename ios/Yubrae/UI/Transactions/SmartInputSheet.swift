@@ -259,20 +259,19 @@ public struct SmartInputSheet: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
                     Spacer(minLength: 6)
-                    if !store.settings.llmEnabled || !LlmBillService.hasUsableLlmConfig(store.settings) {
-                        Text("需配置 AI")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundColor(palette.warningColor)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                            .fixedSize(horizontal: true, vertical: false)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Capsule().fill(palette.warningColor.opacity(0.15)))
-                    }
+                    let llmReady = store.settings.llmEnabled && LlmBillService.hasUsableLlmConfig(store.settings)
+                    Text(llmReady ? "AI + 本地 OCR" : "本地 OCR 就绪")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(palette.primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(palette.accentSoftFill))
                 }
 
-                Text("支持购物小票、微信/支付宝付款截图、外币刷卡单。建议在「我的 -> AI 大模型设置」启用支持 Vision 的模型（如 gpt-4o-mini / qwen-vl / gemini）。")
+                Text("支持购物小票、微信/支付宝付款截图、外币刷卡单。已配置视觉大模型（如 gpt-4o-mini / Qwen2.5-VL）时优先云端识别；未配置或调用失败时自动无缝回退本机 Apple Vision 离线 OCR。")
                     .font(.caption)
                     .foregroundColor(palette.textSecondary)
 
@@ -463,6 +462,46 @@ public struct SmartInputSheet: View {
                                     .fixedSize(horizontal: true, vertical: false)
                             }
                         }
+
+                        TextField("备注（可选）", text: $item.draft.note)
+                            .font(.caption)
+                            .foregroundColor(palette.textPrimary)
+                            .padding(8)
+                            .background(RoundedRectangle(cornerRadius: 8).fill(palette.surfaceSecondary))
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            TextField("标签（逗号或空格分隔，如 淘宝,刚需）", text: $item.draft.tags)
+                                .font(.caption)
+                                .foregroundColor(palette.textPrimary)
+                                .padding(8)
+                                .background(RoundedRectangle(cornerRadius: 8).fill(palette.surfaceSecondary))
+
+                            let parsedTags = TagTextCodec.parse(ExternalBillUrlParser.normalizeTags(item.draft.tags))
+                            if !parsedTags.isEmpty {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 6) {
+                                        ForEach(parsedTags, id: \.self) { tagName in
+                                            HStack(spacing: 3) {
+                                                Text("#\(tagName)")
+                                                    .font(.caption2.weight(.medium))
+                                                Button {
+                                                    let remaining = parsedTags.filter { $0 != tagName }
+                                                    item.draft.tags = TagTextCodec.format(remaining)
+                                                } label: {
+                                                    Image(systemName: "xmark.circle.fill")
+                                                        .font(.caption2)
+                                                }
+                                                .buttonStyle(.plain)
+                                            }
+                                            .foregroundColor(palette.primary)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 4)
+                                            .background(Capsule().fill(palette.accentSoftFill))
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -524,11 +563,7 @@ public struct SmartInputSheet: View {
             }
             prepareImageForVision(uiImage)
             guard autoParseOnPick && !isParsing && pickedImageData != nil else { return }
-            if store.settings.llmEnabled && LlmBillService.hasUsableLlmConfig(store.settings) {
-                await parsePickedReceipt()
-            } else {
-                errorBanner = "已选中图片，请先在「我的 -> AI 大模型设置」中启用 AI 并填写 API Key 后再点击识别。"
-            }
+            await parsePickedReceipt()
         }
     }
 
@@ -540,11 +575,20 @@ public struct SmartInputSheet: View {
     }
 
     private func resizeImageIfNeeded(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
-        let maxSide = max(image.size.width, image.size.height)
-        guard maxSide > maxDimension else { return image }
-        let ratio = maxDimension / maxSide
-        let newSize = CGSize(width: image.size.width * ratio, height: image.size.height * ratio)
-        let renderer = UIGraphicsImageRenderer(size: newSize)
+        let pixelWidth = image.size.width * image.scale
+        let pixelHeight = image.size.height * image.scale
+        let maxSide = max(pixelWidth, pixelHeight)
+        guard pixelWidth > 0, pixelHeight > 0 else { return image }
+        let needsResize = maxDimension > 0 && maxSide > maxDimension
+        guard needsResize || image.imageOrientation != .up else { return image }
+        let ratio = needsResize ? (maxDimension / maxSide) : 1.0
+        let newSize = CGSize(
+            width: max(1, (pixelWidth * ratio).rounded()),
+            height: max(1, (pixelHeight * ratio).rounded())
+        )
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: newSize, format: format)
         return renderer.image { _ in
             image.draw(in: CGRect(origin: .zero, size: newSize))
         }
@@ -556,24 +600,21 @@ public struct SmartInputSheet: View {
         errorBanner = nil
         statusBanner = nil
 
-        guard store.settings.llmEnabled && LlmBillService.hasUsableLlmConfig(store.settings) else {
-            errorBanner = "请先在「我的 -> AI 大模型设置」中启用 AI 并填写 API Key，再使用视觉小票识图。"
-            return
-        }
-
         isParsing = true
         defer { isParsing = false }
 
         do {
-            if let draft = try await YubraeRuntime.llmService.parseReceiptImage(
+            if let draft = try await YubraeRuntime.llmService.parseReceiptImageWithFallback(
                 imageData: imageData,
                 mimeType: "image/jpeg",
                 settings: store.settings,
                 accounts: store.accounts,
-                categories: store.categories
+                categories: store.categories,
+                aliases: store.accountAliases
             ) {
                 draftItems = [EditableDraftItem(draft: draft)]
-                statusBanner = "小票识别完成（置信度 \(Int(draft.confidence * 100))%），确认后即可入账。"
+                let engineLabel = draft.parserUsed == "LOCAL_VISION_OCR" ? "本机 Apple Vision OCR" : "视觉大模型"
+                statusBanner = "已通过\(engineLabel)识别完成（置信度 \(Int(draft.confidence * 100))%），可微调备注与标签后入账。"
             } else {
                 errorBanner = "该图片未识别到有效消费小票或支付凭证。"
                 draftItems = []
@@ -590,6 +631,7 @@ public struct SmartInputSheet: View {
             if let parsed = MoneyAmount.parseToMicros(item.amountText), parsed > 0 {
                 draft.origAmountMicros = parsed
             }
+            draft.tags = ExternalBillUrlParser.normalizeTags(draft.tags)
             guard draft.origAmountMicros > 0 else { continue }
             do {
                 _ = try store.recordParsedDraft(draft)

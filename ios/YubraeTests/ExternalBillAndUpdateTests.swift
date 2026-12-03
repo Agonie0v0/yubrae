@@ -700,4 +700,374 @@ final class ExternalBillAndUpdateTests: XCTestCase {
         XCTAssertTrue(copyText.contains("本月收入：¥9,876,543.21"))
         XCTAssertTrue(copyText.contains("月度结余：-¥2,469,135.69"))
     }
+
+    // MARK: - Auto-Bookkeeping Protocol, SMS, Auto-Tags, OCR & LLM Tests
+
+    func testExternalBillUrlParserTagsShopItemCurrencyAliasesAndRoundTrip() throws {
+        let encodedTags = "#淘宝，刚需 办公;淘宝".addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)!
+        let rawUrl = "yubrae://addbill?money=88.50&type=0&currency=RMB&cateName=\("网购百货".addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)!)&accountNameFrom=\("花呗".addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)!)&shop=\("淘宝旗舰店".addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)!)&shopItem=\("无线鼠标".addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)!)&note=\("办公升级".addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)!)&tags=\(encodedTags)"
+        let parsed = try XCTUnwrap(ExternalBillUrlParser.parse(urlString: rawUrl))
+
+        XCTAssertEqual(parsed.origAmountMicros, 885_000)
+        XCTAssertEqual(parsed.type, TransactionType.EXPENSE)
+        XCTAssertEqual(parsed.currency, "CNY")
+        XCTAssertEqual(parsed.categoryName, "网购百货")
+        XCTAssertEqual(parsed.accountNameOrHint, "花呗")
+        XCTAssertEqual(parsed.merchant, "淘宝旗舰店")
+        XCTAssertEqual(parsed.shopItem, "无线鼠标")
+        XCTAssertEqual(parsed.note, "办公升级")
+        XCTAssertEqual(parsed.tags, "淘宝,刚需,办公")
+
+        // 转账 account2 / 币种别名归一化
+        let transferRaw = "yubrae://addbill?money=100&type=2&currency=%E7%BE%8E%E5%85%83&accountname=\("储蓄卡".addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)!)&account2=\("支付宝".addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)!)"
+        let transferParsed = try XCTUnwrap(ExternalBillUrlParser.parse(urlString: transferRaw))
+        XCTAssertEqual(transferParsed.type, TransactionType.TRANSFER)
+        XCTAssertEqual(transferParsed.currency, "USD")
+        XCTAssertEqual(transferParsed.accountNameOrHint, "储蓄卡")
+        XCTAssertEqual(transferParsed.toAccountNameOrHint, "支付宝")
+
+        XCTAssertEqual(CurrencyCatalog.normalizeAlias("RMB"), "CNY")
+        XCTAssertEqual(CurrencyCatalog.normalizeAlias("人民币"), "CNY")
+        XCTAssertEqual(CurrencyCatalog.normalizeAlias("$"), "USD")
+        XCTAssertEqual(CurrencyCatalog.normalizeAlias("港币"), "HKD")
+        XCTAssertEqual(CurrencyCatalog.normalizeAlias("€"), "EUR")
+        XCTAssertEqual(CurrencyCatalog.normalizeAlias("£"), "GBP")
+        XCTAssertEqual(CurrencyCatalog.normalizeAlias("日元"), "JPY")
+        XCTAssertEqual(CurrencyCatalog.normalizeAlias("新元"), "SGD")
+
+        // buildURL 往返支持 toAccount / tags / shopItem
+        let built = try XCTUnwrap(ExternalBillUrlParser.buildURL(
+            amount: "199.00",
+            type: TransactionType.EXPENSE,
+            currency: "CNY",
+            category: "数码家电",
+            account: "招行信用卡",
+            merchant: "京东自营",
+            remark: "年度换新",
+            tags: "#京东，刚需",
+            shopItem: "机械键盘"
+        ))
+        let reparsed = try XCTUnwrap(ExternalBillUrlParser.parse(url: built))
+        XCTAssertEqual(reparsed.tags, "京东,刚需")
+        XCTAssertEqual(reparsed.shopItem, "机械键盘")
+        XCTAssertEqual(reparsed.merchant, "京东自营")
+    }
+
+    func testBankSmsOfflineParsingNoiseFilterBalanceStripAndCardLast4() throws {
+        var (accounts, aliases) = DefaultSeedData.makeDefaultAccounts()
+        let categories = DefaultSeedData.makeDefaultCategories()
+        let customIcbc = AccountDto(
+            id: 901,
+            name: "工行工资卡",
+            groupType: AccountGroup.DEBIT,
+            currencyCode: "CNY"
+        )
+        accounts.append(customIcbc)
+        aliases.append(AccountAliasDto(id: 901, accountId: 901, matchType: AliasMatchType.CARD_LAST4, pattern: "1234", priority: 100))
+
+        // 1. 含余额与客服热线尾部的银行短信：仅拆 1 笔，余额与 95588 均不被拆出，且正确提取尾号1234卡
+        let icbcSms = "【工商银行】您尾号1234卡12月03日10:05快捷支付支出(星巴克)38.50元，余额12,345.67元。如有疑问请致电95588。"
+        let icbcDrafts = SmartTextBillParser.parseLocalBatch(
+            text: icbcSms,
+            accounts: accounts,
+            categories: categories,
+            aliases: aliases
+        )
+        XCTAssertEqual(icbcDrafts.count, 1)
+        XCTAssertEqual(icbcDrafts[0].origAmountMicros, 385_000)
+        XCTAssertEqual(icbcDrafts[0].accountHint, "1234")
+        XCTAssertEqual(icbcDrafts[0].accountId, 901)
+        XCTAssertEqual(icbcDrafts[0].merchant, "星巴克")
+        XCTAssertEqual(icbcDrafts[0].categoryName, "咖啡茶饮")
+        XCTAssertFalse(icbcDrafts[0].note.contains("12,345.67"))
+        XCTAssertFalse(icbcDrafts[0].note.contains("95588"))
+
+        // 2. 招行账户6688含当前可用余额，无专属尾号别名时优先落 DEBIT 而不是微信零钱
+        let cmbSms = "【招商银行】您账户6688于12月03日消费人民币128.00元，当前可用余额9,876.54元。"
+        let cmbDrafts = SmartTextBillParser.parseLocalBatch(
+            text: cmbSms,
+            accounts: accounts,
+            categories: categories,
+            aliases: aliases
+        )
+        XCTAssertEqual(cmbDrafts.count, 1)
+        XCTAssertEqual(cmbDrafts[0].origAmountMicros, 1_280_000)
+        XCTAssertEqual(cmbDrafts[0].accountHint, "6688")
+        XCTAssertEqual(cmbDrafts[0].accountId, accounts.first(where: { $0.groupType == AccountGroup.DEBIT })?.id)
+        XCTAssertFalse(cmbDrafts[0].note.contains("9,876.54"))
+
+        // 3. 验证码 / 营销退订 / 登录验证 / 未扣款账单提醒全部过滤返回空数组
+        XCTAssertTrue(SmartTextBillParser.isNoise("【招商银行】验证码839201，您正在进行尾号1234卡消费100.00元支付验证，请勿泄露。"))
+        XCTAssertTrue(SmartTextBillParser.parseLocalBatch(
+            text: "【招商银行】验证码839201，您正在进行尾号1234卡消费100.00元支付验证，请勿泄露。",
+            accounts: accounts,
+            categories: categories,
+            aliases: aliases
+        ).isEmpty)
+
+        XCTAssertTrue(SmartTextBillParser.parseLocalBatch(
+            text: "【某银行】限时优惠立减金50元，最高可借20万元，回TD退订。",
+            accounts: accounts,
+            categories: categories,
+            aliases: aliases
+        ).isEmpty)
+
+        XCTAssertTrue(SmartTextBillParser.parseLocalBatch(
+            text: "【支付宝】您的账号于12:00在新设备登录验证，如非本人操作请及时修改密码。",
+            accounts: accounts,
+            categories: categories,
+            aliases: aliases
+        ).isEmpty)
+
+        XCTAssertTrue(SmartTextBillParser.parseLocalBatch(
+            text: "【招商银行】您本期应还3,280.50元，最后还款日12月20日，请按时还款。",
+            accounts: accounts,
+            categories: categories,
+            aliases: aliases
+        ).isEmpty)
+    }
+
+    func testAutoTagsElevenPlatformsFalsePositiveGuardsAndNoDeprecatedTags() {
+        // 1. 11 大电商平台及别名全覆盖
+        let platformCases: [(merchant: String, text: String, expected: String)] = [
+            ("多多买菜", "寻梦科技 买菜", "拼多多"),
+            ("闲鱼卖家", "天猫超市日用", "淘宝"),
+            ("网银在线", "JD自营下单", "京东"),
+            ("大众点评", "三快在线消费", "美团"),
+            ("拉扎斯网络", "饿了么点餐", "饿了么"),
+            ("合众易宝", "抖音商城订单", "抖音"),
+            ("行吟信息", "小红书好物", "小红书"),
+            ("上海识装信息", "毒App 球鞋", "得物"),
+            ("唯品会特卖", "vipshop订单", "唯品会"),
+            ("盒马鲜生", "freshippo买菜", "盒马"),
+            ("山姆会员商店", "Sam's Club 采购", "山姆")
+        ]
+        for testCase in platformCases {
+            let result = TagTextCodec.parse(SmartTextBillParser.inferAutoTags(
+                text: testCase.text,
+                merchant: testCase.merchant,
+                categoryName: "",
+                currency: "CNY"
+            ))
+            XCTAssertTrue(result.contains(testCase.expected), "Expected \(testCase.expected) for \(testCase.merchant), got \(result)")
+            for deprecated in SmartTextBillParser.deprecatedAutoTags {
+                XCTAssertFalse(result.contains(deprecated), "Deprecated tag \(deprecated) should never be emitted")
+            }
+        }
+
+        // 2. 彻底移除历史废弃标签（外卖 / 网购 / 定期订阅）
+        let takeoutTags = TagTextCodec.parse(SmartTextBillParser.inferAutoTags(text: "美团外卖 午餐", merchant: "美团外卖", categoryName: "外卖", currency: "CNY"))
+        XCTAssertTrue(takeoutTags.contains("美团"))
+        XCTAssertFalse(takeoutTags.contains("外卖"))
+
+        let subTags = TagTextCodec.parse(SmartTextBillParser.inferAutoTags(text: "OpenAI 订阅 $20", merchant: "OpenAI", categoryName: "AI与云服务", currency: "USD"))
+        XCTAssertTrue(subTags.contains("跨境"))
+        XCTAssertFalse(subTags.contains("定期订阅"))
+
+        // 3. 12306 / 高铁票 / 火车票归差旅而非通勤
+        let railTags = TagTextCodec.parse(SmartTextBillParser.inferAutoTags(text: "12306买高铁票320元", merchant: "中国铁路12306", categoryName: "高铁火车", currency: "CNY"))
+        XCTAssertTrue(railTags.contains("差旅"))
+        XCTAssertFalse(railTags.contains("通勤"))
+
+        // 4. 通勤正例与防误触守卫
+        let commuteTags = TagTextCodec.parse(SmartTextBillParser.inferAutoTags(text: "重庆畅通卡 地铁出站扣费 3元", merchant: "重庆畅通卡", categoryName: "地铁公交", currency: "CNY"))
+        XCTAssertTrue(commuteTags.contains("通勤"))
+
+        let cardCaseTags = TagTextCodec.parse(SmartTextBillParser.inferAutoTags(text: "淘宝 地铁卡套 15元", merchant: "淘宝店", categoryName: "网购百货", currency: "CNY"))
+        XCTAssertTrue(cardCaseTags.contains("淘宝"))
+        XCTAssertFalse(cardCaseTags.contains("通勤"))
+
+        let hotelTowelTags = TagTextCodec.parse(SmartTextBillParser.inferAutoTags(text: "京东 酒店同款毛巾 49元", merchant: "京东自营", categoryName: "网购百货", currency: "CNY"))
+        XCTAssertTrue(hotelTowelTags.contains("京东"))
+        XCTAssertFalse(hotelTowelTags.contains("差旅"))
+
+        let addressNoiseTags = TagTextCodec.parse(SmartTextBillParser.inferAutoTags(text: "淘宝日用品 收货地址：地铁站旁A口", merchant: "淘宝", categoryName: "网购百货", currency: "CNY"))
+        XCTAssertTrue(addressNoiseTags.contains("淘宝"))
+        XCTAssertFalse(addressNoiseTags.contains("通勤"))
+
+        let offlineTags = TagTextCodec.parse(SmartTextBillParser.inferAutoTags(text: "全家便利店 堂食 26.5元", merchant: "全家便利店", categoryName: "超市便利", currency: "CNY"))
+        XCTAssertTrue(offlineTags.contains("线下"))
+    }
+
+    @MainActor
+    func testRecordExternalBillAliasMatchingCategoryInferenceAndAutoTagRegistration() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("yubrae-ext-bill-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        var snapshot = DefaultSeedData.makeInitialSnapshot()
+        let customCard = AccountDto(id: 950, name: "招商信用卡", groupType: AccountGroup.CREDIT, currencyCode: "CNY")
+        snapshot.accounts.append(customCard)
+        snapshot.accountAliases.append(AccountAliasDto(id: 950, accountId: 950, matchType: AliasMatchType.CARD_LAST4, pattern: "6688", priority: 100))
+        try JSONEncoder().encode(snapshot).write(to: dir.appendingPathComponent("snapshot.json"))
+
+        let store = LedgerStore(storageDirectory: dir, useKeychain: false)
+
+        // 1. 花呗别名匹配支付宝 + 省略分类自动推断“咖啡茶饮” + 新标签自动注册入 store.tags
+        let saved1 = try store.recordExternalBill(ExternalBillParams(
+            origAmountMicros: 320_000,
+            type: TransactionType.EXPENSE,
+            categoryName: nil,
+            accountNameOrHint: "花呗",
+            merchant: "星巴克",
+            note: "下午茶",
+            currency: "RMB",
+            tags: "工作社交,自定义联名标签",
+            shopItem: "燕麦拿铁"
+        ))
+        XCTAssertEqual(saved1.origCurrency, "CNY")
+        XCTAssertEqual(store.account(byId: saved1.accountId)?.name, "支付宝")
+        XCTAssertEqual(store.category(byId: saved1.categoryId)?.name, "咖啡茶饮")
+        XCTAssertTrue(saved1.note.contains("燕麦拿铁"))
+        XCTAssertTrue(TagTextCodec.parse(saved1.tags).contains("自定义联名标签"))
+        XCTAssertTrue(store.tags.contains { $0.name == "自定义联名标签" })
+
+        // 2. Apple Pay 卡片尾号 6688 优先命中自定义招商信用卡（不被通用“信用卡”吞掉）+ 自动推断平台标签“得物”
+        let saved2 = try store.recordExternalBill(ExternalBillParams(
+            origAmountMicros: 5_990_000,
+            type: TransactionType.EXPENSE,
+            categoryName: nil,
+            accountNameOrHint: "招行信用卡 尾号6688",
+            merchant: "得物",
+            note: "潮流球鞋",
+            currency: "人民币"
+        ))
+        XCTAssertEqual(saved2.accountId, 950)
+        XCTAssertEqual(saved2.origCurrency, "CNY")
+        XCTAssertEqual(store.category(byId: saved2.categoryId)?.name, "服饰鞋包")
+        XCTAssertTrue(TagTextCodec.parse(saved2.tags).contains("得物"))
+    }
+
+    func testLlmBillServiceExtractDraftsTagsAliasesAndCurrencyNormalization() throws {
+        var (accounts, aliases) = DefaultSeedData.makeDefaultAccounts()
+        let categories = DefaultSeedData.makeDefaultCategories()
+        let customCard = AccountDto(id: 960, name: "招商全币种卡", groupType: AccountGroup.CREDIT, currencyCode: "CNY")
+        accounts.append(customCard)
+        aliases.append(AccountAliasDto(id: 960, accountId: 960, matchType: AliasMatchType.CARD_LAST4, pattern: "6688", priority: 100))
+
+        let visionJson = """
+        {
+          "isTransaction": true,
+          "type": "EXPENSE",
+          "amount": "599.00",
+          "currency": "RMB",
+          "accountName": "",
+          "accountHint": "6688",
+          "categoryName": "服饰鞋包",
+          "merchant": "上海识装信息",
+          "note": "球鞋订单",
+          "tags": ["#刚需", "网购", "球鞋"],
+          "confidence": 0.95
+        }
+        """
+        let single = try XCTUnwrap(try LlmBillService.extractSingleDraft(
+            fromContent: visionJson,
+            timestamp: 1_763_899_200_000,
+            accounts: accounts,
+            categories: categories,
+            aliases: aliases,
+            parserUsed: "LLM_VISION"
+        ))
+        XCTAssertEqual(single.origCurrency, "CNY")
+        XCTAssertEqual(single.accountId, 960)
+        let singleTags = TagTextCodec.parse(single.tags)
+        XCTAssertTrue(singleTags.contains("刚需"))
+        XCTAssertTrue(singleTags.contains("球鞋"))
+        XCTAssertTrue(singleTags.contains("得物"))
+        XCTAssertFalse(singleTags.contains("网购"))
+
+        let batchJson = """
+        [
+          {
+            "type": "EXPENSE",
+            "amount": "48.50",
+            "currency": "美元",
+            "merchant": "12306",
+            "categoryName": "高铁火车",
+            "accountName": "美元账户",
+            "note": "出差高铁票",
+            "tags": "报销,出差",
+            "timestampOffsetDays": 0
+          }
+        ]
+        """
+        let batch = try LlmBillService.extractBatchDrafts(
+            fromContent: batchJson,
+            nowMillis: 1_763_899_200_000,
+            accounts: accounts,
+            categories: categories,
+            aliases: aliases
+        )
+        XCTAssertEqual(batch.count, 1)
+        XCTAssertEqual(batch[0].origCurrency, "USD")
+        let batchTags = TagTextCodec.parse(batch[0].tags)
+        XCTAssertTrue(batchTags.contains("报销"))
+        XCTAssertTrue(batchTags.contains("差旅"))
+        XCTAssertTrue(batchTags.contains("跨境"))
+        XCTAssertFalse(batchTags.contains("通勤"))
+    }
+
+    func testReceiptOcrTextParsing() throws {
+        var (accounts, aliases) = DefaultSeedData.makeDefaultAccounts()
+        let categories = DefaultSeedData.makeDefaultCategories()
+        let customCard = AccountDto(id: 970, name: "招商银行卡", groupType: AccountGroup.CREDIT, currencyCode: "CNY")
+        accounts.append(customCard)
+        aliases.append(AccountAliasDto(id: 970, accountId: 970, matchType: AliasMatchType.CARD_LAST4, pattern: "6688", priority: 100))
+
+        // 1. 微信支付详情截图 OCR 文本（忽略超长交易单号，提取 -38.00 与 6688 尾号）
+        let wechatOcr = """
+        星巴克咖啡
+        -38.00
+        当前状态 支付成功
+        支付时间 2026-12-03 10:05:12
+        支付方式 招商银行信用卡(6688)
+        交易单号 4200002198202612031234567890
+        """
+        let wechatDraft = try XCTUnwrap(SmartTextBillParser.parseReceiptOcrText(
+            wechatOcr,
+            accounts: accounts,
+            categories: categories,
+            aliases: aliases
+        ))
+        XCTAssertEqual(wechatDraft.type, TransactionType.EXPENSE)
+        XCTAssertEqual(wechatDraft.origAmountMicros, 380_000)
+        XCTAssertEqual(wechatDraft.merchant, "星巴克咖啡")
+        XCTAssertEqual(wechatDraft.categoryName, "咖啡茶饮")
+        XCTAssertEqual(wechatDraft.accountHint, "6688")
+        XCTAssertEqual(wechatDraft.accountId, 970)
+        XCTAssertEqual(wechatDraft.parserUsed, "LOCAL_VISION_OCR")
+
+        // 2. 纸质小票多行明细 + 实付合计（应取实付合计 ¥26.50 而非单项 12.00）
+        let receiptOcr = """
+        全家便利店 FamilyMart
+        美式咖啡 12.00
+        三明治 14.50
+        实付合计：¥26.50
+        2026-12-03 08:30
+        """
+        let receiptDraft = try XCTUnwrap(SmartTextBillParser.parseReceiptOcrText(
+            receiptOcr,
+            accounts: accounts,
+            categories: categories,
+            aliases: aliases
+        ))
+        XCTAssertEqual(receiptDraft.origAmountMicros, 265_000)
+        XCTAssertEqual(receiptDraft.merchant, "全家便利店 FamilyMart")
+        XCTAssertTrue(TagTextCodec.parse(receiptDraft.tags).contains("线下"))
+
+        // 3. 非账单系统截图返回 nil
+        let nonBillOcr = """
+        设置
+        无线局域网
+        蓝牙
+        蜂窝网络
+        """
+        XCTAssertNil(SmartTextBillParser.parseReceiptOcrText(
+            nonBillOcr,
+            accounts: accounts,
+            categories: categories,
+            aliases: aliases
+        ))
+    }
 }

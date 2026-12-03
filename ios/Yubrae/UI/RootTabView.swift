@@ -82,10 +82,11 @@ public struct RootTabView: View {
     @State private var activeToastIsError = false
     @State private var toastDismissTask: Task<Void, Never>?
 
-    // External .klbk File Import via onOpenURL
+    // External .klbk File Import & Deferred URL Bill via onOpenURL
     @State private var pendingKlbkData: Data?
     @State private var klbkPassphraseInput = ""
     @State private var showKlbkPassphraseSheet = false
+    @State private var pendingExternalBillURL: URL?
 
     public init(store: LedgerStore) {
         self.store = store
@@ -607,6 +608,10 @@ public struct RootTabView: View {
         if let launch = store.consumePendingSmartInputLaunch() {
             smartInputLaunch = launch
         }
+        if let pendingBillURL = pendingExternalBillURL {
+            pendingExternalBillURL = nil
+            executeIncomingExternalBillURL(pendingBillURL)
+        }
     }
 
     private func handleIncomingURL(_ url: URL) {
@@ -638,18 +643,29 @@ public struct RootTabView: View {
         }
 
         if ExternalBillUrlParser.isSupportedURL(url) {
-            do {
-                if let saved = try store.handleIncomingURL(url) {
-                    let amt = MoneyAmount.format(saved.origAmountMicros, currencyCode: saved.origCurrency)
-                    let label = saved.merchant.isEmpty ? (store.category(byId: saved.categoryId)?.name ?? "快捷记账") : saved.merchant
-                    presentToast("快捷入账成功：\(label) \(amt)", isError: false)
-                    selectedTab = .transactions
-                } else {
-                    presentToast("链接缺少有效金额，未创建账单", isError: true)
-                }
-            } catch {
-                presentToast("快捷入账失败：\(error.localizedDescription)", isError: true)
+            let needsBiometricUnlock = isBiometricLocked ||
+                (store.settings.biometricLockEnabled && !hasPerformedLaunchTasks)
+            if needsBiometricUnlock {
+                isBiometricLocked = true
+                pendingExternalBillURL = url
+                return
             }
+            executeIncomingExternalBillURL(url)
+        }
+    }
+
+    private func executeIncomingExternalBillURL(_ url: URL) {
+        do {
+            if let saved = try store.handleIncomingURL(url) {
+                let amt = MoneyAmount.format(saved.origAmountMicros, currencyCode: saved.origCurrency)
+                let label = saved.merchant.isEmpty ? (store.category(byId: saved.categoryId)?.name ?? "快捷记账") : saved.merchant
+                presentToast("快捷入账成功：\(label) \(amt)", isError: false)
+                selectedTab = .transactions
+            } else {
+                presentToast("链接缺少有效金额，未创建账单", isError: true)
+            }
+        } catch {
+            presentToast("快捷入账失败：\(error.localizedDescription)", isError: true)
         }
     }
 
