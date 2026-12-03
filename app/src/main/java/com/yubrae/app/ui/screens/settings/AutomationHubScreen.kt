@@ -98,6 +98,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yubrae.app.BuildConfig
+import com.yubrae.app.capture.AndroidPermissionHelper
 import com.yubrae.app.capture.DeviceRomProfile
 import com.yubrae.app.capture.FloatingConfirmService
 import com.yubrae.app.core.contract.DevicePermissionReport
@@ -775,7 +776,10 @@ fun AutoCaptureSettingsScreen(
                             viewModel.showMessage("无法打开应用详情页，请前往系统设置手动查找「余白」")
                         }
                     },
-                    onRefresh = { viewModel.refreshPermissions() },
+                    onRefresh = {
+                        AndroidPermissionHelper.invalidateRootProbeCache()
+                        viewModel.refreshPermissions()
+                    },
                     onRootGrant = { viewModel.tryRootGrantPermissions() },
                     onOpenNotificationListener = {
                         if (!safeStartActivity(context, Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))) {
@@ -923,12 +927,45 @@ fun AutoCaptureSettingsScreen(
                         CompactHairlineDivider(startIndent = 0.dp)
 
                         CompactSwitchRow(
-                            title = "AutoAccounting 协议兼容",
+                            title = "外部记账协议兼容",
+                            detail = "支持 yubrae://、autoaccounting://、qianji:// 与显式广播推送",
                             checked = settings.autoAccountingBridgeEnabled,
                             onCheckedChange = { checked ->
                                 viewModel.updateSettings { it.copy(autoAccountingBridgeEnabled = checked) }
                             }
                         )
+
+                        AnimatedVisibility(visible = settings.autoAccountingBridgeEnabled) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "已兼容 URL Scheme 与广播协议",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "• yubrae://addbill?money=28.5&type=0&category=餐饮&account=微信零钱&tags=刚需\n" +
+                                            "• autoaccounting://addbill?money=35&shopName=星巴克&shopItem=拿铁&tags=咖啡\n" +
+                                            "• qianji://publicapi/addbill?type=2&money=1000&accountname=招行&accountname2=信用卡&time=2026-12-03%2012:00:00",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = "Android 8+ 外部广播须显式指定包名：\nam broadcast -a com.yubrae.app.ACTION_ADD_RECORD -p com.yubrae.app --es money 28.5 --es tags \"京东,刚需\"",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
                         CompactHairlineDivider(startIndent = 0.dp)
 
                         CompactSwitchRow(
@@ -1366,7 +1403,7 @@ fun AppearanceSecurityScreen(
                         )
                         CompactHairlineDivider(startIndent = 0.dp)
                         Text(
-                            text = "本地优先存储 · 支持 AES-256-GCM 加密备份与 yubrae://addbill 外部协议记账",
+                            text = "本地优先存储 · 支持 AES-256-GCM 加密备份与 yubrae:// / autoaccounting:// / qianji:// 外部协议记账",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1573,7 +1610,12 @@ private fun PermissionHealthCard(
                         onAction = null
                     )
                     if (report.hasLsposedHint) {
-                        PermissionRow("LSPosed 框架", true, "已就绪", "未检测", null)
+                        PermissionRow("外部 Hook 框架 (LSPosed)", true, "已检测", "未检测", null)
+                        Text(
+                            text = "外部 Hook 框架已检测，支持 autoaccounting:// / qianji:// / yubrae:// 协议推送（余白本身不含内置 Hook 模块）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
 
@@ -1659,6 +1701,22 @@ private fun PermissionHealthCard(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        }
+
+                        if (!report.isXiaomiRom || !report.rootGrantedConfirmed || !report.ignoringBatteryOptimizations) {
+                            FilledTonalButton(
+                                onClick = onOpenOemBackgroundSettings,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Rounded.Security, null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "前往 ${romFamily.displayName} 后台与自启动设置",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
 
                         OutlinedButton(

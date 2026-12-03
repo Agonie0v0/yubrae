@@ -144,6 +144,29 @@ class DeviceRomProfileTest {
     }
 
     @Test
+    fun detect_identifiesIqooWithoutVivoVendorAsOriginOsAndPreservesFuntouch() {
+        val iqooOriginByVer = DeviceRomProfile.detect("iQOO", "iQOO", "iQOO 13", "15") { key ->
+            if (key == "ro.vivo.os.version") "15.0" else ""
+        }
+        assertEquals(RomFamily.ORIGIN_OS, iqooOriginByVer.family)
+        assertFalse(iqooOriginByVer.isXiaomiFamily)
+        assertEquals("OriginOS 15.0 · Android 15", iqooOriginByVer.osDisplay)
+
+        val iqooOriginEmptyProps = DeviceRomProfile.detect("iQOO", "iQOO", "iQOO Neo9", "14") { "" }
+        assertEquals(RomFamily.ORIGIN_OS, iqooOriginEmptyProps.family)
+
+        val iqooFuntouchExplicit = DeviceRomProfile.detect("iQOO", "iQOO", "iQOO Z9", "14") { key ->
+            if (key == "ro.vivo.os.build.display.id") "Funtouch OS 14" else ""
+        }
+        assertEquals(RomFamily.FUNTOUCH_OS, iqooFuntouchExplicit.family)
+
+        val iqooOldFuntouch = DeviceRomProfile.detect("iQOO", "iQOO", "iQOO 3", "10") { key ->
+            if (key == "ro.vivo.os.version") "10.5" else ""
+        }
+        assertEquals(RomFamily.FUNTOUCH_OS, iqooOldFuntouch.family)
+    }
+
+    @Test
     fun allRomFamiliesProvideNonEmptyGuides() {
         RomFamily.entries.forEach { family ->
             val (title, steps) = DeviceRomProfile.guideForFamily(family)

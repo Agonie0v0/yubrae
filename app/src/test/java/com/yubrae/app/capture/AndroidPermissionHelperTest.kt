@@ -227,6 +227,7 @@ class AndroidPermissionHelperTest {
         assertFalse(genericScript.contains("greezer"))
         assertFalse(genericScript.contains("10005"))
         assertFalse(genericScript.contains("10008"))
+        assertFalse(genericScript.contains("10020"))
         assertFalse(genericScript.contains("10021"))
 
         val xiaomiMultiUserScript = AndroidPermissionHelper.buildRootGrantScript(
@@ -248,8 +249,9 @@ class AndroidPermissionHelperTest {
         assertTrue(xiaomiMultiUserScript.contains("READ_SMS"))
         assertTrue(xiaomiMultiUserScript.contains("10005"))
         assertTrue(xiaomiMultiUserScript.contains("10008"))
+        assertTrue(xiaomiMultiUserScript.contains("10020"))
         assertTrue(xiaomiMultiUserScript.contains("10021"))
-        assertTrue(xiaomiMultiUserScript.contains("RECEIVE_SENSITIVE_NOTIFICATIONS RECEIVE_SMS READ_SMS 10005 10008 10021;"))
+        assertTrue(xiaomiMultiUserScript.contains("RECEIVE_SENSITIVE_NOTIFICATIONS RECEIVE_SMS READ_SMS 10005 10008 10020 10021;"))
         assertTrue(xiaomiMultiUserScript.contains("cmd greezer thuid 1010250 1000"))
         assertTrue(
             xiaomiMultiUserScript.contains(
@@ -505,5 +507,100 @@ class AndroidPermissionHelperTest {
         """.trimIndent()
         assertEquals(true to true, AndroidPermissionHelper.parseRootProbeOutput(combinedOutput))
         assertEquals("noRestrict", AndroidPermissionHelper.parsePowerKeeperBgControlFromProbe(combinedOutput))
+    }
+
+    @Test
+    fun buildRootGrantScript_togglesStaleAccessibilityAndNotificationListenerLosslessly() {
+        val listener = "com.yubrae.app/com.yubrae.app.capture.KairoNotificationListenerService"
+        val a11yQuoted = "'com.yubrae.app/com.yubrae.app.capture.screen.KairoAccessibilityService'"
+
+        val api35Toggle = AndroidPermissionHelper.buildRootGrantScript(
+            pkg = "com.yubrae.app",
+            uid = 10250,
+            userId = 0,
+            sdkInt = 35,
+            listenerComponent = listener,
+            quotedAccessibility = a11yQuoted,
+            isXiaomiRom = false,
+            updatedImmobulus = null,
+            forceToggleAccessibility = true,
+            forceToggleNotificationListener = true
+        )
+        assertTrue(api35Toggle.contains("cmd notification disallow_listener $listener 2>/dev/null"))
+        assertTrue(api35Toggle.contains("cmd notification allow_listener $listener ;"))
+        assertTrue(api35Toggle.contains("_A11Y_WITHOUT"))
+        assertTrue(api35Toggle.contains("settings put secure enabled_accessibility_services \"\$_A11Y_WITHOUT\""))
+        assertTrue(api35Toggle.contains("sleep 0.2"))
+        assertTrue(api35Toggle.contains("settings put secure enabled_accessibility_services \"\$_A11Y_NEW\""))
+        assertTrue(api35Toggle.contains("settings put secure accessibility_enabled 1"))
+
+        val api27Toggle = AndroidPermissionHelper.buildRootGrantScript(
+            pkg = "com.yubrae.app",
+            uid = 1010250,
+            userId = 10,
+            sdkInt = 27,
+            listenerComponent = listener,
+            quotedAccessibility = a11yQuoted,
+            isXiaomiRom = false,
+            updatedImmobulus = null,
+            forceToggleAccessibility = true,
+            forceToggleNotificationListener = true
+        )
+        assertTrue(api27Toggle.contains("_NL_WITHOUT"))
+        assertTrue(api27Toggle.contains("settings put --user 10 secure enabled_notification_listeners \"\$_NL_WITHOUT\""))
+        assertTrue(api27Toggle.contains("settings put --user 10 secure enabled_accessibility_services \"\$_A11Y_WITHOUT\""))
+    }
+
+    @Test
+    fun rootProbeCache_usesSixtySecondTtlAndSupportsManualInvalidation() {
+        AndroidPermissionHelper.clearCachedRootProbe()
+        assertEquals(60_000_000_000L, AndroidPermissionHelper.ROOT_PROBE_CACHE_TTL_NANOS)
+
+        val t0 = 5_000_000_000L
+        val granted = AndroidPermissionHelper.RootProbeResult(
+            isRootGranted = true,
+            hasLsposed = false,
+            powerKeeperBgControl = null
+        )
+        AndroidPermissionHelper.updateCachedRootProbe("com.yubrae.app", false, 0, granted, nowNanos = t0)
+        assertEquals(
+            granted,
+            AndroidPermissionHelper.getValidCachedRootProbe(
+                "com.yubrae.app",
+                false,
+                0,
+                nowNanos = t0 + 30_000_000_000L
+            )
+        )
+
+        AndroidPermissionHelper.invalidateRootProbeCache()
+        assertNull(
+            AndroidPermissionHelper.getValidCachedRootProbe(
+                "com.yubrae.app",
+                false,
+                0,
+                nowNanos = t0 + 1_000_000_000L
+            )
+        )
+    }
+
+    @Test
+    fun formatRootFailureMessage_providesActionableGuidanceForKernelSuApatchAndMagisk() {
+        val missingSuMsg = AndroidPermissionHelper.formatRootFailureMessage(
+            exitCode = null,
+            rawOutput = null,
+            error = java.io.IOException("Cannot run program \"su\": error=2, No such file or directory")
+        )
+        assertTrue(missingSuMsg.contains("KernelSU"))
+        assertTrue(missingSuMsg.contains("APatch"))
+        assertTrue(missingSuMsg.contains("Magisk"))
+
+        val deniedMsg = AndroidPermissionHelper.formatRootFailureMessage(
+            exitCode = 13,
+            rawOutput = "Permission denied",
+            error = null
+        )
+        assertTrue(deniedMsg.contains("拒绝"))
+        assertTrue(deniedMsg.contains("KernelSU"))
     }
 }
