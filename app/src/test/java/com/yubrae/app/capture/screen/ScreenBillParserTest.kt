@@ -5678,4 +5678,107 @@ class ScreenBillParserTest {
         assertEquals(ScreenPageKind.PAY_SUCCESS, dewuPaySuccess.pageKind)
         assertEquals(listOf("得物"), TagTextCodec.parse(dewuPaySuccess.draft!!.tags))
     }
+
+    @Test
+    fun supportsSpdbDualPackagesDouyinLiteIdlefishDianpingAndRemovesDeadPrefixFallback() {
+        val watchedExact = ScreenBillParser.watchedExactPackages()
+        val ecommerceOnly = ScreenBillParser.ecommerceOnlyPackages()
+
+        // 浦发双包名 + 招行掌上生活精确包名与 isWatchedPackage 100% 一致
+        for (bankPkg in listOf(
+            "cn.com.spdb.mobilebank.per",
+            "com.spdb.mobilebank.per",
+            "com.cmbchina.ccd.pluto.cmbActivity",
+            "com.icbc.elife"
+        )) {
+            assertTrue("Missing $bankPkg in watchedExactPackages", bankPkg in watchedExact)
+            assertTrue("Expected isWatchedPackage=true for $bankPkg", ScreenBillParser.isWatchedPackage(bankPkg))
+        }
+
+        // 已清理失效前缀死代码：未知子包不再误命中 isWatchedPackage
+        assertFalse(ScreenBillParser.isWatchedPackage("com.cmbchina.unknown.placeholder"))
+        assertFalse(ScreenBillParser.isWatchedPackage("com.hsbc.unknown.placeholder"))
+
+        // 抖音极速版 / 闲鱼 / 大众点评纳入精确白名单、电商集合与非结账窗口拦截规则
+        val newApps = mapOf(
+            "com.ss.android.ugc.aweme.lite" to (
+                "com.ss.android.ugc.aweme.main.MainActivity" to "com.ss.android.ugc.aweme.commerce.order.OrderDetailActivity"
+                ),
+            "com.taobao.idlefish" to (
+                "com.taobao.idlefish.maincontainer.activity.MainActivity" to "com.taobao.idlefish.order.OrderDetailActivity"
+                ),
+            "com.dianping.v1" to (
+                "com.dianping.v1.NovaMainActivity" to "com.dianping.v1.order.OrderDetailActivity"
+                )
+        )
+        for ((pkg, pair) in newApps) {
+            val (blockedCls, safeCls) = pair
+            assertTrue("Missing $pkg in watchedExactPackages", pkg in watchedExact)
+            assertTrue("Expected isWatchedPackage=true for $pkg", ScreenBillParser.isWatchedPackage(pkg))
+            assertTrue("Missing $pkg in ecommerceOnlyPackages", pkg in ecommerceOnly)
+            assertTrue("Expected isEcommerceOrDeliveryPackage=true for $pkg", ScreenBillParser.isEcommerceOrDeliveryPackage(pkg))
+            assertTrue("Expected blocked feed/home window for $pkg ($blockedCls)", ScreenBillParser.isBlockedChatOrFeedWindow(pkg, blockedCls))
+            assertFalse("Expected safe order window for $pkg ($safeCls)", ScreenBillParser.isBlockedChatOrFeedWindow(pkg, safeCls))
+        }
+
+        // 抖音极速版订单详情正常解析并打「抖音」标签
+        val douyinLiteOutcome = parser.parse(
+            ScreenSnapshot(
+                packageName = "com.ss.android.ugc.aweme.lite",
+                className = "com.ss.android.ugc.aweme.commerce.order.OrderDetailActivity",
+                texts = listOf(
+                    "订单详情",
+                    "买家已付款",
+                    "良品铺子旗舰店 >",
+                    "每日坚果礼盒 1kg x1",
+                    "实付款 ¥59.90",
+                    "订单编号 20261203009911",
+                    "付款时间 2026-12-03 10:15:00"
+                )
+            )
+        )
+        assertEquals(ScreenPageKind.ORDER_DETAIL, douyinLiteOutcome.pageKind)
+        assertEquals(MoneyAmount.parseToMicros("59.90"), douyinLiteOutcome.draft?.origAmountMicros)
+        assertTrue(TagTextCodec.parse(douyinLiteOutcome.draft!!.tags).contains("抖音"))
+
+        // 闲鱼订单详情正常解析并打「淘宝」标签
+        val idlefishOutcome = parser.parse(
+            ScreenSnapshot(
+                packageName = "com.taobao.idlefish",
+                className = "com.taobao.idlefish.order.OrderDetailActivity",
+                texts = listOf(
+                    "订单详情",
+                    "买家已付款",
+                    "数码二手工作室",
+                    "索尼 WH-1000XM5 耳机 x1",
+                    "实付款 ¥1280.00",
+                    "订单编号 20261203009922",
+                    "付款时间 2026-12-03 10:20:00"
+                )
+            )
+        )
+        assertEquals(ScreenPageKind.ORDER_DETAIL, idlefishOutcome.pageKind)
+        assertEquals(MoneyAmount.parseToMicros("1280.00"), idlefishOutcome.draft?.origAmountMicros)
+        assertTrue(TagTextCodec.parse(idlefishOutcome.draft!!.tags).contains("淘宝"))
+
+        // 大众点评订单详情正常解析并打「美团」标签
+        val dianpingOutcome = parser.parse(
+            ScreenSnapshot(
+                packageName = "com.dianping.v1",
+                className = "com.dianping.v1.order.OrderDetailActivity",
+                texts = listOf(
+                    "订单详情",
+                    "订单已完成",
+                    "海底捞火锅(解放碑店) >",
+                    "双人畅享套餐 x1",
+                    "实付 ¥198.00",
+                    "订单号 20261203009933",
+                    "付款时间 2026-12-03 10:25:00"
+                )
+            )
+        )
+        assertEquals(ScreenPageKind.ORDER_DETAIL, dianpingOutcome.pageKind)
+        assertEquals(MoneyAmount.parseToMicros("198.00"), dianpingOutcome.draft?.origAmountMicros)
+        assertTrue(TagTextCodec.parse(dianpingOutcome.draft!!.tags).contains("美团"))
+    }
 }

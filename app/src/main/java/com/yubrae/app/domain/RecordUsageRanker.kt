@@ -244,11 +244,36 @@ object RecordUsageRanker {
             val clean = rawName.trim()
             if (clean.isEmpty()) return@mapNotNull null
             val entity = entityByName[clean]
+            val inferredGroup = suggestTagGroup(clean)
+            val resolvedGroup = when {
+                entity == null -> inferredGroup
+                entity.groupName.trim().isBlank() -> inferredGroup
+                !entity.isSystem &&
+                    entity.groupName.trim() == "自定义" &&
+                    inferredGroup == "渠道平台" &&
+                    entity.icon.trim().isEmpty() -> inferredGroup
+                else -> entity.groupName.trim()
+            }
+            val matchedRule = if (entity == null || entity.icon.trim().isEmpty()) {
+                findMatchedTagStyleRule(clean)
+            } else {
+                null
+            }
+            val resolvedColor = entity?.colorHex
+                ?: matchedRule?.colorHex
+                ?: stableFallbackColorHex(clean)
+            val resolvedIcon = entity?.icon?.trim()?.takeIf { it.isNotEmpty() }
+                ?: matchedRule?.icon
+                ?: if (entity != null || inferredGroup == "渠道平台") {
+                    suggestTagStyle(clean).first
+                } else {
+                    ""
+                }
             TagDisplayItem(
                 name = clean,
-                groupName = entity?.groupName?.trim()?.ifBlank { "自定义" } ?: "自定义",
-                colorHex = entity?.colorHex ?: stableFallbackColorHex(clean),
-                icon = entity?.icon.orEmpty(),
+                groupName = resolvedGroup,
+                colorHex = resolvedColor,
+                icon = resolvedIcon,
                 usageCount = usageCounts[clean] ?: 0
             )
         }
@@ -381,9 +406,7 @@ object RecordUsageRanker {
     fun suggestTagStyle(name: String): Pair<String, Long> {
         val text = name.trim().lowercase(Locale.ROOT)
         if (text.isNotEmpty()) {
-            val matched = TAG_STYLE_RULES.firstOrNull { rule ->
-                rule.keywords.any { kw -> text.contains(kw) }
-            }
+            val matched = findMatchedTagStyleRule(text)
             if (matched != null) {
                 return matched.icon to matched.colorHex
             }
@@ -398,6 +421,30 @@ object RecordUsageRanker {
         return icon to color
     }
 
+    /**
+     * 根据标签名称推荐所属分组（7 大新增电商平台及主流渠道标签准确归类到「渠道平台」，其余回落「自定义」）。
+     */
+    fun suggestTagGroup(name: String): String {
+        val text = name.trim().lowercase(Locale.ROOT)
+        if (text.isNotEmpty()) {
+            val matched = TAG_STYLE_RULES.firstOrNull { rule ->
+                rule.groupName != null && rule.keywords.any { kw -> text.contains(kw) }
+            }
+            if (matched?.groupName != null) {
+                return matched.groupName
+            }
+        }
+        return "自定义"
+    }
+
+    private fun findMatchedTagStyleRule(name: String): StyleRule? {
+        val text = name.trim().lowercase(Locale.ROOT)
+        if (text.isEmpty()) return null
+        return TAG_STYLE_RULES.firstOrNull { rule ->
+            rule.keywords.any { kw -> text.contains(kw) }
+        }
+    }
+
     fun stableFallbackColorHex(label: String): Long {
         val idx = abs(label.hashCode()) % FALLBACK_TAG_PALETTE.size
         return FALLBACK_TAG_PALETTE[idx]
@@ -406,7 +453,8 @@ object RecordUsageRanker {
     private data class StyleRule(
         val keywords: List<String>,
         val icon: String,
-        val colorHex: Long
+        val colorHex: Long,
+        val groupName: String? = null
     )
 
     private val TAG_FALLBACK_ICONS: List<String> = listOf(
@@ -415,18 +463,18 @@ object RecordUsageRanker {
     )
 
     private val TAG_STYLE_RULES: List<StyleRule> = listOf(
-        StyleRule(listOf("拼多多", "拼单", "百亿补贴"), "tag_pdd", 0xFFE11D48L),
-        StyleRule(listOf("淘宝", "天猫", "闲鱼"), "tag_taobao", 0xFFD97706L),
-        StyleRule(listOf("京东", "京喜"), "tag_jd", 0xFFDC2626L),
-        StyleRule(listOf("美团", "饿了么", "外卖", "闪购"), "tag_meituan", 0xFFF59E0BL),
-        StyleRule(listOf("抖音", "抖音商城", "douyin"), "music_note", 0xFF475569L),
-        StyleRule(listOf("小红书", "xiaohongshu", "xhs"), "book", 0xFFE11D48L),
-        StyleRule(listOf("得物", "识装", "duapp"), "sport_shoe", 0xFF0D9488L),
-        StyleRule(listOf("唯品会", "唯品", "vipshop"), "style", 0xFFDB2777L),
-        StyleRule(listOf("盒马", "盒马鲜生", "freshippo"), "local_grocery_store", 0xFF0284C7L),
-        StyleRule(listOf("山姆", "山姆会员", "samsclub", "sam's club"), "loyalty", 0xFF1D4ED8L),
-        StyleRule(listOf("线下", "门店", "实体", "堂食"), "tag_offline", 0xFF0D9488L),
-        StyleRule(listOf("跨境", "海淘", "免税", "进口", "关税"), "tag_crossborder", 0xFF4F46E5L),
+        StyleRule(listOf("拼多多", "拼单", "百亿补贴"), "tag_pdd", 0xFFE11D48L, "渠道平台"),
+        StyleRule(listOf("淘宝", "天猫", "闲鱼"), "tag_taobao", 0xFFD97706L, "渠道平台"),
+        StyleRule(listOf("京东", "京喜"), "tag_jd", 0xFFDC2626L, "渠道平台"),
+        StyleRule(listOf("美团", "大众点评", "饿了么", "外卖", "闪购"), "tag_meituan", 0xFFF59E0BL, "渠道平台"),
+        StyleRule(listOf("抖音", "抖音商城", "douyin"), "music_note", 0xFF475569L, "渠道平台"),
+        StyleRule(listOf("小红书", "xiaohongshu", "xhs"), "book", 0xFFE11D48L, "渠道平台"),
+        StyleRule(listOf("得物", "识装", "duapp"), "sport_shoe", 0xFF0D9488L, "渠道平台"),
+        StyleRule(listOf("唯品会", "唯品", "vipshop"), "style", 0xFFDB2777L, "渠道平台"),
+        StyleRule(listOf("盒马", "盒马鲜生", "freshippo"), "local_grocery_store", 0xFF0284C7L, "渠道平台"),
+        StyleRule(listOf("山姆", "山姆会员", "samsclub", "sam's club"), "loyalty", 0xFF1D4ED8L, "渠道平台"),
+        StyleRule(listOf("线下", "门店", "实体", "堂食"), "tag_offline", 0xFF0D9488L, "渠道平台"),
+        StyleRule(listOf("跨境", "海淘", "免税", "进口", "关税"), "tag_crossborder", 0xFF4F46E5L, "渠道平台"),
         StyleRule(listOf("通勤", "地铁", "公交", "早晚高峰"), "tag_commute", 0xFF0369A1L),
         StyleRule(listOf("差旅", "出差", "商旅", "报销单"), "tag_businesstrip", 0xFF2563EBL),
         StyleRule(listOf("旅行", "旅游", "度假", "游玩", "打卡"), "tag_travel", 0xFF0F766EL),

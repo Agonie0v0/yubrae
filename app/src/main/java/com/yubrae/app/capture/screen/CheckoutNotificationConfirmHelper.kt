@@ -18,10 +18,12 @@ object CheckoutNotificationConfirmHelper {
         "com.taobao.taobao",
         "com.tmall.wireless",
         "com.sankuai.meituan",
+        "com.sankuai.meituan.takeoutnew",
         "me.ele",
         "com.xunmeng.pinduoduo",
         "com.jingdong.app.mall",
-        "com.ss.android.ugc.aweme"
+        "com.ss.android.ugc.aweme",
+        "com.ss.android.ugc.aweme.lite"
     )
 
     private val INDEPENDENT_WALLET_PACKAGES = setOf(
@@ -234,6 +236,7 @@ object CheckoutNotificationConfirmHelper {
         "京东",
         "拼多多",
         "抖音",
+        "抖音极速版",
         "支付宝",
         "微信"
     )

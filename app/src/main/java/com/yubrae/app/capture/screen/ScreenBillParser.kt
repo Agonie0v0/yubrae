@@ -3102,7 +3102,11 @@ class ScreenBillParser(
 
     private fun hasTakeoutCue(packageName: String, lines: List<String>): Boolean {
         val pkgLower = packageName.trim().lowercase(Locale.ROOT)
-        if (pkgLower in TAKEOUT_PACKAGES || pkgLower == PKG_TAOBAO || pkgLower == "com.sankuai.meituan") {
+        if (pkgLower in TAKEOUT_PACKAGES ||
+            pkgLower == PKG_TAOBAO ||
+            pkgLower == "com.sankuai.meituan" ||
+            pkgLower == "com.dianping.v1"
+        ) {
             return hasTaobaoTakeoutCue(lines)
         }
         return lines.any { line ->
@@ -5458,14 +5462,17 @@ class ScreenBillParser(
             "com.unionpay",
             "com.jd.jrapp",
             "com.sankuai.meituan",
-            // 电商与外卖平台
+            // 电商、外卖与本地生活平台
             "com.xunmeng.pinduoduo",
             "com.taobao.taobao",
             "com.tmall.wireless",
+            "com.taobao.idlefish",
             "com.jingdong.app.mall",
             "com.sankuai.meituan.takeoutnew",
+            "com.dianping.v1",
             "me.ele",
             "com.ss.android.ugc.aweme",
+            "com.ss.android.ugc.aweme.lite",
             "com.xingin.xhs",
             "com.shizhuang.duapp",
             "com.achievo.vipshop",
@@ -5481,10 +5488,13 @@ class ScreenBillParser(
             "com.coloros.wallet",
             "com.vivo.wallet",
             "com.samsung.android.spay",
+            // 主流银行与境外支付（精确包名，与 KairoAccessibilityService.applyDynamicPackageFilter 保持 100% 一致）
             "cmb.pb",
             "com.cmbchina.pb",
+            "com.cmbchina.ccd.pluto.cmbActivity",
             "com.icbc",
             "com.icbc.androidclient",
+            "com.icbc.elife",
             "com.chinamworld.main",
             "com.ccb.longzhifu",
             "com.android.bankabc",
@@ -5493,6 +5503,7 @@ class ScreenBillParser(
             "com.bankcomm.Bankcomm",
             "com.yitong.mbank.psbc",
             "com.ecitic.bank.mobile",
+            "cn.com.spdb.mobilebank.per",
             "com.spdb.mobilebank.per",
             "com.cib.cibmb",
             "cn.com.cmbc.newmbank",
@@ -5521,30 +5532,9 @@ class ScreenBillParser(
             "com.starlingbank.android"
         )
 
-        private val WATCHED_PACKAGE_PREFIXES = arrayOf(
-            "com.cmbchina.",
-            "com.icbc.",
-            "com.pingan.",
-            "com.wise.",
-            "com.paypal.",
-            "com.revolut.",
-            "com.hsbc.",
-            "uk.co.hsbc.",
-            "com.hk.hsbc.",
-            "com.citi.",
-            "com.chase.",
-            "com.monzo."
-        )
-
-        /** O(1) 包名白名单判断，零内存分配，适合无障碍高频入口。 */
-        fun isWatchedPackage(packageName: String): Boolean {
-            if (packageName.isEmpty()) return false
-            if (packageName in WATCHED_EXACT_PACKAGES) return true
-            for (prefix in WATCHED_PACKAGE_PREFIXES) {
-                if (packageName.startsWith(prefix)) return true
-            }
-            return false
-        }
+        /** O(1) 精确包名白名单判断，零内存分配，与动态 packageNames 过滤器保持一致。 */
+        fun isWatchedPackage(packageName: String): Boolean =
+            packageName.isNotEmpty() && packageName in WATCHED_EXACT_PACKAGES
 
         fun watchedExactPackages(): Set<String> = WATCHED_EXACT_PACKAGES
 
@@ -6151,6 +6141,10 @@ class ScreenBillParser(
                 blockedTokens = DOUYIN_BLOCKED_WINDOW_TOKENS,
                 extraSafeTokens = listOf("mall", "ecommerce")
             ),
+            "com.ss.android.ugc.aweme.lite" to EcommerceWindowBlockRule(
+                blockedTokens = DOUYIN_BLOCKED_WINDOW_TOKENS,
+                extraSafeTokens = listOf("mall", "ecommerce")
+            ),
             PKG_TAOBAO to EcommerceWindowBlockRule(
                 blockedTokens = TAOBAO_BLOCKED_WINDOW_TOKENS,
                 extraSafeTokens = listOf("tbmainactivity")
@@ -6158,6 +6152,9 @@ class ScreenBillParser(
             "com.tmall.wireless" to EcommerceWindowBlockRule(
                 blockedTokens = TAOBAO_BLOCKED_WINDOW_TOKENS,
                 extraSafeTokens = listOf("tbmainactivity")
+            ),
+            "com.taobao.idlefish" to EcommerceWindowBlockRule(
+                blockedTokens = COMMON_NEW_ECOMMERCE_BLOCKED_WINDOW_TOKENS
             ),
             "com.xunmeng.pinduoduo" to EcommerceWindowBlockRule(
                 blockedTokens = PDD_BLOCKED_WINDOW_TOKENS,
@@ -6170,6 +6167,9 @@ class ScreenBillParser(
                 blockedTokens = DELIVERY_BLOCKED_WINDOW_TOKENS
             ),
             "com.sankuai.meituan.takeoutnew" to EcommerceWindowBlockRule(
+                blockedTokens = DELIVERY_BLOCKED_WINDOW_TOKENS
+            ),
+            "com.dianping.v1" to EcommerceWindowBlockRule(
                 blockedTokens = DELIVERY_BLOCKED_WINDOW_TOKENS
             ),
             "me.ele" to EcommerceWindowBlockRule(
@@ -7276,11 +7276,14 @@ class ScreenBillParser(
             "com.xunmeng.pinduoduo",
             "com.taobao.taobao",
             "com.tmall.wireless",
+            "com.taobao.idlefish",
             "com.jingdong.app.mall",
             "com.sankuai.meituan",
             "com.sankuai.meituan.takeoutnew",
+            "com.dianping.v1",
             "me.ele",
             "com.ss.android.ugc.aweme",
+            "com.ss.android.ugc.aweme.lite",
             "com.xingin.xhs",
             "com.shizhuang.duapp",
             "com.achievo.vipshop",
@@ -7425,8 +7428,8 @@ class ScreenBillParser(
         )
 
         private val ORDER_PLATFORM_SHELL_LINES = setOf(
-            "拼多多", "淘宝", "天猫", "淘宝闪购", "京东", "京东自营",
-            "美团", "美团外卖", "饿了么", "抖音", "抖音商城",
+            "拼多多", "淘宝", "天猫", "闲鱼", "淘宝闪购", "京东", "京东自营",
+            "美团", "美团外卖", "大众点评", "饿了么", "抖音", "抖音极速版", "抖音商城",
             "小红书", "得物", "唯品会", "盒马", "盒马鲜生", "山姆", "山姆会员商店", "山姆会员店"
         )
 
@@ -7466,8 +7469,8 @@ class ScreenBillParser(
             "待付款", "等待买家付款", "立即送出", "外卖配送", "到店自取", "餐具份数", "餐具数量",
             "订单备注", "发票", "支付方式", "付款方式", "选择付款方式", "配送方式", "送达时间",
             "优惠明细", "实付明细", "需要餐具", "无需餐具", "按餐量提供",
-            "复制单号", "淘宝闪购", "拼多多", "淘宝", "天猫", "京东", "美团", "美团外卖", "饿了么",
-            "抖音", "抖音商城", "小红书", "得物", "得物app", "唯品会", "盒马", "盒马鲜生",
+            "复制单号", "淘宝闪购", "拼多多", "淘宝", "天猫", "闲鱼", "京东", "美团", "美团外卖", "大众点评", "饿了么",
+            "抖音", "抖音极速版", "抖音商城", "小红书", "得物", "得物app", "唯品会", "盒马", "盒马鲜生",
             "山姆", "山姆会员商店", "山姆会员店"
         )
 
@@ -7510,7 +7513,7 @@ class ScreenBillParser(
             "商品购买", "购买商品", "在线支付", "在线下单", "在线付款", "线上支付", "线上付款", "线上购物",
             "购物车结算", "合并付款", "合并支付", "待付款订单", "待支付订单", "待确认订单", "商场订单", "平台订单",
             "淘宝", "天猫", "闲鱼", "拼多多", "多多买菜", "京东", "京东商城", "京东自营",
-            "美团", "美团外卖", "饿了么", "抖音", "抖音商城", "抖音支付",
+            "美团", "美团外卖", "大众点评", "饿了么", "抖音", "抖音极速版", "抖音商城", "抖音支付",
             "小红书", "得物", "得物app", "毒", "唯品会", "盒马", "盒马鲜生",
             "山姆", "山姆会员商店", "山姆会员店"
         )
@@ -7554,13 +7557,16 @@ class ScreenBillParser(
             PKG_TAOBAO,
             "com.unionpay",
             "com.tmall.wireless",
+            "com.taobao.idlefish",
             "com.jd.jrapp",
             "com.sankuai.meituan",
             "com.sankuai.meituan.takeoutnew",
+            "com.dianping.v1",
             "me.ele",
             "com.xunmeng.pinduoduo",
             "com.jingdong.app.mall",
             "com.ss.android.ugc.aweme",
+            "com.ss.android.ugc.aweme.lite",
             "com.xingin.xhs",
             "com.shizhuang.duapp",
             "com.achievo.vipshop",
@@ -7737,11 +7743,11 @@ class ScreenBillParser(
 
         private val PLATFORM_SHELL_MERCHANTS = setOf(
             "拼多多平台商户", "上海寻梦信息技术有限公司", "寻梦信息技术", "拼多多",
-            "淘宝平台商户", "天猫平台商户", "淘宝网", "浙江淘宝网络有限公司", "浙江天猫技术有限公司", "淘宝", "天猫",
+            "淘宝平台商户", "天猫平台商户", "闲鱼平台商户", "淘宝网", "浙江淘宝网络有限公司", "浙江天猫技术有限公司", "淘宝", "天猫",
             "京东平台商户", "京东商城", "北京京东世纪信息技术有限公司", "网银在线", "京东",
-            "美团平台商户", "北京三快在线科技有限公司", "三快在线", "美团", "美团外卖",
+            "美团平台商户", "大众点评平台商户", "北京三快在线科技有限公司", "三快在线", "美团", "美团外卖",
             "上海拉扎斯信息科技有限公司", "拉扎斯", "饿了么",
-            "抖音支付", "抖音商城", "武汉合众易宝科技有限公司", "合众易宝",
+            "抖音支付", "抖音商城", "抖音极速版", "武汉合众易宝科技有限公司", "合众易宝",
             "小红书平台商户", "小红书商城", "行吟信息科技(上海)有限公司", "小红书",
             "得物平台商户", "得物app", "上海识装信息科技有限公司", "得物",
             "唯品会平台商户", "广州唯品会电子商务有限公司", "唯品会(中国)有限公司", "唯品会",
@@ -7756,7 +7762,7 @@ class ScreenBillParser(
         )
 
         private val PLATFORM_GOODS_PREFIX_REGEX = Regex(
-            "^(?:拼多多平台商户|拼多多平台订单|拼多多订单|拼多多|淘宝网|淘宝平台订单|淘宝平台商户|淘宝订单|淘宝|天猫平台订单|天猫平台商户|天猫订单|天猫|京东平台订单|京东平台商户|京东商城订单|京东订单|京东|美团外卖订单|美团外卖|美团平台订单|美团订单|美团|饿了么外卖订单|饿了么外卖|饿了么订单|饿了么|抖音商城订单|抖音订单|抖音支付|抖音|小红书平台订单|小红书平台商户|小红书商城订单|小红书商城|小红书订单|小红书|得物平台订单|得物平台商户|得物app订单|得物订单|得物app|得物|唯品会平台订单|唯品会平台商户|唯品会订单|唯品会|盒马鲜生订单|盒马鲜生|盒马平台订单|盒马平台商户|盒马订单|盒马|山姆会员商店订单|山姆会员商店|山姆会员店|山姆平台订单|山姆订单|山姆)(?:\\s*[-—:：/·|]\\s*|\\s+)",
+            "^(?:拼多多平台商户|拼多多平台订单|拼多多订单|拼多多|淘宝网|淘宝平台订单|淘宝平台商户|淘宝订单|淘宝|天猫平台订单|天猫平台商户|天猫订单|天猫|闲鱼平台订单|闲鱼平台商户|闲鱼订单|闲鱼|京东平台订单|京东平台商户|京东商城订单|京东订单|京东|美团外卖订单|美团外卖|美团平台订单|美团订单|美团|大众点评平台订单|大众点评订单|大众点评|饿了么外卖订单|饿了么外卖|饿了么订单|饿了么|抖音商城订单|抖音极速版订单|抖音订单|抖音支付|抖音极速版|抖音|小红书平台订单|小红书平台商户|小红书商城订单|小红书商城|小红书订单|小红书|得物平台订单|得物平台商户|得物app订单|得物订单|得物app|得物|唯品会平台订单|唯品会平台商户|唯品会订单|唯品会|盒马鲜生订单|盒马鲜生|盒马平台订单|盒马平台商户|盒马订单|盒马|山姆会员商店订单|山姆会员商店|山姆会员店|山姆平台订单|山姆订单|山姆)(?:\\s*[-—:：/·|]\\s*|\\s+)",
             RegexOption.IGNORE_CASE
         )
 

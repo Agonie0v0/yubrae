@@ -72,13 +72,17 @@ import com.yubrae.app.ui.components.TagBadgeChip
 import com.yubrae.app.ui.components.YimuCard
 import com.yubrae.app.ui.components.YubraeDialog
 
-private val TAG_PRESET_GROUPS = listOf(
-    "渠道平台",
-    "场景行程",
-    "消费属性",
-    "对象账务",
-    "自定义"
-)
+private val TAG_PRESET_GROUPS = RecordUsageRanker.CANONICAL_TAG_GROUPS
+
+private fun resolveTagManageDisplayGroup(tag: TagEntity): String {
+    val rawGroup = tag.groupName.trim()
+    val inferred = RecordUsageRanker.suggestTagGroup(tag.name)
+    return when {
+        rawGroup.isEmpty() -> inferred
+        !tag.isSystem && rawGroup == "自定义" && inferred == "渠道平台" && tag.icon.trim().isEmpty() -> inferred
+        else -> rawGroup
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -113,13 +117,13 @@ fun TagManageScreen(
         } else {
             sorted.filter {
                 it.name.lowercase().contains(normalizedQuery) ||
-                    it.groupName.lowercase().contains(normalizedQuery)
+                    resolveTagManageDisplayGroup(it).lowercase().contains(normalizedQuery)
             }
         }
     }
 
     val groupedTags = remember(filteredTags) {
-        val byGroup = filteredTags.groupBy { it.groupName.ifBlank { "自定义" } }
+        val byGroup = filteredTags.groupBy { resolveTagManageDisplayGroup(it) }
         val ordered = mutableListOf<Pair<String, List<TagEntity>>>()
         for (group in TAG_PRESET_GROUPS) {
             val list = byGroup[group]
@@ -343,6 +347,9 @@ private fun TagRow(
     onDelete: () -> Unit
 ) {
     val tagColor = Color(tag.colorHex)
+    val resolvedIcon = remember(tag.name, tag.icon) {
+        tag.icon.trim().ifBlank { RecordUsageRanker.suggestTagStyle(tag.name).first }
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -357,9 +364,9 @@ private fun TagRow(
             modifier = Modifier.size(34.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
-                if (tag.icon.isNotBlank()) {
+                if (resolvedIcon.isNotBlank()) {
                     CartoonCategoryIcon(
-                        iconKey = tag.icon,
+                        iconKey = resolvedIcon,
                         size = 22.dp,
                         fallbackColorHex = tag.colorHex
                     )
@@ -385,7 +392,7 @@ private fun TagRow(
                 TagBadgeChip(
                     name = tag.name,
                     colorHex = tag.colorHex,
-                    iconKey = tag.icon,
+                    iconKey = resolvedIcon,
                     modifier = Modifier.weight(1f, fill = false)
                 )
                 if (tag.isSystem) {
@@ -441,7 +448,7 @@ private fun TagEditorDialog(
     var name by remember(editing?.id) { mutableStateOf(editing?.name ?: "") }
     var selectedGroup by remember(editing?.id) {
         mutableStateOf(
-            editing?.groupName?.takeIf { it.isNotBlank() } ?: "自定义"
+            if (editing != null) resolveTagManageDisplayGroup(editing) else "自定义"
         )
     }
     var selectedIcon by remember(editing?.id) { mutableStateOf(editing?.icon ?: "") }
@@ -467,7 +474,7 @@ private fun TagEditorDialog(
                         return@Button
                     }
                     val resolvedIcon = selectedIcon.trim().ifBlank {
-                        if (isEditing) "" else RecordUsageRanker.suggestTagStyle(trimmed).first
+                        RecordUsageRanker.suggestTagStyle(trimmed).first
                     }
                     onSave(
                         TagEntity(
@@ -509,10 +516,13 @@ private fun TagEditorDialog(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                val previewIcon = selectedIcon.trim().ifBlank {
+                    name.trim().takeIf { it.isNotEmpty() }?.let { RecordUsageRanker.suggestTagStyle(it).first }.orEmpty()
+                }
                 TagBadgeChip(
                     name = name.trim().ifEmpty { "标签名称" },
                     colorHex = selectedColor,
-                    iconKey = selectedIcon
+                    iconKey = previewIcon
                 )
             }
 

@@ -1882,4 +1882,86 @@ class CheckoutSessionTrackerTest {
             assertEquals("霸王茶姬伯牙绝弦 x1", stage0Active.goodsSummary)
         }
     }
+
+    @Test
+    fun supportsStage1FulfillmentNotificationsForMeituanTakeoutStandaloneAndDouyinLite() {
+        val baseTime = 1_732_950_000_000L
+        assertTrue("com.sankuai.meituan.takeoutnew" in CheckoutNotificationConfirmHelper.STAGE1_FULFILLMENT_PACKAGES)
+        assertTrue("com.ss.android.ugc.aweme.lite" in CheckoutNotificationConfirmHelper.STAGE1_FULFILLMENT_PACKAGES)
+
+        // 1. 美团外卖独立版（com.sankuai.meituan.takeoutnew）+ 独立支付宝收银台 Stage 1 跨通道通知确认
+        run {
+            val tracker = CheckoutSessionTracker()
+            val alipayStage1 = PendingCheckoutContext(
+                sourcePackage = "com.eg.android.AlipayGphone",
+                merchant = "喜茶(万象城店)",
+                goodsSummary = "多肉葡萄 x1",
+                origAmountMicros = MoneyAmount.parseToMicros("19.00")!!,
+                paymentMethodText = "花呗",
+                isTakeout = false,
+                capturedAtMillis = baseTime,
+                isCashierStage = true
+            )
+            tracker.recordCheckout(alipayStage1)
+
+            val pending = tracker.peekActivePendingCheckout(baseTime + 4_000L)!!
+            assertTrue(
+                CheckoutNotificationConfirmHelper.isEligibleStage1FulfillmentPackage(
+                    "com.sankuai.meituan.takeoutnew",
+                    pending
+                )
+            )
+            val snap = CheckoutNotificationConfirmHelper.buildFulfillmentConfirmationSnapshot(
+                pkg = "com.sankuai.meituan.takeoutnew",
+                title = "美团外卖",
+                content = "商家已接单，预计12:30送达",
+                focusTexts = emptyList(),
+                timestampMillis = baseTime + 4_000L
+            )!!
+            val signal = CheckoutNotificationConfirmHelper.resolveNotificationCompletionSignal(snap, parser)!!
+            assertTrue(signal.isTakeout)
+            val outcome = tracker.consumeIfConfirmed(snap, signal, parser, aliases, accounts, categories)
+            assertNotNull(outcome)
+            assertEquals(MoneyAmount.parseToMicros("19.00"), outcome!!.draft!!.origAmountMicros)
+            assertEquals("外卖", outcome.draft!!.categoryName)
+            assertTrue("Expected tag 美团, got ${outcome.draft!!.tags}", outcome.draft!!.tags.contains("美团"))
+        }
+
+        // 2. 抖音极速版（com.ss.android.ugc.aweme.lite）同包名内嵌收银台 Stage 1 履约通知确认
+        run {
+            val tracker = CheckoutSessionTracker()
+            val douyinLiteStage1 = PendingCheckoutContext(
+                sourcePackage = "com.ss.android.ugc.aweme.lite",
+                merchant = "三只松鼠官方旗舰店",
+                goodsSummary = "每日坚果 750g x1",
+                origAmountMicros = MoneyAmount.parseToMicros("49.90")!!,
+                paymentMethodText = "网商银行",
+                isTakeout = false,
+                capturedAtMillis = baseTime + 20_000L,
+                isCashierStage = true
+            )
+            tracker.recordCheckout(douyinLiteStage1)
+
+            val pending = tracker.peekActivePendingCheckout(baseTime + 24_000L)!!
+            assertTrue(
+                CheckoutNotificationConfirmHelper.isEligibleStage1FulfillmentPackage(
+                    "com.ss.android.ugc.aweme.lite",
+                    pending
+                )
+            )
+            val snap = CheckoutNotificationConfirmHelper.buildFulfillmentConfirmationSnapshot(
+                pkg = "com.ss.android.ugc.aweme.lite",
+                title = "抖音极速版",
+                content = "下单成功，商家备货中",
+                focusTexts = emptyList(),
+                timestampMillis = baseTime + 24_000L
+            )!!
+            val signal = CheckoutNotificationConfirmHelper.resolveNotificationCompletionSignal(snap, parser)!!
+            val outcome = tracker.consumeIfConfirmed(snap, signal, parser, aliases, accounts, categories)
+            assertNotNull(outcome)
+            assertEquals(MoneyAmount.parseToMicros("49.90"), outcome!!.draft!!.origAmountMicros)
+            assertEquals("三只松鼠官方旗舰店", outcome.draft!!.merchant)
+            assertTrue("Expected tag 抖音, got ${outcome.draft!!.tags}", outcome.draft!!.tags.contains("抖音"))
+        }
+    }
 }

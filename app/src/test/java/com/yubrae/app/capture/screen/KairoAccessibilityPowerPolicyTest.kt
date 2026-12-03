@@ -251,4 +251,85 @@ class KairoAccessibilityPowerPolicyTest {
             )
         )
     }
+
+    @Test
+    fun computeEffectiveWatchedPackages_includesNewPlatformsAndSpdbDualPackages() {
+        val allEnabled = KairoAccessibilityService.computeEffectiveWatchedPackages(
+            selfPackageName = selfPkg,
+            settings = AppSettings(),
+            dynamicOcrPackages = emptySet()
+        )
+        assertTrue(allEnabled.contains("cn.com.spdb.mobilebank.per"))
+        assertTrue(allEnabled.contains("com.spdb.mobilebank.per"))
+        assertTrue(allEnabled.contains("com.cmbchina.ccd.pluto.cmbActivity"))
+        assertTrue(allEnabled.contains("com.ss.android.ugc.aweme.lite"))
+        assertTrue(allEnabled.contains("com.taobao.idlefish"))
+        assertTrue(allEnabled.contains("com.dianping.v1"))
+
+        val billDetailOnly = KairoAccessibilityService.computeEffectiveWatchedPackages(
+            selfPackageName = selfPkg,
+            settings = AppSettings(
+                accessibilityCaptureEnabled = true,
+                accessibilityPaySuccessEnabled = false,
+                accessibilityBillDetailEnabled = true,
+                accessibilityOrderDetailEnabled = false,
+                accessibilityDiagnosticCaptureEnabled = false
+            ),
+            dynamicOcrPackages = emptySet()
+        )
+        assertTrue(billDetailOnly.contains("cn.com.spdb.mobilebank.per"))
+        assertTrue(billDetailOnly.contains("com.spdb.mobilebank.per"))
+        assertTrue(billDetailOnly.contains("com.cmbchina.ccd.pluto.cmbActivity"))
+        assertFalse(billDetailOnly.contains("com.ss.android.ugc.aweme.lite"))
+        assertFalse(billDetailOnly.contains("com.taobao.idlefish"))
+        assertFalse(billDetailOnly.contains("com.dianping.v1"))
+    }
+
+    @Test
+    fun activeTrackingIdleResetPolicy_resetsOnQuietWindowExpiryOrPackageSwitch() {
+        val base = 100_000L
+        val idleMs = KairoAccessibilityService.ACTIVE_WINDOW_IDLE_RESET_MS
+
+        assertFalse(KairoAccessibilityService.isActiveTrackingStale(0L, base))
+        assertFalse(KairoAccessibilityService.isActiveTrackingStale(base, base + idleMs - 1L))
+        assertTrue(KairoAccessibilityService.isActiveTrackingStale(base, base + idleMs))
+        assertTrue(KairoAccessibilityService.isActiveTrackingStale(base, base + idleMs + 30_000L))
+
+        // 尚无历史活跃窗口时不触发复位
+        assertFalse(
+            KairoAccessibilityService.shouldResetActiveWindowOnEvent(
+                lastWatchedEventAtMillis = base,
+                nowMillis = base + idleMs + 5_000L,
+                lastWindowPackage = "",
+                currentPackage = "com.tencent.mm"
+            )
+        )
+        // 同包名在静默窗口内持续活跃 -> 不复位
+        assertFalse(
+            KairoAccessibilityService.shouldResetActiveWindowOnEvent(
+                lastWatchedEventAtMillis = base,
+                nowMillis = base + idleMs - 1_000L,
+                lastWindowPackage = "com.tencent.mm",
+                currentPackage = "com.tencent.mm"
+            )
+        )
+        // 同包名跨越静默窗口（例如期间退回桌面或本 App 被 packageNames 过滤未收到离场事件）-> 自动复位
+        assertTrue(
+            KairoAccessibilityService.shouldResetActiveWindowOnEvent(
+                lastWatchedEventAtMillis = base,
+                nowMillis = base + idleMs,
+                lastWindowPackage = "com.tencent.mm",
+                currentPackage = "com.tencent.mm"
+            )
+        )
+        // 切换至另一白名单包名 -> 立即复位旧包追踪
+        assertTrue(
+            KairoAccessibilityService.shouldResetActiveWindowOnEvent(
+                lastWatchedEventAtMillis = base,
+                nowMillis = base + 500L,
+                lastWindowPackage = "com.tencent.mm",
+                currentPackage = "com.eg.android.AlipayGphone"
+            )
+        )
+    }
 }

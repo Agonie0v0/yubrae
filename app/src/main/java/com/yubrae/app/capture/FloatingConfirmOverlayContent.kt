@@ -158,7 +158,7 @@ internal class FloatingEditorUiState(
     initialPreviewAmountMicros: Long,
     initialPreviewCurrency: String,
     initialPreviewRateMicros: Long,
-    initialExpanded: Boolean,
+    val initialExpanded: Boolean,
     initialRemainingSeconds: Int,
     initialAccounts: List<AccountEntity>,
     initialCategories: List<CategoryEntity>,
@@ -1430,21 +1430,29 @@ private fun FloatingMainEditorBody(
 
         // 已选标签回显一行
         AnimatedVisibility(visible = selectedTags.isNotEmpty()) {
-            val colorMap = remember(state.availableTags) {
-                state.availableTags.associate { it.name to it.colorHex }
-            }
-            val iconMap = remember(state.availableTags) {
-                state.availableTags.associate { it.name to it.icon }
+            val tagEntityMap = remember(state.availableTags) {
+                state.availableTags.associateBy { it.name.trim() }
             }
             LazyRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 items(selectedTags, key = { "ov_sel_tag_$it" }) { tagName ->
+                    val normalizedName = tagName.trim()
+                    val entity = tagEntityMap[normalizedName]
+                    val suggested = if (entity == null || entity.icon.isBlank()) {
+                        RecordUsageRanker.suggestTagStyle(normalizedName)
+                    } else {
+                        null
+                    }
+                    val resolvedColor = entity?.colorHex ?: suggested?.second
+                        ?: RecordUsageRanker.stableFallbackColorHex(normalizedName)
+                    val resolvedIcon = entity?.icon?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: suggested?.first.orEmpty()
                     TagBadgeChip(
                         name = tagName,
-                        colorHex = colorMap[tagName] ?: RecordUsageRanker.stableFallbackColorHex(tagName),
+                        colorHex = resolvedColor,
                         selected = true,
                         compact = true,
                         onClick = { onNavigate(OverlaySubPage.TAGS) },
-                        iconKey = iconMap[tagName].orEmpty()
+                        iconKey = resolvedIcon
                     )
                 }
             }
