@@ -111,7 +111,7 @@
             android:name=".capture.CaptureNotificationActionReceiver"
             android:exported="false" />
 
-        <!-- 6. URI Scheme 外部记账入口：yubrae://addbill?...（向后兼容 kairoledger://） -->
+        <!-- 6. URI Scheme 外部记账入口：yubrae://addbill?...（兼容 kairoledger://、autoaccounting://、qianji://） -->
         <activity
             android:name=".capture.AutoAccountingSchemeActivity"
             android:excludeFromRecents="true"
@@ -133,6 +133,40 @@
                 <data
                     android:host="record"
                     android:scheme="kairoledger" />
+            </intent-filter>
+            <!-- 兼容第三方 AutoAccounting / LSPosed 自动记账推送 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="addbill"
+                    android:scheme="autoaccounting" />
+                <data
+                    android:host="record"
+                    android:scheme="autoaccounting" />
+                <data
+                    android:host="bill"
+                    android:scheme="autoaccounting" />
+            </intent-filter>
+            <!-- 兼容钱迹标准外部协议：qianji://publicapi/addbill?... -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="publicapi"
+                    android:pathPrefix="/addbill"
+                    android:scheme="qianji" />
+            </intent-filter>
+            <!-- 兼容钱迹简写兜底：qianji://addbill?... -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="addbill"
+                    android:scheme="qianji" />
             </intent-filter>
         </activity>
 

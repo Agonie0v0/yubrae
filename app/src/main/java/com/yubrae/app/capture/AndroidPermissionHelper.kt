@@ -17,6 +17,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -38,7 +39,7 @@ object AndroidPermissionHelper {
 
     private const val ROOT_PROBE_PREFS_NAME = "yubrae_root_probe"
     private const val KEY_ROOT_PROBE_AUTHORIZED = "root_probe_authorized"
-    internal const val ROOT_PROBE_CACHE_TTL_NANOS = 2_500_000_000L
+    internal const val ROOT_PROBE_CACHE_TTL_NANOS = 60_000_000_000L
 
     private val SU_PATHS = listOf(
         "/system/bin/su",
@@ -392,6 +393,12 @@ object AndroidPermissionHelper {
                 null
             }
 
+            val a11yEnabledBefore = isAccessibilityServiceEnabled(appContext)
+            val forceToggleAccessibility = a11yEnabledBefore && !isAccessibilityServiceRunning(appContext)
+            val forceToggleNotificationListener = runCatching {
+                NotificationManagerCompat.getEnabledListenerPackages(appContext).contains(pkg)
+            }.getOrDefault(false)
+
             val grantScript = buildRootGrantScript(
                 pkg = pkg,
                 uid = uid,
@@ -401,7 +408,9 @@ object AndroidPermissionHelper {
                 quotedAccessibility = quotedAccessibility,
                 isXiaomiRom = romInfo.isXiaomiFamily,
                 updatedImmobulus = updatedImmobulus,
-                quotedNotificationListeners = quotedNotificationListeners
+                quotedNotificationListeners = quotedNotificationListeners,
+                forceToggleAccessibility = forceToggleAccessibility,
+                forceToggleNotificationListener = forceToggleNotificationListener
             )
             val probeScript = buildRootProbeScript(
                 packageName = pkg,
@@ -410,16 +419,22 @@ object AndroidPermissionHelper {
             )
             val combinedScript = "$grantScript ; $probeScript ; true"
 
-            val process = ProcessBuilder("su", "-c", combinedScript)
-                .redirectErrorStream(true)
-                .start()
+            val process = try {
+                ProcessBuilder("su", "-c", combinedScript)
+                    .redirectErrorStream(true)
+                    .start()
+            } catch (e: IOException) {
+                setRootProbeAuthorized(appContext, false)
+                clearCachedRootProbe()
+                throw IllegalStateException(formatRootFailureMessage(null, null, e), e)
+            }
 
             val finished = process.waitFor(15, TimeUnit.SECONDS)
             if (!finished) {
                 process.destroyForcibly()
                 setRootProbeAuthorized(appContext, false)
                 clearCachedRootProbe()
-                throw IllegalStateException("执行 su 命令超时，请检查 Root 授权管理器弹窗")
+                throw IllegalStateException("执行 su 命令超时，请检查 Magisk / KernelSU / APatch Root 授权弹窗")
             }
 
             val output = process.inputStream.bufferedReader().use { it.readText() }.trim()
@@ -428,7 +443,7 @@ object AndroidPermissionHelper {
             if ((exitCode != 0 && !output.contains("__KAIRO_ROOT_OK__")) || !parsedRootGranted) {
                 setRootProbeAuthorized(appContext, false)
                 clearCachedRootProbe()
-                throw IllegalStateException("Root 授权被拒绝或失败 (code=$exitCode): ${output.take(160)}")
+                throw IllegalStateException(formatRootFailureMessage(exitCode, output, null))
             }
 
             val bgControl = if (romInfo.isXiaomiFamily) {
@@ -444,12 +459,17 @@ object AndroidPermissionHelper {
             setRootProbeAuthorized(appContext, true)
             updateCachedRootProbe(pkg, romInfo.isXiaomiFamily, userId, grantProbeResult)
 
-            delay(300)
+            delay(600)
             val report = inspectPermissions(appContext)
             val modeLabel = if (romInfo.isXiaomiFamily) {
                 "${romInfo.family.displayName} Root 授权已执行"
             } else {
                 "通用 Android Root 授权已执行（${romInfo.family.displayName}）"
+            }
+            val a11yStatusText = when {
+                report.accessibilityServiceEnabled && report.accessibilityServiceRunning -> "运行中"
+                report.accessibilityServiceEnabled -> "已开待绑定"
+                else -> "未生效"
             }
             buildString {
                 append(modeLabel).append("：")
@@ -457,7 +477,7 @@ object AndroidPermissionHelper {
                 append("，电池白名单=").append(if (report.ignoringBatteryOptimizations) "已放行" else "未生效")
                 append("，短信=").append(if (report.smsPermissionGranted) "已授权" else "未生效")
                 append("，悬浮窗=").append(if (report.overlayPermissionGranted) "已授权" else "未生效")
-                append("，无障碍=").append(if (report.accessibilityServiceEnabled) "已开启" else "未生效")
+                append("，无障碍=").append(a11yStatusText)
             }
         }
     }
@@ -471,7 +491,9 @@ object AndroidPermissionHelper {
         quotedAccessibility: String,
         isXiaomiRom: Boolean,
         updatedImmobulus: String?,
-        quotedNotificationListeners: String? = null
+        quotedNotificationListeners: String? = null,
+        forceToggleAccessibility: Boolean = false,
+        forceToggleNotificationListener: Boolean = false
     ): String = buildString {
         val userFlag = if (userId > 0) " --user $userId" else ""
         val appOpsUserFlag = if (userId > 0) "--user $userId " else ""
@@ -543,6 +565,7 @@ object AndroidPermissionHelper {
             if (isXiaomiRom) {
                 add("10005")
                 add("10008")
+                add("10020")
                 add("10021")
             }
         }
@@ -557,8 +580,15 @@ object AndroidPermissionHelper {
             append("[ -w \"\$_CF\" ] && printf '0\\n' > \"\$_CF\" 2>/dev/null; done ; ")
         }
 
-        // 5. 最后启用通知监听与无障碍服务（多用户与 API 26-27 兼容，且在单次 su 内无损保留已有服务）
+        // 5. 最后启用通知监听与无障碍服务（多用户与 API 26-27 兼容，且在单次 su 内无损保留已有服务；按需先移后加触发重绑）
         if (sdkInt >= Build.VERSION_CODES.P) {
+            if (forceToggleNotificationListener) {
+                append("cmd notification disallow_listener ").append(listenerComponent)
+                if (userId > 0) {
+                    append(' ').append(userId)
+                }
+                append(" 2>/dev/null ; (sleep 0.2 2>/dev/null || sleep 1) ; ")
+            }
             append("cmd notification allow_listener ").append(listenerComponent)
             if (userId > 0) {
                 append(' ').append(userId)
@@ -576,10 +606,29 @@ object AndroidPermissionHelper {
             append("_NL_CUR=$(settings get").append(userFlag)
                 .append(" secure enabled_notification_listeners 2>/dev/null | tr -d '\\r\\n') ; ")
             append("case \":\$_NL_CUR:\" in ")
-            if (listenerShort != null) {
-                append("*\":$listenerComponent:\"*|*\":$listenerShort:\"*) _NL_NEW=\"\$_NL_CUR\" ;; ")
+            val nlMatchPattern = if (listenerShort != null) {
+                "*\":$listenerComponent:\"*|*\":$listenerShort:\"*"
             } else {
-                append("*\":$listenerComponent:\"*) _NL_NEW=\"\$_NL_CUR\" ;; ")
+                "*\":$listenerComponent:\"*"
+            }
+            if (forceToggleNotificationListener) {
+                val nlExcludeCase = if (listenerShort != null) {
+                    "\"\"|\"null\"|\"$listenerComponent\"|\"$listenerShort\""
+                } else {
+                    "\"\"|\"null\"|\"$listenerComponent\""
+                }
+                append(nlMatchPattern).append(") ")
+                append("_NL_WITHOUT=\"\" ; _OLD_IFS=\"\$IFS\" ; IFS=\":\" ; ")
+                append("for _SVC in \$_NL_CUR; do ")
+                append("case \"\$_SVC\" in ").append(nlExcludeCase).append(") ;; ")
+                append("*) if [ -z \"\$_NL_WITHOUT\" ]; then _NL_WITHOUT=\"\$_SVC\"; else _NL_WITHOUT=\"\${_NL_WITHOUT}:\$_SVC\"; fi ;; ")
+                append("esac ; done ; IFS=\"\$_OLD_IFS\" ; ")
+                append("settings put").append(userFlag)
+                    .append(" secure enabled_notification_listeners \"\$_NL_WITHOUT\" ; ")
+                append("(sleep 0.2 2>/dev/null || sleep 1) ; ")
+                append("if [ -z \"\$_NL_WITHOUT\" ]; then _NL_NEW=\"$listenerComponent\"; else _NL_NEW=\"\${_NL_WITHOUT}:$listenerComponent\"; fi ;; ")
+            } else {
+                append(nlMatchPattern).append(") _NL_NEW=\"\$_NL_CUR\" ;; ")
             }
             append("\"::\"|\":null:\"|\":::\") _NL_NEW=").append(listenerFallback).append(" ;; ")
             append("*) _NL_NEW=\"\${_NL_CUR%:}:$listenerComponent\" ;; ")
@@ -593,7 +642,20 @@ object AndroidPermissionHelper {
         append("_A11Y_CUR=$(settings get").append(userFlag)
             .append(" secure enabled_accessibility_services 2>/dev/null | tr -d '\\r\\n') ; ")
         append("case \":\$_A11Y_CUR:\" in ")
-        append("*\":$a11yFull:\"*|*\":$a11yShort:\"*) _A11Y_NEW=\"\$_A11Y_CUR\" ;; ")
+        if (forceToggleAccessibility) {
+            append("*\":$a11yFull:\"*|*\":$a11yShort:\"*) ")
+            append("_A11Y_WITHOUT=\"\" ; _OLD_IFS=\"\$IFS\" ; IFS=\":\" ; ")
+            append("for _SVC in \$_A11Y_CUR; do ")
+            append("case \"\$_SVC\" in \"\"|\"null\"|\"$a11yFull\"|\"$a11yShort\") ;; ")
+            append("*) if [ -z \"\$_A11Y_WITHOUT\" ]; then _A11Y_WITHOUT=\"\$_SVC\"; else _A11Y_WITHOUT=\"\${_A11Y_WITHOUT}:\$_SVC\"; fi ;; ")
+            append("esac ; done ; IFS=\"\$_OLD_IFS\" ; ")
+            append("settings put").append(userFlag)
+                .append(" secure enabled_accessibility_services \"\$_A11Y_WITHOUT\" ; ")
+            append("(sleep 0.2 2>/dev/null || sleep 1) ; ")
+            append("if [ -z \"\$_A11Y_WITHOUT\" ]; then _A11Y_NEW=\"$a11yFull\"; else _A11Y_NEW=\"\${_A11Y_WITHOUT}:$a11yFull\"; fi ;; ")
+        } else {
+            append("*\":$a11yFull:\"*|*\":$a11yShort:\"*) _A11Y_NEW=\"\$_A11Y_CUR\" ;; ")
+        }
         append("\"::\"|\":null:\"|\":::\") _A11Y_NEW=").append(quotedAccessibility).append(" ;; ")
         append("*) _A11Y_NEW=\"\${_A11Y_CUR%:}:$a11yFull\" ;; ")
         append("esac ; ")
@@ -676,8 +738,51 @@ object AndroidPermissionHelper {
         }
     }
 
+    fun invalidateRootProbeCache() {
+        clearCachedRootProbe()
+    }
+
     internal fun clearCachedRootProbe() {
         cachedRootProbe = null
+    }
+
+    internal fun formatRootFailureMessage(
+        exitCode: Int?,
+        rawOutput: String?,
+        error: Throwable?
+    ): String {
+        val cleanOutput = rawOutput?.trim().orEmpty()
+        val errorText = error?.message?.trim().orEmpty()
+        val combined = "$cleanOutput $errorText"
+
+        val isMissingSu = error is IOException &&
+            (
+                errorText.contains("No such file", ignoreCase = true) ||
+                    errorText.contains("Cannot run program", ignoreCase = true) ||
+                    errorText.contains("not found", ignoreCase = true)
+                ) ||
+            cleanOutput.contains("No such file", ignoreCase = true) ||
+            cleanOutput.contains("not found", ignoreCase = true)
+        if (isMissingSu) {
+            return "未检测到可用的 su 命令。若使用 KernelSU / APatch 或已开启 Magisk 隐藏，请先在 Root 管理器中为「余白」手动授予超级用户权限后再重试"
+        }
+
+        val isDenied = combined.contains("Permission denied", ignoreCase = true) ||
+            combined.contains("denied", ignoreCase = true) ||
+            combined.contains("rejected", ignoreCase = true) ||
+            combined.contains("not allowed", ignoreCase = true) ||
+            combined.contains("EACCES", ignoreCase = true) ||
+            exitCode == 13 ||
+            exitCode == 255
+        if (isDenied) {
+            return "Root 授权被拒绝。请在 Magisk / KernelSU / APatch 管理器中为「余白」授予超级用户权限后再重试"
+        }
+
+        val codeSuffix = exitCode?.let { " (code=$it)" }.orEmpty()
+        val detailSuffix = cleanOutput.ifBlank { errorText }.take(120).let {
+            if (it.isNotBlank()) "：$it" else ""
+        }
+        return "Root 授权未生效$codeSuffix，请先在 Magisk / KernelSU / APatch 管理器中为「余白」授予超级用户权限$detailSuffix"
     }
 
     private fun isRootProbeAuthorized(context: Context): Boolean = runCatching {

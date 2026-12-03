@@ -90,7 +90,11 @@ object DeviceRomProfile {
             vivoDisplayId.contains("Funtouch", ignoreCase = true) -> RomFamily.FUNTOUCH_OS
             vivoDisplayId.isNotEmpty() || vivoOsVer.isNotEmpty() ||
                 combinedVendor.contains("VIVO") || combinedVendor.contains("IQOO") -> {
-                if (vivoOsVer.toDoubleOrNull()?.let { it >= 12.0 } == true && combinedVendor.contains("VIVO")) {
+                val isVivoOrIqoo = combinedVendor.contains("VIVO") || combinedVendor.contains("IQOO")
+                val vivoMajor = vivoOsVer.toDoubleOrNull()
+                val isModernIqooFallback = combinedVendor.contains("IQOO") &&
+                    (vivoMajor == null || vivoMajor >= 12.0)
+                if ((vivoMajor != null && vivoMajor >= 12.0 && isVivoOrIqoo) || isModernIqooFallback) {
                     RomFamily.ORIGIN_OS
                 } else {
                     RomFamily.FUNTOUCH_OS
