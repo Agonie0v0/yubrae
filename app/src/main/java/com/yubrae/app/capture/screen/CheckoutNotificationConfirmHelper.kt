@@ -8,7 +8,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import java.util.Locale
 
 /**
- * Stage 1 收银台激活期的跨通道电商/外卖实时履约通知确认辅助工具（纯 JVM，无 android.* 依赖）。
+ * 结账激活期（Stage 1 收银台 / Stage 0 同包名有效金额）的电商/外卖实时履约通知确认辅助工具（纯 JVM，无 android.* 依赖）。
  * - 支持常规通知（title + content）与小米澎湃超级岛 `miui.focus.param` JSON 文本提取；
  * - 严格前置禁止词拦截，杜绝待付款/取消/退款/优惠券/推广误触记账。
  */
@@ -42,6 +42,8 @@ object CheckoutNotificationConfirmHelper {
         "淘宝闪购",
         "美团外卖",
         "饿了么",
+        "京东秒送",
+        "京东外卖",
         "餐盒",
         "打包费",
         "骑手",
@@ -139,6 +141,10 @@ object CheckoutNotificationConfirmHelper {
     private val SNAKE_CASE_ID_REGEX = Regex("^[a-zA-Z0-9]+_[a-zA-Z0-9_]+$")
     private val PACKAGE_OR_RES_ID_REGEX = Regex("^[a-z][a-z0-9_]*(?:\\.[a-z0-9_]+){2,}$")
     private val STATUS_OR_ETA_NOISE_REGEX = Regex("(?:\\d{1,2}:\\d{2}|预计.{0,12}送达)")
+    private val BRACKETED_ORDER_MERCHANT_REGEXES = listOf(
+        Regex("您?【([^【】]{2,40})】的?订单"),
+        Regex("您在【([^【】]{2,40})】")
+    )
 
     private val IGNORED_FOCUS_JSON_KEYS = setOf(
         "scene",
@@ -234,11 +240,17 @@ object CheckoutNotificationConfirmHelper {
         "美团外卖",
         "饿了么",
         "京东",
+        "京东商城",
+        "京东秒送",
+        "京东外卖",
+        "京东到家",
+        "京东小时达",
         "拼多多",
         "抖音",
         "抖音极速版",
         "支付宝",
-        "微信"
+        "微信",
+        "外卖"
     )
 
     private val NOTIFICATION_MERCHANT_BOILERPLATE_CUES = listOf(
@@ -279,12 +291,14 @@ object CheckoutNotificationConfirmHelper {
         notificationPackage: String,
         pending: PendingCheckoutContext
     ): Boolean {
-        if (!pending.isCashierStage) return false
         val notifPkgLower = notificationPackage.trim().lowercase(Locale.ROOT)
         if (notifPkgLower !in STAGE1_FULFILLMENT_PACKAGES) return false
 
         val pendingPkgLower = pending.sourcePackage.trim().lowercase(Locale.ROOT)
-        return pendingPkgLower == notifPkgLower || pendingPkgLower in INDEPENDENT_WALLET_PACKAGES
+        if (pending.isCashierStage) {
+            return pendingPkgLower == notifPkgLower || pendingPkgLower in INDEPENDENT_WALLET_PACKAGES
+        }
+        return pending.origAmountMicros > 0L && pendingPkgLower == notifPkgLower
     }
 
     fun extractHyperOsFocusTexts(rawFocusParam: String?): List<String> {
@@ -396,10 +410,11 @@ object CheckoutNotificationConfirmHelper {
         val takeoutHint = isTakeoutNotification(snapshot.packageName, lines)
         val parserSignal = parser.detectCheckoutCompletionSignal(snapshot)
         if (parserSignal != null) {
-            val cleanMerchantHint = if (isInvalidNotificationMerchantHint(parserSignal.merchantHint)) {
-                pickCleanNotificationMerchantHint(lines)
-            } else {
-                parserSignal.merchantHint.trim()
+            val bracketedMerchantHint = extractBracketedNotificationMerchantHint(lines)
+            val cleanMerchantHint = when {
+                bracketedMerchantHint.isNotEmpty() -> bracketedMerchantHint
+                isInvalidNotificationMerchantHint(parserSignal.merchantHint) -> pickCleanNotificationMerchantHint(lines)
+                else -> parserSignal.merchantHint.trim()
             }
             val cleanGoodsHint = if (isNotificationStatusOrEtaNoise(parserSignal.goodsHint)) {
                 ""
@@ -524,10 +539,28 @@ object CheckoutNotificationConfirmHelper {
         return NOTIFICATION_MERCHANT_BOILERPLATE_CUES.any { trimmed.contains(it) }
     }
 
+    private fun extractBracketedNotificationMerchantHint(lines: List<String>): String {
+        for (regex in BRACKETED_ORDER_MERCHANT_REGEXES) {
+            for (rawLine in lines) {
+                val line = rawLine.trim()
+                if (line.isEmpty()) continue
+                for (match in regex.findAll(line)) {
+                    val candidate = match.groupValues.getOrNull(1)?.trim().orEmpty()
+                    if (candidate.length !in 2..40) continue
+                    if (isInvalidNotificationMerchantHint(candidate)) continue
+                    return candidate
+                }
+            }
+        }
+        return ""
+    }
+
     private fun pickCleanNotificationMerchantHint(lines: List<String>): String {
+        val bracketed = extractBracketedNotificationMerchantHint(lines)
+        if (bracketed.isNotEmpty()) return bracketed
         for (rawLine in lines) {
             val line = rawLine.trim()
-            if (line.length !in 2..36) continue
+            if (line.length !in 2..40) continue
             if (isInvalidNotificationMerchantHint(line)) continue
             return line
         }

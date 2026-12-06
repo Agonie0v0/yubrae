@@ -455,7 +455,7 @@ class CheckoutSessionTrackerTest {
             assertNull(tracker.consumeIfConfirmed(lateSnapshot, signal, parser, aliases, accounts, categories))
         }
 
-        // 4. 无 Stage 1 的免密 Stage 0：35 秒内且强信号放行；弱信号或超 35 秒均拦截
+        // 4. 无 Stage 1 的免密 Stage 0：60 秒内且强信号放行；弱信号或超 60 秒均拦截
         run {
             val tracker = CheckoutSessionTracker()
             val stage0 = PendingCheckoutContext(
@@ -480,23 +480,24 @@ class CheckoutSessionTrackerTest {
             assertFalse(weakSignal.isStrongPaidSignal)
             assertNull(tracker.consumeIfConfirmed(weakSnapshot, weakSignal, parser, aliases, accounts, categories))
 
-            // 超过 35 秒但未到 60 秒：不满足免密直接确认窗口（35s）
-            val lateStrongSnapshot = ScreenSnapshot(
+            // 60 秒内（如 45 秒）+ 明确支付成功强信号 -> 正常免密确认
+            val timelyStrongSnapshot = ScreenSnapshot(
                 packageName = "com.taobao.taobao",
                 className = "PaySuccessActivity",
                 texts = listOf("支付成功", "查看订单", "返回首页"),
-                capturedAtMillis = baseTime + 35_001L
+                capturedAtMillis = baseTime + 45_000L
             )
-            val strongSignal = parser.detectCheckoutCompletionSignal(lateStrongSnapshot)!!
-            assertNull(tracker.consumeIfConfirmed(lateStrongSnapshot, strongSignal, parser, aliases, accounts, categories))
-
-            // 35 秒内 + 明确支付成功强信号 -> 正常免密确认
-            val timelyStrongSnapshot = lateStrongSnapshot.copy(capturedAtMillis = baseTime + 8_000L)
+            val strongSignal = parser.detectCheckoutCompletionSignal(timelyStrongSnapshot)!!
             val outcome = tracker.consumeIfConfirmed(timelyStrongSnapshot, strongSignal, parser, aliases, accounts, categories)
             assertNotNull(outcome)
             assertEquals("书亦烧仙草(蔡家店)", outcome!!.draft!!.merchant)
             assertEquals("外卖", outcome.draft!!.categoryName)
             assertEquals(MoneyAmount.parseToMicros("12.66"), outcome.draft!!.origAmountMicros)
+
+            // 超过 60 秒：超出 Stage 0 免密直接确认窗口（60s）
+            val expiredTracker = CheckoutSessionTracker().apply { recordCheckout(stage0) }
+            val expiredStrongSnapshot = timelyStrongSnapshot.copy(capturedAtMillis = baseTime + 60_001L)
+            assertNull(expiredTracker.consumeIfConfirmed(expiredStrongSnapshot, strongSignal, parser, aliases, accounts, categories))
         }
     }
 
@@ -1414,7 +1415,7 @@ class CheckoutSessionTrackerTest {
     fun blocksInactiveStage1AndForbiddenFulfillmentNotifications() {
         val baseTime = 1_732_910_000_000L
 
-        // 1. Stage 0（非收银台）不放行通知确认
+        // 1. Stage 0（非收银台）仅允许同包名且有明确正金额放行，零金额或跨包名必须拦截
         val stage0Only = PendingCheckoutContext(
             sourcePackage = "com.taobao.taobao",
             merchant = "书亦烧仙草(蔡家店)",
@@ -1423,7 +1424,14 @@ class CheckoutSessionTrackerTest {
             capturedAtMillis = baseTime,
             isCashierStage = false
         )
-        assertFalse(CheckoutNotificationConfirmHelper.isEligibleStage1FulfillmentPackage("com.taobao.taobao", stage0Only))
+        assertTrue(CheckoutNotificationConfirmHelper.isEligibleStage1FulfillmentPackage("com.taobao.taobao", stage0Only))
+        assertFalse(
+            CheckoutNotificationConfirmHelper.isEligibleStage1FulfillmentPackage(
+                "com.taobao.taobao",
+                stage0Only.copy(origAmountMicros = 0L)
+            )
+        )
+        assertFalse(CheckoutNotificationConfirmHelper.isEligibleStage1FulfillmentPackage("com.jingdong.app.mall", stage0Only))
 
         // 2. Stage 1 超过 35s 非激活期 -> 不得消费
         val tracker = CheckoutSessionTracker()
@@ -1962,6 +1970,252 @@ class CheckoutSessionTrackerTest {
             assertEquals(MoneyAmount.parseToMicros("49.90"), outcome!!.draft!!.origAmountMicros)
             assertEquals("三只松鼠官方旗舰店", outcome.draft!!.merchant)
             assertTrue("Expected tag 抖音, got ${outcome.draft!!.tags}", outcome.draft!!.tags.contains("抖音"))
+        }
+    }
+
+    @Test
+    fun confirmsJdMiaosongStage0Within45sViaRealRiderAcceptedNotificationAndExtractsStoreName() {
+        val baseTime = 1_732_960_000_000L
+        val tracker = CheckoutSessionTracker()
+
+        val stage0 = PendingCheckoutContext(
+            sourcePackage = "com.jingdong.app.mall",
+            merchant = "京东",
+            origAmountMicros = MoneyAmount.parseToMicros("17.40")!!,
+            paymentMethodText = "京东E卡",
+            isTakeout = false,
+            capturedAtMillis = baseTime,
+            isCashierStage = false
+        )
+        tracker.recordCheckout(stage0)
+
+        val confirmTime = baseTime + 45_000L
+        val pending = tracker.peekActivePendingCheckout(confirmTime)
+        assertNotNull(pending)
+        assertTrue(CheckoutNotificationConfirmHelper.isEligibleStage1FulfillmentPackage("com.jingdong.app.mall", pending!!))
+
+        val confirmSnapshot = CheckoutNotificationConfirmHelper.buildFulfillmentConfirmationSnapshot(
+            pkg = "com.jingdong.app.mall",
+            title = "骑手已接单",
+            content = "您【每味每客·麻辣烫（冒菜·两江名居店）】的订单，骑手已接单，正在全力赶往商家，感谢您的等待，最新预计送达时间为...",
+            focusTexts = emptyList(),
+            timestampMillis = confirmTime
+        )
+        assertNotNull(confirmSnapshot)
+
+        val signal = CheckoutNotificationConfirmHelper.resolveNotificationCompletionSignal(confirmSnapshot!!, parser)
+        assertNotNull(signal)
+        assertEquals("每味每客·麻辣烫（冒菜·两江名居店）", signal!!.merchantHint)
+        assertTrue(signal.isTakeout)
+        assertTrue(signal.isStrongPaidSignal)
+        assertEquals(ScreenPageKind.ORDER_DETAIL, signal.pageKind)
+
+        val outcome = tracker.consumeIfConfirmed(confirmSnapshot, signal, parser, aliases, accounts, categories)
+        assertNotNull(outcome)
+        val draft = outcome!!.draft!!
+        assertEquals(TransactionType.EXPENSE, draft.type)
+        assertEquals(MoneyAmount.parseToMicros("17.40"), draft.origAmountMicros)
+        assertEquals("每味每客·麻辣烫（冒菜·两江名居店）", draft.merchant)
+        assertEquals("外卖", draft.categoryName)
+        assertTrue("Expected tag 京东, got ${draft.tags}", draft.tags.contains("京东"))
+        assertEquals("SCREEN_CHECKOUT_CONFIRMED", draft.parserUsed)
+        assertFalse(tracker.hasActivePendingCheckout(confirmTime + 500L))
+
+        // 验证「京东秒送 / 京东外卖」关键词外卖识别与「您在【门店名】」及非法括号过滤
+        val miaosongSnap = CheckoutNotificationConfirmHelper.buildFulfillmentConfirmationSnapshot(
+            pkg = "com.jingdong.app.mall",
+            title = "京东秒送",
+            content = "您在【每味每客·麻辣烫（冒菜·两江名居店）】下单成功",
+            focusTexts = emptyList(),
+            timestampMillis = baseTime + 10_000L
+        )!!
+        val miaosongSignal = CheckoutNotificationConfirmHelper.resolveNotificationCompletionSignal(miaosongSnap, parser)!!
+        assertEquals("每味每客·麻辣烫（冒菜·两江名居店）", miaosongSignal.merchantHint)
+        assertTrue(miaosongSignal.isTakeout)
+
+        val pureDigitBracketSnap = CheckoutNotificationConfirmHelper.buildFulfillmentConfirmationSnapshot(
+            pkg = "com.jingdong.app.mall",
+            title = "京东外卖",
+            content = "您【123456】的订单，下单成功",
+            focusTexts = emptyList(),
+            timestampMillis = baseTime + 12_000L
+        )!!
+        val pureDigitSignal = CheckoutNotificationConfirmHelper.resolveNotificationCompletionSignal(pureDigitBracketSnap, parser)!!
+        assertEquals("", pureDigitSignal.merchantHint)
+        assertTrue(pureDigitSignal.isTakeout)
+
+        val genericPlatformBracketSnap = CheckoutNotificationConfirmHelper.buildFulfillmentConfirmationSnapshot(
+            pkg = "com.jingdong.app.mall",
+            title = "京东秒送",
+            content = "您【京东秒送】的订单，下单成功",
+            focusTexts = emptyList(),
+            timestampMillis = baseTime + 14_000L
+        )!!
+        val genericPlatformSignal = CheckoutNotificationConfirmHelper.resolveNotificationCompletionSignal(genericPlatformBracketSnap, parser)!!
+        assertEquals("", genericPlatformSignal.merchantHint)
+        assertTrue(genericPlatformSignal.isTakeout)
+    }
+
+    @Test
+    fun blocksStage0FulfillmentNotificationOnZeroAmountCrossPackageOrWeakSignal() {
+        val baseTime = 1_732_970_000_000L
+
+        val stage0ZeroAmount = PendingCheckoutContext(
+            sourcePackage = "com.jingdong.app.mall",
+            merchant = "每味每客·麻辣烫",
+            origAmountMicros = 0L,
+            paymentMethodText = "京东E卡",
+            isTakeout = true,
+            capturedAtMillis = baseTime,
+            isCashierStage = false
+        )
+        assertFalse(
+            CheckoutNotificationConfirmHelper.isEligibleStage1FulfillmentPackage(
+                "com.jingdong.app.mall",
+                stage0ZeroAmount
+            )
+        )
+
+        val stage0Taobao = PendingCheckoutContext(
+            sourcePackage = "com.taobao.taobao",
+            merchant = "书亦烧仙草(蔡家店)",
+            origAmountMicros = MoneyAmount.parseToMicros("17.40")!!,
+            isTakeout = true,
+            capturedAtMillis = baseTime,
+            isCashierStage = false
+        )
+        assertFalse(
+            CheckoutNotificationConfirmHelper.isEligibleStage1FulfillmentPackage(
+                "com.jingdong.app.mall",
+                stage0Taobao
+            )
+        )
+
+        val stage0Wallet = PendingCheckoutContext(
+            sourcePackage = "com.eg.android.AlipayGphone",
+            merchant = "京东",
+            origAmountMicros = MoneyAmount.parseToMicros("17.40")!!,
+            isTakeout = false,
+            capturedAtMillis = baseTime,
+            isCashierStage = false
+        )
+        assertFalse(
+            CheckoutNotificationConfirmHelper.isEligibleStage1FulfillmentPackage(
+                "com.jingdong.app.mall",
+                stage0Wallet
+            )
+        )
+
+        val tracker = CheckoutSessionTracker()
+        val stage0Jd = PendingCheckoutContext(
+            sourcePackage = "com.jingdong.app.mall",
+            merchant = "每味每客·麻辣烫",
+            origAmountMicros = MoneyAmount.parseToMicros("17.40")!!,
+            paymentMethodText = "京东E卡",
+            isTakeout = true,
+            capturedAtMillis = baseTime,
+            isCashierStage = false
+        )
+        tracker.recordCheckout(stage0Jd)
+        val weakSignal = CheckoutCompletionSignal(
+            pageKind = ScreenPageKind.ORDER_DETAIL,
+            merchantHint = "每味每客·麻辣烫",
+            isTakeout = true,
+            summaryText = "查看订单",
+            isStrongPaidSignal = false
+        )
+        val weakSnap = ScreenSnapshot(
+            packageName = "com.jingdong.app.mall",
+            className = "NotificationFulfillment",
+            texts = listOf("查看订单"),
+            capturedAtMillis = baseTime + 10_000L
+        )
+        assertNull(tracker.consumeIfConfirmed(weakSnap, weakSignal, parser, aliases, accounts, categories))
+    }
+
+    @Test
+    fun protectsRealStoreNameFromJdPaymentInstrumentMerchants() {
+        val baseTime = 1_732_980_000_000L
+        val amount = MoneyAmount.parseToMicros("17.40")!!
+        val instruments = listOf("京东E卡", "京东白条", "京东礼品卡", "礼品卡", "京东小金库", "先享后付")
+
+        // 1. Stage 0 真实门店名绝不被后续 Stage 0 或 Stage 1 中的付款工具名覆盖
+        val tracker = CheckoutSessionTracker()
+        tracker.recordCheckout(
+            PendingCheckoutContext(
+                sourcePackage = "com.jingdong.app.mall",
+                merchant = "每味每客·麻辣烫",
+                origAmountMicros = amount,
+                isTakeout = true,
+                capturedAtMillis = baseTime,
+                isCashierStage = false
+            )
+        )
+        instruments.forEachIndexed { idx, instrument ->
+            tracker.recordCheckout(
+                PendingCheckoutContext(
+                    sourcePackage = "com.jingdong.app.mall",
+                    merchant = instrument,
+                    origAmountMicros = amount,
+                    paymentMethodText = instrument,
+                    capturedAtMillis = baseTime + (idx + 1) * 1_000L,
+                    isCashierStage = false
+                )
+            )
+            assertEquals(
+                "Stage 0 instrument $instrument overwrote real merchant",
+                "每味每客·麻辣烫",
+                tracker.peekActivePendingCheckout(baseTime + (idx + 1) * 1_000L + 100L)!!.merchant
+            )
+        }
+
+        for (instrument in listOf("京东E卡", "京东白条")) {
+            val stage1Tracker = CheckoutSessionTracker()
+            stage1Tracker.recordCheckout(
+                PendingCheckoutContext(
+                    sourcePackage = "com.jingdong.app.mall",
+                    merchant = "每味每客·麻辣烫",
+                    origAmountMicros = amount,
+                    isTakeout = true,
+                    capturedAtMillis = baseTime,
+                    isCashierStage = false
+                )
+            )
+            stage1Tracker.recordCheckout(
+                PendingCheckoutContext(
+                    sourcePackage = "com.jingdong.app.mall",
+                    merchant = instrument,
+                    origAmountMicros = amount,
+                    paymentMethodText = instrument,
+                    capturedAtMillis = baseTime + 3_000L,
+                    isCashierStage = true
+                )
+            )
+            assertEquals(
+                "Stage 1 instrument $instrument overwrote real merchant",
+                "每味每客·麻辣烫",
+                stage1Tracker.peekActivePendingCheckout(baseTime + 3_500L)!!.merchant
+            )
+        }
+
+        // 2. 独立出现的付款工具名应被清洗为空，避免直接作为商户落账
+        for (instrument in instruments) {
+            val standaloneTracker = CheckoutSessionTracker()
+            standaloneTracker.recordCheckout(
+                PendingCheckoutContext(
+                    sourcePackage = "com.jingdong.app.mall",
+                    merchant = instrument,
+                    origAmountMicros = amount,
+                    paymentMethodText = instrument,
+                    capturedAtMillis = baseTime,
+                    isCashierStage = false
+                )
+            )
+            assertEquals(
+                "Standalone payment instrument $instrument should be sanitized",
+                "",
+                standaloneTracker.peekActivePendingCheckout(baseTime + 500L)!!.merchant
+            )
         }
     }
 }
