@@ -26,7 +26,7 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * 通知栏自动记账监听服务：
  * 监听微信、支付宝、云闪付、主流中资/外资银行、Wise/Revolut/PayPal/Play Store 等动账通知，
- * 并在 Stage 1 收银台激活期内支持电商/外卖常驻实时通知与澎湃超级岛履约确认；
+ * 并在 Stage 0/Stage 1 结账激活期内支持电商/外卖常驻实时通知与澎湃超级岛履约确认；
  * 过滤自身包名、非候选常驻通知、摘要通知及微信群聊/普通聊天通知。
  */
 class KairoNotificationListenerService : NotificationListenerService() {
@@ -201,12 +201,13 @@ class KairoNotificationListenerService : NotificationListenerService() {
                     }.distinct(),
                     capturedAtMillis = timestamp
                 )
+                val stageLabel = if (pending.isCashierStage) "Stage1" else "Stage0"
                 val diagOutcome = ScreenParseOutcome(
                     pageKind = ScreenPageKind.UNKNOWN,
                     draft = null,
                     summaryText = diagSummary,
                     shouldFallbackToLlm = false,
-                    ignoredReason = "[diag-notif] Stage1激活期电商通知未命中履约确认词 | $diagSummary"
+                    ignoredReason = "[diag-notif] ${stageLabel}激活期电商通知未命中履约确认词 | $diagSummary"
                 )
                 orchestrator.handleScreenCapture(diagSnapshot, diagOutcome)
             }

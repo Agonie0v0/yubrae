@@ -9,7 +9,7 @@ import java.util.Locale
  * 纯 JVM、线程安全的「电商/外卖提交订单(Stage 0) -> 支付收银台(Stage 1) -> 支付/履约确认」内存状态机。
  * - Stage 0 有效期 60 秒（用于衔接 Stage 1 保留真实门店/商品/外卖标记）；
  * - Stage 1 收银台有效期 35 秒（用于衔接付款成功无金额闪帧或跳回淘宝查看订单/外卖进度首屏）；
- * - 无 Stage 1 的免密支付 Stage 0 直接确认有效期 35 秒且仅限明确已付/接单强信号；
+ * - 无 Stage 1 的免密支付 Stage 0 直接确认有效期 60 秒且仅限明确已付/接单强信号；
  * - 一旦用户取消支付退回待付款/失败页，或单帧解析已直接落账，或一次性消费完成，立即清空防止误触与重复记账。
  */
 class CheckoutSessionTracker {
@@ -154,7 +154,7 @@ class CheckoutSessionTracker {
                 return@synchronized null
             }
         } else {
-            // 无 Stage 1 的免密 Stage 0 仅在 35 秒内且收到明确已付/接单强信号时放行
+            // 无 Stage 1 的免密 Stage 0 仅在 60 秒内且收到明确已付/接单强信号时放行
             if (elapsed > STAGE0_DIRECT_CONFIRM_TTL_MILLIS || !signal.isStrongPaidSignal) {
                 return@synchronized null
             }
@@ -305,7 +305,9 @@ class CheckoutSessionTracker {
         val cleanIncoming = sanitizeCheckoutMerchant(incoming)
         if (cleanExisting.isBlank() || cleanIncoming.isBlank()) return true
         if (ScreenBillParser.isGenericCheckoutMerchant(cleanExisting) ||
-            ScreenBillParser.isGenericCheckoutMerchant(cleanIncoming)
+            ScreenBillParser.isGenericCheckoutMerchant(cleanIncoming) ||
+            PAYMENT_INSTRUMENT_MERCHANT_REGEX.matches(cleanExisting) ||
+            PAYMENT_INSTRUMENT_MERCHANT_REGEX.matches(cleanIncoming)
         ) {
             return true
         }
@@ -315,13 +317,14 @@ class CheckoutSessionTracker {
     companion object {
         const val STAGE0_TTL_MILLIS: Long = 60_000L
         const val STAGE1_TTL_MILLIS: Long = 35_000L
-        const val STAGE0_DIRECT_CONFIRM_TTL_MILLIS: Long = 35_000L
+        const val STAGE0_DIRECT_CONFIRM_TTL_MILLIS: Long = 60_000L
         private const val MAX_BACKWARD_CLOCK_SKEW_MILLIS: Long = 5_000L
 
         private val MEANINGLESS_CHECKOUT_MERCHANTS = setOf(
             "在线支付", "在线付款", "在线下单", "线上支付", "线上付款",
             "货到付款", "免密支付", "快捷支付", "扫码支付", "组合支付", "分期付款",
             "白条支付", "京东支付", "支付宝支付", "银行卡支付", "信用卡支付", "零钱支付", "余额支付",
+            "京东e卡", "京东礼品卡", "礼品卡", "京东白条", "京东小金库", "先享后付",
             "支付成功", "付款成功", "下单成功", "交易成功", "交易完成", "支付完成", "付款完成",
             "确认付款", "确认支付", "立即支付", "立即付款", "去支付", "去付款",
             "付款详情", "收银台", "待付款", "等待买家付款", "确认订单", "提交订单",
@@ -341,7 +344,8 @@ class CheckoutSessionTracker {
         )
 
         private val PAYMENT_INSTRUMENT_MERCHANT_REGEX = Regex(
-            "^(?:蚂蚁花呗|花呗支付|花呗|网商银行|余额宝|余利宝|支付宝余额|账户余额|微信零钱|零钱通|零钱|微众银行|(?:中国)?[\\u4e00-\\u9fa5]{2,8}银行)(?:储蓄卡|借记卡|信用卡|快捷支付|支付)?(?:\\s*[(（](?:尾号)?\\d{4}[)）])?$"
+            "^(?:蚂蚁花呗|花呗支付|花呗|网商银行|余额宝|余利宝|支付宝余额|账户余额|微信零钱|零钱通|零钱|微众银行|京东E卡|京东礼品卡|礼品卡|京东白条|京东小金库|先享后付|(?:中国)?[\\u4e00-\\u9fa5]{2,8}银行)(?:储蓄卡|借记卡|信用卡|快捷支付|支付)?(?:\\s*[(（](?:尾号)?\\d{4}[)）])?$",
+            RegexOption.IGNORE_CASE
         )
     }
 }
