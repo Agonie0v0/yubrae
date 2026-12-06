@@ -5781,4 +5781,478 @@ class ScreenBillParserTest {
         assertEquals(MoneyAmount.parseToMicros("198.00"), dianpingOutcome.draft?.origAmountMicros)
         assertTrue(TagTextCodec.parse(dianpingOutcome.draft!!.tags).contains("美团"))
     }
+
+    @Test
+    fun supportsJdECardFullAndMixedPaymentsMiaosongStage0AndAccountRouting() = runTest {
+        val (fullAliases, fullAccounts, fullCategories) = loadFullSeedCatalog()
+        val eCardAccount = AccountEntity(
+            id = 9101L,
+            name = "京东E卡",
+            groupType = "WALLET",
+            currencyCode = "CNY",
+            balanceMicros = 100_0000L,
+            archived = false
+        )
+        val giftCardAccount = AccountEntity(
+            id = 9102L,
+            name = "礼品卡",
+            groupType = "WALLET",
+            currencyCode = "CNY",
+            balanceMicros = 200_0000L,
+            archived = false
+        )
+        val baitiaoAccount = AccountEntity(
+            id = 9103L,
+            name = "京东白条",
+            groupType = "CREDIT",
+            currencyCode = "CNY",
+            balanceMicros = 0L,
+            archived = false
+        )
+        val xjkAccount = AccountEntity(
+            id = 9104L,
+            name = "京东小金库",
+            groupType = "WALLET",
+            currencyCode = "CNY",
+            balanceMicros = 500_0000L,
+            archived = false
+        )
+        val giftCardAlias = AccountAliasEntity(
+            id = 9201L,
+            accountId = giftCardAccount.id,
+            matchType = "KEYWORD",
+            pattern = "礼品卡",
+            priority = 90,
+            enabled = true
+        )
+
+        // 1. 京东秒送下单页 Stage 0 选京东E卡全额抵扣（含凑单区「加入购物车」不误杀）
+        val miaosongFullECardStage0 = ScreenSnapshot(
+            packageName = "com.jingdong.app.mall",
+            className = "com.jd.lib.settlement.SettlementActivity",
+            texts = listOf(
+                "京东秒送",
+                "每味每客·麻辣烫（冒菜·两江名居店） >",
+                "招牌麻辣烫单人套餐 x1",
+                "商品总价 ¥17.40",
+                "打包费 ¥1.00",
+                "配送费 ¥2.00",
+                "京东E卡 -¥17.40",
+                "在线支付¥0",
+                "0元下单",
+                "可口可乐 330ml",
+                "加入购物车"
+            ),
+            capturedAtMillis = 1_776_000_000_000L
+        )
+        val stage0Pending = parser.extractPendingCheckout(miaosongFullECardStage0)
+        assertNotNull(stage0Pending)
+        assertFalse(stage0Pending!!.isCashierStage)
+        assertEquals(MoneyAmount.parseToMicros("17.40"), stage0Pending.origAmountMicros)
+        assertEquals("京东E卡", stage0Pending.paymentMethodText)
+        assertEquals("京东E卡", stage0Pending.accountHint)
+        assertEquals(0L, stage0Pending.discountAmountMicros)
+        assertTrue(stage0Pending.isTakeout)
+        assertEquals("每味每客·麻辣烫（冒菜·两江名居店）", stage0Pending.merchant)
+
+        // 兼容多种储值礼品卡写法（全角￥、抵扣、已选1张、分行、E卡支付、无货币符号负号）
+        val eCardFormatVariants = listOf(
+            listOf("京东秒送", "确认下单", "每味每客·麻辣烫 >", "京东E卡 -￥17.40", "在线支付¥0"),
+            listOf("京东秒送", "使用E卡支付", "每味每客·麻辣烫 >", "京东E卡 抵扣¥17.40", "实付 ¥0.00"),
+            listOf("京东秒送", "立即下单", "每味每客·麻辣烫 >", "京东E卡", "已选1张，抵扣¥17.40", "应付 ¥0"),
+            listOf("京东秒送", "立即下单", "每味每客·麻辣烫 >", "E卡支付 ¥17.40", "在线支付¥0"),
+            listOf("京东秒送", "立即下单", "每味每客·麻辣烫 >", "京东E卡 -17.40", "合计 ¥0.00")
+        )
+        for ((idx, lines) in eCardFormatVariants.withIndex()) {
+            val variantPending = parser.extractPendingCheckout(
+                ScreenSnapshot(
+                    packageName = "com.jingdong.app.mall",
+                    className = "com.jd.lib.settlement.SettlementActivity",
+                    texts = lines
+                )
+            )
+            assertNotNull("Expected Stage 0 for variant #$idx", variantPending)
+            assertEquals("Amount mismatch for variant #$idx", MoneyAmount.parseToMicros("17.40"), variantPending!!.origAmountMicros)
+            assertEquals("PaymentMethod mismatch for variant #$idx", "京东E卡", variantPending.paymentMethodText)
+            assertEquals("Discount must be 0 for variant #$idx", 0L, variantPending.discountAmountMicros)
+            assertTrue("Takeout expected for variant #$idx", variantPending.isTakeout)
+        }
+
+        // 忽略非实扣文案（可用余额/剩余余额/无可用/未选/0张可用/¥0）
+        val nonDeductECardVariants = listOf(
+            listOf("京东E卡 可用余额 ¥100.00"),
+            listOf("京东E卡", "剩余余额 ¥82.60"),
+            listOf("京东E卡 无可用"),
+            listOf("京东E卡", "未选"),
+            listOf("京东E卡 0张可用"),
+            listOf("京东E卡 ¥0")
+        )
+        for ((idx, eCardLines) in nonDeductECardVariants.withIndex()) {
+            val pendingNonDeduct = parser.extractPendingCheckout(
+                ScreenSnapshot(
+                    packageName = "com.jingdong.app.mall",
+                    className = "com.jd.lib.settlement.SettlementActivity",
+                    texts = listOf("京东外卖", "确认订单", "每味每客·麻辣烫 >") + eCardLines + listOf("在线支付¥0", "0元下单")
+                )
+            )
+            assertNotNull("Expected Stage 0 shell for nonDeduct #$idx", pendingNonDeduct)
+            assertEquals("Non-deduction E-card #$idx must not fabricate amount", 0L, pendingNonDeduct!!.origAmountMicros)
+            assertEquals("Non-deduction E-card #$idx must not set paymentMethodText", "", pendingNonDeduct.paymentMethodText)
+        }
+
+        // 2. 京东混合支付保护：实付 ¥7.40 + 京东E卡 -¥10.00 -> 保持现金实付 7.40，且绝不把 E卡算成已优惠
+        val mixedPaymentStage0 = ScreenSnapshot(
+            packageName = "com.jingdong.app.mall",
+            className = "com.jd.lib.settlement.SettlementActivity",
+            texts = listOf(
+                "京东秒送",
+                "确认订单",
+                "每味每客·麻辣烫（冒菜·两江名居店） >",
+                "招牌麻辣烫单人套餐 x1",
+                "商品总价 ¥17.40",
+                "京东E卡 -¥10.00",
+                "实付 ¥7.40",
+                "立即下单"
+            )
+        )
+        val mixedPending = parser.extractPendingCheckout(mixedPaymentStage0)
+        assertNotNull(mixedPending)
+        assertEquals(MoneyAmount.parseToMicros("7.40"), mixedPending!!.origAmountMicros)
+        assertEquals(0L, mixedPending.discountAmountMicros)
+        assertEquals("", mixedPending.paymentMethodText)
+
+        // 混合支付订单详情同样保持现金实付 7.40
+        val mixedOrderDetail = ScreenSnapshot(
+            packageName = "com.jingdong.app.mall",
+            className = "com.jd.lib.ordercenter.detail.OrderDetailActivity",
+            texts = listOf(
+                "订单详情",
+                "已完成",
+                "京东秒送",
+                "每味每客·麻辣烫（冒菜·两江名居店） >",
+                "招牌麻辣烫单人套餐 x1",
+                "商品总价 ¥17.40",
+                "京东E卡 -¥10.00",
+                "实付款 ¥7.40",
+                "订单编号：20261206000011"
+            )
+        )
+        val mixedOrderOutcome = parser.parse(mixedOrderDetail, fullAliases, fullAccounts + eCardAccount, fullCategories)
+        assertEquals(ScreenPageKind.ORDER_DETAIL, mixedOrderOutcome.pageKind)
+        assertEquals(MoneyAmount.parseToMicros("7.40"), mixedOrderOutcome.draft!!.origAmountMicros)
+
+        // 3. 京东订单详情页全额 E卡支付（实付款 ¥0.00 + 礼品卡和领货码 -¥17.40 -> 17.40 / 京东E卡 / 外卖 / 京东标签）
+        val jdOrderDetailFullECard = ScreenSnapshot(
+            packageName = "com.jingdong.app.mall",
+            className = "com.jd.lib.ordercenter.detail.OrderDetailActivity",
+            texts = listOf(
+                "订单详情",
+                "已完成",
+                "京东秒送",
+                "每味每客·麻辣烫（冒菜·两江名居店） >",
+                "招牌麻辣烫单人套餐 x1",
+                "商品总价 ¥22.40",
+                "店铺优惠 -¥5.00",
+                "礼品卡和领货码 -¥17.40",
+                "实付款 ¥0.00",
+                "支付方式：在线支付",
+                "订单编号：20261206000022",
+                "下单时间：2026-12-06 12:30:00"
+            )
+        )
+        val orderDetailOutcome = parser.parse(
+            jdOrderDetailFullECard,
+            fullAliases,
+            fullAccounts + eCardAccount,
+            fullCategories
+        )
+        assertEquals(ScreenPageKind.ORDER_DETAIL, orderDetailOutcome.pageKind)
+        val orderDraft = orderDetailOutcome.draft
+        assertNotNull(orderDraft)
+        assertEquals(MoneyAmount.parseToMicros("17.40"), orderDraft!!.origAmountMicros)
+        assertEquals("每味每客·麻辣烫（冒菜·两江名居店）", orderDraft.merchant)
+        assertEquals("外卖", orderDraft.categoryName)
+        assertEquals("京东E卡", orderDraft.accountHint)
+        assertEquals(eCardAccount.id, orderDraft.accountId)
+        assertTrue(orderDraft.note.contains("京东E卡"))
+        assertFalse(orderDraft.note.contains("礼品卡和领货码"))
+        assertTrue(TagTextCodec.parse(orderDraft.tags).contains("京东"))
+
+        // 仅存在自建「礼品卡」账户/别名时也能正确路由
+        val giftCardRoutedOutcome = parser.parse(
+            jdOrderDetailFullECard,
+            fullAliases + giftCardAlias,
+            fullAccounts + giftCardAccount,
+            fullCategories
+        )
+        assertEquals(giftCardAccount.id, giftCardRoutedOutcome.draft!!.accountId)
+
+        // 京东白条 / 京东小金库 / 京东礼品卡付款方式识别与路由
+        val baitiaoOrder = ScreenSnapshot(
+            packageName = "com.jingdong.app.mall",
+            className = "com.jd.lib.ordercenter.detail.OrderDetailActivity",
+            texts = listOf(
+                "订单详情",
+                "已完成",
+                "京东自营旗舰店 >",
+                "绿联数据线 x1",
+                "实付款 ¥29.90",
+                "支付方式：京东白条",
+                "订单号：20261206000033"
+            )
+        )
+        val baitiaoDraft = parser.parse(baitiaoOrder, fullAliases, fullAccounts + baitiaoAccount, fullCategories).draft!!
+        assertEquals("京东白条", baitiaoDraft.accountHint)
+        assertEquals(baitiaoAccount.id, baitiaoDraft.accountId)
+
+        val xjkPaySuccess = ScreenSnapshot(
+            packageName = "com.jingdong.app.mall",
+            className = "com.jd.lib.pay.PaySuccessActivity",
+            texts = listOf("支付成功", "京东小金库", "¥68.00", "查看订单")
+        )
+        val xjkDraft = parser.parse(xjkPaySuccess, fullAliases, fullAccounts + xjkAccount, fullCategories).draft!!
+        assertEquals("京东小金库", xjkDraft.accountHint)
+        assertEquals(xjkAccount.id, xjkDraft.accountId)
+
+        // 防误放行：普通商品详情页（含立即购买+加入购物车）与购物车管理页仍严格拦截
+        val normalProductDetail = ScreenSnapshot(
+            packageName = "com.jingdong.app.mall",
+            className = "com.jd.lib.productdetail.SomeContainerActivity",
+            texts = listOf("每味每客麻辣烫自热锅", "配送费 ¥0", "立即下单", "加入购物车", "立即购买")
+        )
+        assertNull(parser.extractPendingCheckout(normalProductDetail))
+
+        val normalCartPage = ScreenSnapshot(
+            packageName = "com.jingdong.app.mall",
+            className = "com.jd.lib.cart.SomeContainerActivity",
+            texts = listOf("购物车", "全选", "管理", "合计 ¥17.40", "去结算", "立即下单")
+        )
+        assertNull(parser.extractPendingCheckout(normalCartPage))
+
+        // log.txt 第 6-50 行真实京东支付方式选择弹窗（含「先享后付0元下单，体验满意再付」与「京东白条」）绝不误触发 Stage 0
+        val realJdPaymentPicker = ScreenSnapshot(
+            packageName = "com.jingdong.app.mall",
+            className = "android.widget.FrameLayout",
+            texts = listOf(
+                "京东支付",
+                "已选中浦发银行信用卡(1 2 7 7)",
+                "浦发银行信用卡(1277)",
+                "1880银行卡积分抵0.94元",
+                "其他付款方式",
+                "先享后付0元下单，体验满意再付立减￥0.5",
+                "先享后付",
+                "0元下单，体验满意再付",
+                "立减￥0.5",
+                "微信支付",
+                "京东白条",
+                "￥5.77 x 3期含服务费¥0.07/期服务费5折+减0.3元"
+            )
+        )
+        assertNull(parser.extractPendingCheckout(realJdPaymentPicker))
+        assertEquals(ScreenPageKind.UNKNOWN, parser.parse(realJdPaymentPicker, fullAliases, fullAccounts, fullCategories).pageKind)
+    }
+
+    @Test
+    fun truncatesJdCashierUserContentCompleteFeedWithoutTitleAndBlocksWeChatBrandServiceTimeline() = runTest {
+        val (fullAliases, fullAccounts, fullCategories) = loadFullSeedCatalog()
+        val eCardAccount = AccountEntity(
+            id = 9105L,
+            name = "京东E卡",
+            groupType = "WALLET",
+            currencyCode = "CNY",
+            balanceMicros = 100_0000L,
+            archived = false
+        )
+
+        // 1. 真实 log.txt 第 84-128 行京东 CashierUserContentCompleteActivity 完整报文（无猜你喜欢标题，底部直接接推荐商品与加入购物车按钮）
+        val realJdCashierComplete = ScreenSnapshot(
+            packageName = "com.jingdong.app.mall",
+            className = "com.jingdong.app.mall.bundle.cashierfinish.view.CashierUserContentCompleteActivity",
+            texts = listOf(
+                "支付成功",
+                "在线支付¥0",
+                "查看订单",
+                "点击领百元券",
+                "本单奖励",
+                "分享得外卖券",
+                "立即分享",
+                "自己得",
+                "21",
+                "元",
+                "限送好友",
+                "21",
+                "元",
+                "￥",
+                "3",
+                "满3.01减",
+                "品类专属券",
+                "立即领取",
+                "￥",
+                "3",
+                "满3.1减",
+                "品类专属券",
+                "立即领取",
+                "德雷克金凯德旗下JE03智能防盗门智能门一体门人脸识别入户门一价全包 人民币4853.02 补贴到手价 已售100+",
+                "\u200B\u200B 德\u200B雷\u200B克\u200B金\u200B凯\u200B德\u200B旗\u200B下\u200BJ\u200BE\u200B0\u200B3\u200B智\u200B能\u200B防\u200B盗\u200B门",
+                "德雷克金凯德旗下JE03智能防盗门智能门一体门人脸识别入户门一价全包",
+                "近期浏览过千",
+                "人民币4853.02 补贴到手价 已售100+",
+                "¥4853.02",
+                "补贴到手价",
+                "加入购物车按钮",
+                "不感兴趣",
+                "珀莱雅红宝石抗皱紧致水乳套装 人民币367.52 到手价 已售100万+",
+                "珀莱雅红宝石抗皱紧致水乳套装",
+                "超341万人在店内买过",
+                "人民币367.52 到手价 已售100万+",
+                "¥367.52",
+                "到手价",
+                "加入购物车按钮",
+                "不感兴趣",
+                "【京东自营】戴尔内存 人民币16831.47 到手价 已售3000+",
+                "不感兴趣",
+                "Apple/苹果 MacBook Air/Pro 2020/21/22/23/24款 二手苹果笔记本电脑 MacBook Pro 24年 16英寸 纳米纹理 人民币13069 已售1万+",
+                "不感兴趣"
+            ),
+            capturedAtMillis = 1_776_000_010_000L
+        )
+        val completionSignal = parser.detectCheckoutCompletionSignal(realJdCashierComplete)
+        assertNotNull("Expected PAY_SUCCESS completion signal for JD CashierUserContentCompleteActivity", completionSignal)
+        assertEquals(ScreenPageKind.PAY_SUCCESS, completionSignal!!.pageKind)
+        assertTrue(completionSignal.isStrongPaidSignal)
+        assertNull(completionSignal.confirmedAmountMicros)
+        assertEquals("", completionSignal.merchantHint)
+        assertEquals("", completionSignal.goodsHint)
+        assertFalse(completionSignal.isTakeout)
+
+        // 无前置 Stage 0 时单独调用 parse()，绝不误抓 ¥4853.02 / ¥367.52 / ¥16831.47 / ¥13069 或券面额 ¥21 / ¥3
+        val standaloneOutcome = parser.parse(realJdCashierComplete, fullAliases, fullAccounts + eCardAccount, fullCategories)
+        assertNull("Standalone parse on ¥0 JD finish page must not create a false draft", standaloneOutcome.draft)
+        assertFalse(standaloneOutcome.shouldFallbackToLlm)
+
+        // log.txt 第 202-248 行带尾部「返回 / 回首页」的二次抓取同样准确命中强信号且不误抓
+        val realJdCashierCompleteWithFooter = realJdCashierComplete.copy(
+            texts = realJdCashierComplete.texts + listOf("返回", "回首页")
+        )
+        val footerSignal = parser.detectCheckoutCompletionSignal(realJdCashierCompleteWithFooter)
+        assertNotNull(footerSignal)
+        assertEquals(ScreenPageKind.PAY_SUCCESS, footerSignal!!.pageKind)
+        assertTrue(footerSignal.isStrongPaidSignal)
+        assertNull(footerSignal.confirmedAmountMicros)
+        assertNull(parser.parse(realJdCashierCompleteWithFooter, fullAliases, fullAccounts, fullCategories).draft)
+
+        // 无「点击领百元券 / 本单奖励」时，仅凭底部商品推荐卡特征（近期浏览过 / ¥4853.02 / 加入购物车按钮 / 不感兴趣）同样安全回溯截断
+        val directProductFeedFinish = ScreenSnapshot(
+            packageName = "com.jingdong.app.mall",
+            className = "com.jingdong.app.mall.bundle.cashierfinish.view.CashierUserContentCompleteActivity",
+            texts = listOf(
+                "支付成功",
+                "在线支付¥0",
+                "查看订单",
+                "德雷克金凯德旗下JE03智能防盗门智能门一体门人脸识别入户门一价全包",
+                "近期浏览过千",
+                "¥4853.02",
+                "补贴到手价",
+                "加入购物车按钮",
+                "不感兴趣"
+            )
+        )
+        val directFeedSignal = parser.detectCheckoutCompletionSignal(directProductFeedFinish)
+        assertNotNull(directFeedSignal)
+        assertEquals(ScreenPageKind.PAY_SUCCESS, directFeedSignal!!.pageKind)
+        assertNull(directFeedSignal.confirmedAmountMicros)
+        assertNull(parser.parse(directProductFeedFinish, fullAliases, fullAccounts, fullCategories).draft)
+
+        // 端到端合成：Stage 0 京东秒送 E卡全额支付 + CashierUserContentCompleteActivity 强完成信号 -> 17.40 外卖账单
+        val stage0Pending = parser.extractPendingCheckout(
+            ScreenSnapshot(
+                packageName = "com.jingdong.app.mall",
+                className = "com.jd.lib.settlement.SettlementActivity",
+                texts = listOf(
+                    "京东秒送",
+                    "每味每客·麻辣烫（冒菜·两江名居店） >",
+                    "招牌麻辣烫单人套餐 x1",
+                    "京东E卡 -¥17.40",
+                    "在线支付¥0",
+                    "0元下单"
+                ),
+                capturedAtMillis = 1_776_000_000_000L
+            )
+        )!!
+        val confirmedOutcome = parser.buildCheckoutConfirmedOutcome(
+            snapshot = realJdCashierComplete,
+            pending = stage0Pending,
+            signal = completionSignal,
+            aliases = fullAliases,
+            accounts = fullAccounts + eCardAccount,
+            categories = fullCategories
+        )
+        assertNotNull(confirmedOutcome)
+        val confirmedDraft = confirmedOutcome!!.draft!!
+        assertEquals(MoneyAmount.parseToMicros("17.40"), confirmedDraft.origAmountMicros)
+        assertEquals("每味每客·麻辣烫（冒菜·两江名居店）", confirmedDraft.merchant)
+        assertEquals("外卖", confirmedDraft.categoryName)
+        assertEquals(eCardAccount.id, confirmedDraft.accountId)
+        assertEquals("京东E卡", confirmedDraft.accountHint)
+        assertTrue(confirmedDraft.note.contains("京东E卡"))
+        assertFalse(confirmedDraft.note.contains("已优惠"))
+        assertTrue(TagTextCodec.parse(confirmedDraft.tags).contains("京东"))
+
+        // 严守防误触：普通商品详情页顶部无已付锚点，绝不被误截断而绕过 ECOMMERCE_HARD_BLOCKERS
+        val nonPaidJdProductPage = ScreenSnapshot(
+            packageName = "com.jingdong.app.mall",
+            className = "com.jd.lib.misc.SomeBrowseActivity",
+            texts = listOf(
+                "德雷克金凯德旗下JE03智能防盗门智能门一体门人脸识别入户门一价全包",
+                "近期浏览过千",
+                "¥4853.02",
+                "补贴到手价",
+                "已售100+",
+                "加入购物车按钮",
+                "立即购买",
+                "不感兴趣"
+            )
+        )
+        assertEquals(ScreenPageKind.UNKNOWN, parser.parse(nonPaidJdProductPage, fullAliases, fullAccounts, fullCategories).pageKind)
+        assertNull(parser.detectCheckoutCompletionSignal(nonPaidJdProductPage))
+
+        // 2. 真实 log.txt 第 136-153 行微信 BrandServiceTimelineUI 服务号消息流窗口屏蔽验证
+        val brandServiceTimeline = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.ui.brandservice.BrandServiceTimelineUI",
+            texts = listOf(
+                "返回",
+                "服务号",
+                "搜索",
+                "菜单",
+                "1 条通知",
+                "1 分钟前",
+                "支付金额：",
+                "￥17.40",
+                "京东购物: 支付成功提醒",
+                "全部通知",
+                "NK影音问",
+                "6小时前",
+                "【音乐乌托邦】不错的音乐PT站开放注册",
+                "【烧包PT】烧包pt站开放注册中",
+                "余下1篇",
+                "京东购物",
+                "昨天",
+                "家庭健康饮食这件事，京东帮你一步到位！"
+            ),
+            capturedAtMillis = 1_776_000_020_000L
+        )
+        assertTrue(
+            ScreenBillParser.isBlockedChatOrFeedWindow(
+                brandServiceTimeline.packageName,
+                brandServiceTimeline.className
+            )
+        )
+        assertNull(parser.extractPendingCheckout(brandServiceTimeline))
+        assertNull(parser.detectCheckoutCompletionSignal(brandServiceTimeline))
+        val brandServiceOutcome = parser.parse(brandServiceTimeline, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.UNKNOWN, brandServiceOutcome.pageKind)
+        assertNull(brandServiceOutcome.draft)
+        assertEquals("聊天或服务号对话框不触发", brandServiceOutcome.ignoredReason)
+    }
 }
