@@ -13,6 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
@@ -205,13 +206,15 @@ internal fun resolveKairoSemanticColors(
     darkTheme: Boolean,
     oledPureBlack: Boolean = false,
     greenExpenseMode: Boolean = false,
-    dynamicBaseScheme: ColorScheme? = null
+    dynamicBaseScheme: ColorScheme? = null,
+    liquidGlassTransparency: Int = 50
 ): KairoSemanticColors = resolveSemanticColors(
     spec = resolveThemeSpec(themeStyle),
     darkTheme = darkTheme,
     oledPureBlack = oledPureBlack,
     greenExpenseMode = greenExpenseMode,
-    dynamicBaseScheme = dynamicBaseScheme
+    dynamicBaseScheme = dynamicBaseScheme,
+    liquidGlassTransparency = liquidGlassTransparency
 )
 
 private fun resolveSemanticColors(
@@ -219,7 +222,8 @@ private fun resolveSemanticColors(
     darkTheme: Boolean,
     oledPureBlack: Boolean,
     greenExpenseMode: Boolean,
-    dynamicBaseScheme: ColorScheme?
+    dynamicBaseScheme: ColorScheme?,
+    liquidGlassTransparency: Int = 50
 ): KairoSemanticColors {
     val isYimu = spec.id == ThemeStyle.YIMU_FRESH
     val isLiquidGlass = dynamicBaseScheme == null && spec.id == ThemeStyle.LIQUID_GLASS
@@ -306,7 +310,11 @@ private fun resolveSemanticColors(
     }
 
     val glassTokens = if (isLiquidGlass) {
-        resolveLiquidGlassTokens(darkTheme = darkTheme, oledPureBlack = oledPureBlack)
+        resolveLiquidGlassTokens(
+            darkTheme = darkTheme,
+            oledPureBlack = oledPureBlack,
+            transparencyPercent = liquidGlassTransparency
+        )
     } else {
         null
     }
@@ -334,7 +342,8 @@ fun resolveOverlayThemeColors(
     themeStyle: String,
     isDark: Boolean,
     oledPureBlack: Boolean = false,
-    greenExpenseMode: Boolean = false
+    greenExpenseMode: Boolean = false,
+    liquidGlassTransparency: Int = 50
 ): OverlayThemeColors {
     val spec = resolveThemeSpec(themeStyle)
     val colorSet = if (isDark) spec.dark else spec.light
@@ -345,35 +354,62 @@ fun resolveOverlayThemeColors(
         darkTheme = isDark,
         oledPureBlack = oledPureBlack,
         greenExpenseMode = greenExpenseMode,
-        dynamicBaseScheme = null
+        dynamicBaseScheme = null,
+        liquidGlassTransparency = liquidGlassTransparency
     )
 
     val isLiquidGlass = spec.id == ThemeStyle.LIQUID_GLASS
+    val transparency = liquidGlassTransparency.coerceIn(0, 100)
+    // 悬浮确认弹窗在任意第三方应用底色之上显示，维持高可读性安全底线（>= 0.85f）
     val cardBg = when {
-        isLiquidGlass && isDark && oledPureBlack -> Color(0xFF080D14).copy(alpha = 0.94f)
-        isLiquidGlass && isDark -> Color(0xFF111B29).copy(alpha = 0.92f)
-        isLiquidGlass -> Color(0xFFF3F8FF).copy(alpha = 0.92f)
+        isLiquidGlass && isDark && oledPureBlack -> Color(0xFF080D14).copy(
+            alpha = interpolateGlassAlpha(transparency, 0.97f, 0.94f, 0.86f)
+        )
+        isLiquidGlass && isDark -> Color(0xFF111B29).copy(
+            alpha = interpolateGlassAlpha(transparency, 0.96f, 0.92f, 0.85f)
+        )
+        isLiquidGlass -> Color(0xFFF3F8FF).copy(
+            alpha = interpolateGlassAlpha(transparency, 0.96f, 0.92f, 0.88f)
+        )
         isDark && oledPureBlack -> scheme.surfaceContainerLow
         isDark -> scheme.surfaceContainer
         else -> scheme.surfaceContainerLowest
     }
     val cardStroke = when {
-        isLiquidGlass && isDark && oledPureBlack -> Color(0xFFCFE6FF).copy(alpha = 0.28f)
-        isLiquidGlass && isDark -> Color(0xFF9ACBFF).copy(alpha = 0.34f)
-        isLiquidGlass -> Color(0xFFFFFFFF).copy(alpha = 0.92f)
+        isLiquidGlass && isDark && oledPureBlack -> Color(0xFFCFE6FF).copy(
+            alpha = interpolateGlassAlpha(transparency, 0.22f, 0.28f, 0.36f)
+        )
+        isLiquidGlass && isDark -> Color(0xFF9ACBFF).copy(
+            alpha = interpolateGlassAlpha(transparency, 0.28f, 0.34f, 0.44f)
+        )
+        isLiquidGlass -> Color(0xFFFFFFFF).copy(
+            alpha = interpolateGlassAlpha(transparency, 0.84f, 0.92f, 0.96f)
+        )
         else -> scheme.outlineVariant
     }
     val chipBg = when {
-        isLiquidGlass && isDark && oledPureBlack -> Color(0xFF111B29).copy(alpha = 0.90f)
-        isLiquidGlass && isDark -> Color(0xFF18263A).copy(alpha = 0.86f)
-        isLiquidGlass -> Color(0xFFE5F0FC).copy(alpha = 0.88f)
+        isLiquidGlass && isDark && oledPureBlack -> Color(0xFF111B29).copy(
+            alpha = interpolateGlassAlpha(transparency, 0.95f, 0.90f, 0.80f)
+        )
+        isLiquidGlass && isDark -> Color(0xFF18263A).copy(
+            alpha = interpolateGlassAlpha(transparency, 0.92f, 0.86f, 0.78f)
+        )
+        isLiquidGlass -> Color(0xFFE5F0FC).copy(
+            alpha = interpolateGlassAlpha(transparency, 0.94f, 0.88f, 0.80f)
+        )
         isDark -> scheme.surfaceContainerHigh
         else -> scheme.surfaceContainer
     }
     val inputBg = when {
-        isLiquidGlass && isDark && oledPureBlack -> Color(0xFF0D1520).copy(alpha = 0.92f)
-        isLiquidGlass && isDark -> Color(0xFF142133).copy(alpha = 0.88f)
-        isLiquidGlass -> Color(0xFFFFFFFF).copy(alpha = 0.82f)
+        isLiquidGlass && isDark && oledPureBlack -> Color(0xFF0D1520).copy(
+            alpha = interpolateGlassAlpha(transparency, 0.96f, 0.92f, 0.82f)
+        )
+        isLiquidGlass && isDark -> Color(0xFF142133).copy(
+            alpha = interpolateGlassAlpha(transparency, 0.94f, 0.88f, 0.78f)
+        )
+        isLiquidGlass -> Color(0xFFFFFFFF).copy(
+            alpha = interpolateGlassAlpha(transparency, 0.92f, 0.82f, 0.78f)
+        )
         isDark && oledPureBlack -> scheme.surfaceContainer
         isDark -> scheme.surfaceContainerHigh
         else -> scheme.surfaceContainerLow
@@ -406,6 +442,7 @@ fun YubraeTheme(
     themeStyle: String = ThemeStyle.YIMU_FRESH,
     oledPureBlack: Boolean = false,
     greenExpenseMode: Boolean = false,
+    liquidGlassTransparency: Int = 50,
     content: @Composable () -> Unit
 ) {
     val darkTheme = when (themeMode) {
@@ -431,13 +468,24 @@ fun YubraeTheme(
         baseScheme
     }
 
-    val semanticColors = resolveSemanticColors(
-        spec = spec,
-        darkTheme = darkTheme,
-        oledPureBlack = oledPureBlack,
-        greenExpenseMode = greenExpenseMode,
-        dynamicBaseScheme = dynamicBaseScheme
-    )
+    val clampedTransparency = liquidGlassTransparency.coerceIn(0, 100)
+    val semanticColors = remember(
+        spec,
+        darkTheme,
+        oledPureBlack,
+        greenExpenseMode,
+        dynamicBaseScheme,
+        clampedTransparency
+    ) {
+        resolveSemanticColors(
+            spec = spec,
+            darkTheme = darkTheme,
+            oledPureBlack = oledPureBlack,
+            greenExpenseMode = greenExpenseMode,
+            dynamicBaseScheme = dynamicBaseScheme,
+            liquidGlassTransparency = clampedTransparency
+        )
+    }
 
     val view = LocalView.current
     if (!view.isInEditMode) {

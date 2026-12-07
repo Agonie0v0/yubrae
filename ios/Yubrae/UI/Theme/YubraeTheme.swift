@@ -79,6 +79,11 @@ public struct YubraePalette {
     public let withinFill: Color
     public let withinActiveFill: Color
     public let chromaticRimGradient: LinearGradient
+    public let liquidGlassTransparency: Int
+    public let glassMaterialOpacity: Double
+    public let glassElevatedMaterialOpacity: Double
+    public let glassListRowFill: Color
+    public let glassInputFill: Color
 
     public var accentSoftFill: Color {
         isDark ? primary.opacity(0.22) : primaryContainer
@@ -94,11 +99,44 @@ public enum YubraeTheme {
         }
     }
 
-    public static func palette(for settings: AppSettings, colorScheme: ColorScheme) -> YubraePalette {
+    private static func liquidGlassAlpha(
+        frosted v0: Double,
+        baseline v50: Double,
+        clear v100: Double,
+        transparency: Int
+    ) -> Double {
+        let clamped = AppSettings.clampLiquidGlassTransparency(transparency)
+        if clamped == 50 { return v50 }
+        if clamped < 50 {
+            let factor = Double(50 - clamped) / 50.0
+            return v50 + (v0 - v50) * factor
+        } else {
+            let factor = Double(clamped - 50) / 50.0
+            return v50 + (v100 - v50) * factor
+        }
+    }
+
+    fileprivate static func liquidGlassSegmentedThumbAlpha(isDark: Bool, transparency: Int) -> Double {
+        liquidGlassAlpha(
+            frosted: isDark ? 0.97 : 0.98,
+            baseline: isDark ? 0.90 : 0.94,
+            clear: isDark ? 0.74 : 0.78,
+            transparency: transparency
+        )
+    }
+
+    public static func palette(
+        for settings: AppSettings,
+        colorScheme: ColorScheme,
+        liquidGlassTransparency: Int? = nil
+    ) -> YubraePalette {
         let style = ThemeStyle.from(settings.themeStyle)
         let isDark = colorScheme == .dark
         let isOledPureBlack = isDark && settings.oledPureBlack
         let isLiquidGlass = style == .liquidGlass
+        let effectiveTransparency = AppSettings.clampLiquidGlassTransparency(
+            liquidGlassTransparency ?? settings.liquidGlassTransparency
+        )
         let basePrimary = Color(argbHex: style.primaryColorHex)
         let baseContainer = Color(argbHex: style.containerColorHex)
 
@@ -132,20 +170,38 @@ public enum YubraeTheme {
             if isDark {
                 if isOledPureBlack {
                     background = .black
-                    surface = Color(argbHex: 0xFF0A0F16).opacity(0.84)
-                    surfaceSecondary = Color(argbHex: 0xFF121A24).opacity(0.82)
-                    outline = Color(argbHex: 0xFF8CC8FF).opacity(0.20)
+                    surface = Color(argbHex: 0xFF0A0F16).opacity(
+                        liquidGlassAlpha(frosted: 0.96, baseline: 0.84, clear: 0.52, transparency: effectiveTransparency)
+                    )
+                    surfaceSecondary = Color(argbHex: 0xFF121A24).opacity(
+                        liquidGlassAlpha(frosted: 0.94, baseline: 0.82, clear: 0.48, transparency: effectiveTransparency)
+                    )
+                    outline = Color(argbHex: 0xFF8CC8FF).opacity(
+                        liquidGlassAlpha(frosted: 0.28, baseline: 0.20, clear: 0.15, transparency: effectiveTransparency)
+                    )
                 } else {
                     background = Color(argbHex: 0xFF071324)
-                    surface = Color(argbHex: 0xFF111C2B).opacity(0.72)
-                    surfaceSecondary = Color(argbHex: 0xFF1A283B).opacity(0.66)
-                    outline = Color(argbHex: 0xFF94C9FF).opacity(0.22)
+                    surface = Color(argbHex: 0xFF111C2B).opacity(
+                        liquidGlassAlpha(frosted: 0.92, baseline: 0.72, clear: 0.38, transparency: effectiveTransparency)
+                    )
+                    surfaceSecondary = Color(argbHex: 0xFF1A283B).opacity(
+                        liquidGlassAlpha(frosted: 0.88, baseline: 0.66, clear: 0.34, transparency: effectiveTransparency)
+                    )
+                    outline = Color(argbHex: 0xFF94C9FF).opacity(
+                        liquidGlassAlpha(frosted: 0.32, baseline: 0.22, clear: 0.16, transparency: effectiveTransparency)
+                    )
                 }
             } else {
                 background = lightBackground(for: style)
-                surface = Color.white.opacity(0.74)
-                surfaceSecondary = Color(argbHex: 0xFFE6F1FC).opacity(0.76)
-                outline = Color(argbHex: 0xFFC5DFF8).opacity(0.82)
+                surface = Color.white.opacity(
+                    liquidGlassAlpha(frosted: 0.94, baseline: 0.74, clear: 0.38, transparency: effectiveTransparency)
+                )
+                surfaceSecondary = Color(argbHex: 0xFFE6F1FC).opacity(
+                    liquidGlassAlpha(frosted: 0.94, baseline: 0.76, clear: 0.42, transparency: effectiveTransparency)
+                )
+                outline = Color(argbHex: 0xFFC5DFF8).opacity(
+                    liquidGlassAlpha(frosted: 0.92, baseline: 0.82, clear: 0.62, transparency: effectiveTransparency)
+                )
             }
         } else if isDark {
             if settings.oledPureBlack {
@@ -227,23 +283,64 @@ public enum YubraeTheme {
         let withinFill: Color
         let withinActiveFill: Color
         let chromaticRimGradient: LinearGradient
+        let glassMaterialOpacity: Double
+        let glassElevatedMaterialOpacity: Double
+        let glassListRowFill: Color
+        let glassInputFill: Color
 
         if isLiquidGlass {
             if isDark {
                 if isOledPureBlack {
                     ambientColors = [Color.black, Color(argbHex: 0xFF040911), Color.black]
-                    glassTint = Color(argbHex: 0xFF0B1018).opacity(0.66)
-                    glassElevatedTint = Color(argbHex: 0xFF131B26).opacity(0.78)
-                    glassHighlight = Color(argbHex: 0xFFAAD9FF).opacity(0.26)
-                    glassBorderTop = Color(argbHex: 0xFFC2E8FF).opacity(0.32)
-                    glassBorderMid = Color(argbHex: 0xFF6FB4F7).opacity(0.15)
-                    glassBorderBottom = Color(argbHex: 0xFF2D4F73).opacity(0.11)
-                    glassShadowColor = Color(argbHex: 0xFF0A7AFF).opacity(0.14)
-                    dockGradientColors = [Color(argbHex: 0xFF101822).opacity(0.76), Color(argbHex: 0xFF06090E).opacity(0.72)]
-                    dockActivePillFill = Color(argbHex: 0xFF4CA8FF).opacity(0.22)
-                    outerHairline = Color.white.opacity(0.13)
-                    withinFill = Color.white.opacity(0.08)
-                    withinActiveFill = Color.white.opacity(0.15)
+                    glassTint = Color(argbHex: 0xFF0B1018).opacity(
+                        liquidGlassAlpha(frosted: 0.90, baseline: 0.66, clear: 0.28, transparency: effectiveTransparency)
+                    )
+                    glassElevatedTint = Color(argbHex: 0xFF131B26).opacity(
+                        liquidGlassAlpha(frosted: 0.94, baseline: 0.78, clear: 0.56, transparency: effectiveTransparency)
+                    )
+                    glassHighlight = Color(argbHex: 0xFFAAD9FF).opacity(
+                        liquidGlassAlpha(frosted: 0.34, baseline: 0.26, clear: 0.20, transparency: effectiveTransparency)
+                    )
+                    glassBorderTop = Color(argbHex: 0xFFC2E8FF).opacity(
+                        liquidGlassAlpha(frosted: 0.42, baseline: 0.32, clear: 0.24, transparency: effectiveTransparency)
+                    )
+                    glassBorderMid = Color(argbHex: 0xFF6FB4F7).opacity(
+                        liquidGlassAlpha(frosted: 0.22, baseline: 0.15, clear: 0.12, transparency: effectiveTransparency)
+                    )
+                    glassBorderBottom = Color(argbHex: 0xFF2D4F73).opacity(
+                        liquidGlassAlpha(frosted: 0.16, baseline: 0.11, clear: 0.09, transparency: effectiveTransparency)
+                    )
+                    glassShadowColor = Color(argbHex: 0xFF0A7AFF).opacity(
+                        liquidGlassAlpha(frosted: 0.20, baseline: 0.14, clear: 0.10, transparency: effectiveTransparency)
+                    )
+                    dockGradientColors = [
+                        Color(argbHex: 0xFF101822).opacity(
+                            liquidGlassAlpha(frosted: 0.94, baseline: 0.76, clear: 0.38, transparency: effectiveTransparency)
+                        ),
+                        Color(argbHex: 0xFF06090E).opacity(
+                            liquidGlassAlpha(frosted: 0.90, baseline: 0.72, clear: 0.30, transparency: effectiveTransparency)
+                        )
+                    ]
+                    dockActivePillFill = Color(argbHex: 0xFF4CA8FF).opacity(
+                        liquidGlassAlpha(frosted: 0.30, baseline: 0.22, clear: 0.16, transparency: effectiveTransparency)
+                    )
+                    outerHairline = Color.white.opacity(
+                        liquidGlassAlpha(frosted: 0.18, baseline: 0.13, clear: 0.10, transparency: effectiveTransparency)
+                    )
+                    withinFill = Color.white.opacity(
+                        liquidGlassAlpha(frosted: 0.12, baseline: 0.08, clear: 0.05, transparency: effectiveTransparency)
+                    )
+                    withinActiveFill = Color.white.opacity(
+                        liquidGlassAlpha(frosted: 0.20, baseline: 0.15, clear: 0.11, transparency: effectiveTransparency)
+                    )
+                    glassListRowFill = Color(argbHex: 0xFF132033).opacity(
+                        liquidGlassAlpha(frosted: 0.96, baseline: 0.86, clear: 0.54, transparency: effectiveTransparency)
+                    )
+                    glassInputFill = Color(argbHex: 0xFF0A1829).opacity(
+                        liquidGlassAlpha(frosted: 0.80, baseline: 0.42, clear: 0.18, transparency: effectiveTransparency)
+                    )
+                    glassMaterialOpacity = liquidGlassAlpha(frosted: 1.00, baseline: 1.00, clear: 0.58, transparency: effectiveTransparency)
+                    glassElevatedMaterialOpacity = liquidGlassAlpha(frosted: 1.00, baseline: 1.00, clear: 0.84, transparency: effectiveTransparency)
                 } else {
                     ambientColors = [
                         Color(argbHex: 0xFF06111F),
@@ -251,18 +348,55 @@ public enum YubraeTheme {
                         Color(argbHex: 0xFF0A2C42),
                         Color(argbHex: 0xFF111936)
                     ]
-                    glassTint = Color(argbHex: 0xFF101A28).opacity(0.46)
-                    glassElevatedTint = Color(argbHex: 0xFF18263A).opacity(0.60)
-                    glassHighlight = Color(argbHex: 0xFFCDE8FF).opacity(0.30)
-                    glassBorderTop = Color(argbHex: 0xFFE2F2FF).opacity(0.36)
-                    glassBorderMid = Color(argbHex: 0xFF8CC5FF).opacity(0.17)
-                    glassBorderBottom = Color(argbHex: 0xFF4778B0).opacity(0.12)
-                    glassShadowColor = Color.black.opacity(0.44)
-                    dockGradientColors = [Color(argbHex: 0xFF162336).opacity(0.64), Color(argbHex: 0xFF0C1420).opacity(0.54)]
-                    dockActivePillFill = Color(argbHex: 0xFF4CA8FF).opacity(0.24)
-                    outerHairline = Color.white.opacity(0.11)
-                    withinFill = Color.white.opacity(0.09)
-                    withinActiveFill = Color.white.opacity(0.16)
+                    glassTint = Color(argbHex: 0xFF101A28).opacity(
+                        liquidGlassAlpha(frosted: 0.84, baseline: 0.46, clear: 0.16, transparency: effectiveTransparency)
+                    )
+                    glassElevatedTint = Color(argbHex: 0xFF18263A).opacity(
+                        liquidGlassAlpha(frosted: 0.90, baseline: 0.60, clear: 0.44, transparency: effectiveTransparency)
+                    )
+                    glassHighlight = Color(argbHex: 0xFFCDE8FF).opacity(
+                        liquidGlassAlpha(frosted: 0.38, baseline: 0.30, clear: 0.24, transparency: effectiveTransparency)
+                    )
+                    glassBorderTop = Color(argbHex: 0xFFE2F2FF).opacity(
+                        liquidGlassAlpha(frosted: 0.46, baseline: 0.36, clear: 0.28, transparency: effectiveTransparency)
+                    )
+                    glassBorderMid = Color(argbHex: 0xFF8CC5FF).opacity(
+                        liquidGlassAlpha(frosted: 0.24, baseline: 0.17, clear: 0.14, transparency: effectiveTransparency)
+                    )
+                    glassBorderBottom = Color(argbHex: 0xFF4778B0).opacity(
+                        liquidGlassAlpha(frosted: 0.18, baseline: 0.12, clear: 0.10, transparency: effectiveTransparency)
+                    )
+                    glassShadowColor = Color.black.opacity(
+                        liquidGlassAlpha(frosted: 0.54, baseline: 0.44, clear: 0.30, transparency: effectiveTransparency)
+                    )
+                    dockGradientColors = [
+                        Color(argbHex: 0xFF162336).opacity(
+                            liquidGlassAlpha(frosted: 0.90, baseline: 0.64, clear: 0.26, transparency: effectiveTransparency)
+                        ),
+                        Color(argbHex: 0xFF0C1420).opacity(
+                            liquidGlassAlpha(frosted: 0.84, baseline: 0.54, clear: 0.18, transparency: effectiveTransparency)
+                        )
+                    ]
+                    dockActivePillFill = Color(argbHex: 0xFF4CA8FF).opacity(
+                        liquidGlassAlpha(frosted: 0.32, baseline: 0.24, clear: 0.18, transparency: effectiveTransparency)
+                    )
+                    outerHairline = Color.white.opacity(
+                        liquidGlassAlpha(frosted: 0.16, baseline: 0.11, clear: 0.09, transparency: effectiveTransparency)
+                    )
+                    withinFill = Color.white.opacity(
+                        liquidGlassAlpha(frosted: 0.14, baseline: 0.09, clear: 0.06, transparency: effectiveTransparency)
+                    )
+                    withinActiveFill = Color.white.opacity(
+                        liquidGlassAlpha(frosted: 0.22, baseline: 0.16, clear: 0.12, transparency: effectiveTransparency)
+                    )
+                    glassListRowFill = Color(argbHex: 0xFF132033).opacity(
+                        liquidGlassAlpha(frosted: 0.92, baseline: 0.72, clear: 0.38, transparency: effectiveTransparency)
+                    )
+                    glassInputFill = Color(argbHex: 0xFF0A1829).opacity(
+                        liquidGlassAlpha(frosted: 0.80, baseline: 0.42, clear: 0.18, transparency: effectiveTransparency)
+                    )
+                    glassMaterialOpacity = liquidGlassAlpha(frosted: 1.00, baseline: 1.00, clear: 0.56, transparency: effectiveTransparency)
+                    glassElevatedMaterialOpacity = liquidGlassAlpha(frosted: 1.00, baseline: 1.00, clear: 0.84, transparency: effectiveTransparency)
                 }
                 heroBorder = Color(argbHex: 0xFF9AD4FF).opacity(0.32)
                 heroPillFill = Color.white.opacity(0.14)
@@ -283,20 +417,57 @@ public enum YubraeTheme {
                     Color(argbHex: 0xFFE5F6FB),
                     Color(argbHex: 0xFFECE9FF)
                 ]
-                glassTint = Color.white.opacity(0.46)
-                glassElevatedTint = Color.white.opacity(0.62)
-                glassHighlight = Color.white.opacity(0.88)
-                glassBorderTop = Color.white.opacity(0.92)
-                glassBorderMid = Color(argbHex: 0xFFC4E4FF).opacity(0.54)
-                glassBorderBottom = Color(argbHex: 0xFF7CBFFF).opacity(0.34)
-                glassShadowColor = Color(argbHex: 0xFF1B4F8C).opacity(0.10)
-                dockGradientColors = [Color.white.opacity(0.64), Color(argbHex: 0xFFE6F3FF).opacity(0.44)]
-                dockActivePillFill = Color(argbHex: 0xFF0A7AFF).opacity(0.15)
+                glassTint = Color.white.opacity(
+                    liquidGlassAlpha(frosted: 0.86, baseline: 0.46, clear: 0.14, transparency: effectiveTransparency)
+                )
+                glassElevatedTint = Color.white.opacity(
+                    liquidGlassAlpha(frosted: 0.92, baseline: 0.62, clear: 0.44, transparency: effectiveTransparency)
+                )
+                glassHighlight = Color.white.opacity(
+                    liquidGlassAlpha(frosted: 0.96, baseline: 0.88, clear: 0.76, transparency: effectiveTransparency)
+                )
+                glassBorderTop = Color.white.opacity(
+                    liquidGlassAlpha(frosted: 0.98, baseline: 0.92, clear: 0.82, transparency: effectiveTransparency)
+                )
+                glassBorderMid = Color(argbHex: 0xFFC4E4FF).opacity(
+                    liquidGlassAlpha(frosted: 0.68, baseline: 0.54, clear: 0.40, transparency: effectiveTransparency)
+                )
+                glassBorderBottom = Color(argbHex: 0xFF7CBFFF).opacity(
+                    liquidGlassAlpha(frosted: 0.48, baseline: 0.34, clear: 0.26, transparency: effectiveTransparency)
+                )
+                glassShadowColor = Color(argbHex: 0xFF1B4F8C).opacity(
+                    liquidGlassAlpha(frosted: 0.14, baseline: 0.10, clear: 0.06, transparency: effectiveTransparency)
+                )
+                dockGradientColors = [
+                    Color.white.opacity(
+                        liquidGlassAlpha(frosted: 0.92, baseline: 0.64, clear: 0.24, transparency: effectiveTransparency)
+                    ),
+                    Color(argbHex: 0xFFE6F3FF).opacity(
+                        liquidGlassAlpha(frosted: 0.80, baseline: 0.44, clear: 0.14, transparency: effectiveTransparency)
+                    )
+                ]
+                dockActivePillFill = Color(argbHex: 0xFF0A7AFF).opacity(
+                    liquidGlassAlpha(frosted: 0.22, baseline: 0.15, clear: 0.11, transparency: effectiveTransparency)
+                )
                 heroBorder = Color.white.opacity(0.58)
                 heroPillFill = Color.white.opacity(0.22)
-                outerHairline = Color.black.opacity(0.06)
-                withinFill = Color.black.opacity(0.05)
-                withinActiveFill = Color.black.opacity(0.10)
+                outerHairline = Color.black.opacity(
+                    liquidGlassAlpha(frosted: 0.09, baseline: 0.06, clear: 0.05, transparency: effectiveTransparency)
+                )
+                withinFill = Color.black.opacity(
+                    liquidGlassAlpha(frosted: 0.09, baseline: 0.05, clear: 0.03, transparency: effectiveTransparency)
+                )
+                withinActiveFill = Color.black.opacity(
+                    liquidGlassAlpha(frosted: 0.14, baseline: 0.10, clear: 0.07, transparency: effectiveTransparency)
+                )
+                glassListRowFill = Color.white.opacity(
+                    liquidGlassAlpha(frosted: 0.94, baseline: 0.76, clear: 0.40, transparency: effectiveTransparency)
+                )
+                glassInputFill = Color.white.opacity(
+                    liquidGlassAlpha(frosted: 0.82, baseline: 0.45, clear: 0.18, transparency: effectiveTransparency)
+                )
+                glassMaterialOpacity = liquidGlassAlpha(frosted: 1.00, baseline: 1.00, clear: 0.54, transparency: effectiveTransparency)
+                glassElevatedMaterialOpacity = liquidGlassAlpha(frosted: 1.00, baseline: 1.00, clear: 0.84, transparency: effectiveTransparency)
                 chromaticRimGradient = LinearGradient(
                     colors: [
                         Color(argbHex: 0xFF38BDF8).opacity(0.68),
@@ -324,6 +495,10 @@ public enum YubraeTheme {
             outerHairline = outline
             withinFill = surfaceSecondary
             withinActiveFill = isDark ? primary.opacity(0.22) : primaryContainer
+            glassListRowFill = surface
+            glassInputFill = surfaceSecondary
+            glassMaterialOpacity = 1.0
+            glassElevatedMaterialOpacity = 1.0
             chromaticRimGradient = LinearGradient(
                 colors: [outline, outline],
                 startPoint: .topLeading,
@@ -378,7 +553,12 @@ public enum YubraeTheme {
             outerHairline: outerHairline,
             withinFill: withinFill,
             withinActiveFill: withinActiveFill,
-            chromaticRimGradient: chromaticRimGradient
+            chromaticRimGradient: chromaticRimGradient,
+            liquidGlassTransparency: effectiveTransparency,
+            glassMaterialOpacity: glassMaterialOpacity,
+            glassElevatedMaterialOpacity: glassElevatedMaterialOpacity,
+            glassListRowFill: glassListRowFill,
+            glassInputFill: glassInputFill
         )
     }
 
@@ -684,10 +864,19 @@ private struct YubraeFloatingTabBottomInsetKey: EnvironmentKey {
     static let defaultValue: CGFloat = 0
 }
 
+private struct YubraeLiveGlassTransparencyPreviewKey: EnvironmentKey {
+    static var defaultValue: Binding<Int?>? { nil }
+}
+
 public extension EnvironmentValues {
     var yubraeFloatingTabBottomInset: CGFloat {
         get { self[YubraeFloatingTabBottomInsetKey.self] }
         set { self[YubraeFloatingTabBottomInsetKey.self] = newValue }
+    }
+
+    var yubraeLiveGlassTransparencyPreview: Binding<Int?>? {
+        get { self[YubraeLiveGlassTransparencyPreviewKey.self] }
+        set { self[YubraeLiveGlassTransparencyPreviewKey.self] = newValue }
     }
 }
 
@@ -786,11 +975,8 @@ public struct YubraeGlassListRowBackground: View {
 
     public var body: some View {
         if palette.isLiquidGlass {
-            let rowFill = palette.isDark
-                ? Color(argbHex: 0xFF132033).opacity(palette.isOledPureBlack ? 0.86 : 0.72)
-                : Color.white.opacity(0.76)
             Rectangle()
-                .fill(rowFill)
+                .fill(palette.glassListRowFill)
                 .overlay(alignment: .top) {
                     Rectangle()
                         .fill(palette.glassHighlight.opacity(palette.isDark ? 0.18 : 0.38))
@@ -834,6 +1020,7 @@ private struct YubraeGlassCardBackground: View {
             ZStack {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .fill(elevated ? .thinMaterial : .ultraThinMaterial)
+                    .opacity(elevated ? palette.glassElevatedMaterialOpacity : palette.glassMaterialOpacity)
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .fill(elevated ? palette.glassElevatedTint : palette.glassTint)
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -1056,6 +1243,7 @@ public struct YubraeToastBanner: View {
                 ZStack {
                     Capsule(style: .continuous)
                         .fill(.thinMaterial)
+                        .opacity(palette.glassElevatedMaterialOpacity)
                     Capsule(style: .continuous)
                         .fill(palette.glassElevatedTint)
                     Capsule(style: .continuous)
@@ -1650,6 +1838,7 @@ public extension View {
                         ZStack {
                             Capsule(style: .continuous)
                                 .fill(.ultraThinMaterial)
+                                .opacity(palette.glassMaterialOpacity)
                             Capsule(style: .continuous)
                                 .fill(palette.glassTint)
                             Capsule(style: .continuous)
@@ -1693,8 +1882,9 @@ public extension View {
                     ZStack {
                         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                             .fill(.ultraThinMaterial)
+                            .opacity(palette.glassMaterialOpacity)
                         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .fill(palette.isDark ? Color(argbHex: 0xFF0A1829).opacity(0.42) : Color.white.opacity(0.45))
+                            .fill(palette.glassInputFill)
                     }
                 )
                 .overlay(
@@ -2040,10 +2230,12 @@ public struct YubraeLiquidSegmentedControl<Item: Hashable>: View {
     public let label: (Item) -> String
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @State private var controlWidth: CGFloat = 0
     @State private var isDragging = false
     @State private var dragFractionIndex: CGFloat? = nil
     @State private var lastHapticIndex: Int? = nil
+    @GestureState private var isDragGestureTracking = false
 
     public init(
         items: [Item],
@@ -2059,6 +2251,30 @@ public struct YubraeLiquidSegmentedControl<Item: Hashable>: View {
         self.label = label
     }
 
+    private func resetDragState(animated: Bool) {
+        guard isDragging || dragFractionIndex != nil || lastHapticIndex != nil else { return }
+        let resetBlock = {
+            isDragging = false
+            dragFractionIndex = nil
+            lastHapticIndex = nil
+        }
+        if animated {
+            withAnimation(
+                reduceMotion
+                    ? .easeOut(duration: 0.14)
+                    : .spring(response: 0.34, dampingFraction: 0.76)
+            ) {
+                resetBlock()
+            }
+        } else {
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) {
+                resetBlock()
+            }
+        }
+    }
+
     public var body: some View {
         if items.isEmpty {
             EmptyView()
@@ -2066,7 +2282,7 @@ public struct YubraeLiquidSegmentedControl<Item: Hashable>: View {
             let inset: CGFloat = 3
             let count = items.count
             let selectedIndex = items.firstIndex(of: selection) ?? 0
-            let activeProgress = dragFractionIndex ?? CGFloat(selectedIndex)
+            let activeProgress = (isDragging ? dragFractionIndex : nil) ?? CGFloat(selectedIndex)
             let highlightedIndex = min(max(Int(activeProgress.rounded()), 0), count - 1)
             let resolvedAccent = accentColor ?? palette.primary
 
@@ -2092,6 +2308,9 @@ public struct YubraeLiquidSegmentedControl<Item: Hashable>: View {
                         .frame(maxWidth: .infinity, minHeight: 30)
                         .contentShape(Rectangle())
                         .onTapGesture {
+                            if isDragging || dragFractionIndex != nil || lastHapticIndex != nil {
+                                resetDragState(animated: true)
+                            }
                             guard selection != item else { return }
                             triggerSelectionHaptic()
                             if reduceMotion {
@@ -2152,6 +2371,9 @@ public struct YubraeLiquidSegmentedControl<Item: Hashable>: View {
             }
             .simultaneousGesture(
                 DragGesture(minimumDistance: 6, coordinateSpace: .local)
+                    .updating($isDragGestureTracking) { _, state, _ in
+                        state = true
+                    }
                     .onChanged { value in
                         guard count > 1, controlWidth > inset * 2 else { return }
                         if !isDragging {
@@ -2194,6 +2416,7 @@ public struct YubraeLiquidSegmentedControl<Item: Hashable>: View {
                             triggerSelectionHaptic()
                         }
                         lastHapticIndex = nil
+                        let targetItem = items[finalIndex]
                         withAnimation(
                             reduceMotion
                                 ? .easeOut(duration: 0.14)
@@ -2201,10 +2424,37 @@ public struct YubraeLiquidSegmentedControl<Item: Hashable>: View {
                         ) {
                             isDragging = false
                             dragFractionIndex = nil
-                            selection = items[finalIndex]
+                            if selection != targetItem {
+                                selection = targetItem
+                            }
                         }
                     }
             )
+            .onChange(of: scenePhase) { newPhase in
+                if newPhase != .active {
+                    resetDragState(animated: false)
+                }
+            }
+            .onChange(of: selection) { _ in
+                if isDragging || dragFractionIndex != nil || lastHapticIndex != nil {
+                    resetDragState(animated: true)
+                }
+            }
+            .onChange(of: isDragGestureTracking) { tracking in
+                if !tracking && (isDragging || dragFractionIndex != nil || lastHapticIndex != nil) {
+                    DispatchQueue.main.async {
+                        if !isDragGestureTracking && (isDragging || dragFractionIndex != nil || lastHapticIndex != nil) {
+                            resetDragState(animated: true)
+                        }
+                    }
+                }
+            }
+            .onChange(of: items.count) { _ in
+                resetDragState(animated: false)
+            }
+            .onDisappear {
+                resetDragState(animated: false)
+            }
             .animation(
                 reduceMotion
                     ? .easeOut(duration: 0.14)
@@ -2222,9 +2472,13 @@ public struct YubraeLiquidSegmentedControl<Item: Hashable>: View {
                 if let accentColor {
                     return accentColor.opacity(palette.isDark ? 0.28 : 0.18)
                 }
+                let thumbAlpha = YubraeTheme.liquidGlassSegmentedThumbAlpha(
+                    isDark: palette.isDark,
+                    transparency: palette.liquidGlassTransparency
+                )
                 return palette.isDark
-                    ? Color(argbHex: 0xFF273952).opacity(0.90)
-                    : Color.white.opacity(0.94)
+                    ? Color(argbHex: 0xFF273952).opacity(thumbAlpha)
+                    : Color.white.opacity(thumbAlpha)
             }()
             let restingBorder: LinearGradient = {
                 if let accentColor {

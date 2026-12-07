@@ -69,6 +69,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -134,6 +135,7 @@ import com.yubrae.app.update.AppUpdateManager
 import com.yubrae.app.update.UpdateUiState
 import java.time.Instant
 import java.time.ZoneId
+import kotlin.math.roundToInt
 
 object SettingsRoutes {
     const val HUB = "settings_hub"
@@ -814,6 +816,7 @@ fun AutoCaptureSettingsScreen(
     }
 
     val topBarScrollBehavior = rememberLiquidGlassTopAppBarScrollBehavior()
+    val isLiquidGlass = KairoTheme.semantic.isLiquidGlass
     Scaffold(
         modifier = if (topBarScrollBehavior != null) {
             Modifier.nestedScroll(topBarScrollBehavior.nestedScrollConnection)
@@ -1201,13 +1204,31 @@ fun AutoCaptureSettingsScreen(
 @Composable
 fun AppearanceSecurityScreen(
     viewModel: KairoMainViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    liveGlassTransparencyPreview: Int? = null,
+    onGlassTransparencyPreviewChange: (Int?) -> Unit = {}
 ) {
     val context = LocalContext.current
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     var showBaseCurrencyPicker by remember { mutableStateOf(false) }
+    var pendingCommitTransparency by remember { mutableStateOf<Int?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            onGlassTransparencyPreviewChange(null)
+        }
+    }
+
+    LaunchedEffect(settings.liquidGlassTransparency, pendingCommitTransparency) {
+        val committed = pendingCommitTransparency
+        if (committed != null && settings.liquidGlassTransparency == committed) {
+            pendingCommitTransparency = null
+            onGlassTransparencyPreviewChange(null)
+        }
+    }
 
     val topBarScrollBehavior = rememberLiquidGlassTopAppBarScrollBehavior()
+    val isLiquidGlass = KairoTheme.semantic.isLiquidGlass
 
     Scaffold(
         modifier = if (topBarScrollBehavior != null) {
@@ -1290,6 +1311,10 @@ fun AppearanceSecurityScreen(
                                             preset = preset,
                                             selected = isSelected,
                                             onClick = {
+                                                if (!preset.id.equals(ThemeStyle.LIQUID_GLASS, ignoreCase = true)) {
+                                                    pendingCommitTransparency = null
+                                                    onGlassTransparencyPreviewChange(null)
+                                                }
                                                 viewModel.updateSettings {
                                                     it.copy(themeStyle = preset.id, dynamicColor = false)
                                                 }
@@ -1389,6 +1414,149 @@ fun AppearanceSecurityScreen(
                             },
                             onOpenMore = { showBaseCurrencyPicker = true }
                         )
+                    }
+                }
+            }
+
+            if (isLiquidGlass) {
+                item(key = "liquid_glass_transparency_card") {
+                    val displayTransparency = (liveGlassTransparencyPreview ?: settings.liquidGlassTransparency)
+                        .coerceIn(0, 100)
+                    val transparencyLabel = when {
+                        displayTransparency <= 33 -> "浓雾磨砂"
+                        displayTransparency <= 66 -> "标准通透"
+                        else -> "晶莹剔透"
+                    }
+                    YimuCard(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = "液态玻璃透明度",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .liquidGlassWithin(
+                                            shape = CircleShape,
+                                            active = true,
+                                            accentTint = MaterialTheme.colorScheme.primary
+                                        )
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "${displayTransparency}%",
+                                        style = MaterialTheme.typography.labelLarge.tabular(),
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = transparencyLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+
+                            Slider(
+                                value = displayTransparency.toFloat(),
+                                onValueChange = { raw ->
+                                    val next = raw.roundToInt().coerceIn(0, 100)
+                                    pendingCommitTransparency = null
+                                    onGlassTransparencyPreviewChange(next)
+                                },
+                                valueRange = 0f..100f,
+                                onValueChangeFinished = {
+                                    val finalPercent = (liveGlassTransparencyPreview ?: settings.liquidGlassTransparency)
+                                        .coerceIn(0, 100)
+                                    if (finalPercent == settings.liquidGlassTransparency) {
+                                        pendingCommitTransparency = null
+                                        onGlassTransparencyPreviewChange(null)
+                                    } else {
+                                        pendingCommitTransparency = finalPercent
+                                        onGlassTransparencyPreviewChange(finalPercent)
+                                        viewModel.updateSettings {
+                                            it.copy(liquidGlassTransparency = finalPercent)
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "0% 浓雾磨砂",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "50% 默认",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "100% 晶莹剔透",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            CompactHairlineDivider(startIndent = 0.dp)
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "数值越大越通透，弹窗保持清晰可读底线",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                TextButton(
+                                    enabled = displayTransparency != 50,
+                                    onClick = {
+                                        if (settings.liquidGlassTransparency == 50) {
+                                            pendingCommitTransparency = null
+                                            onGlassTransparencyPreviewChange(null)
+                                        } else {
+                                            pendingCommitTransparency = 50
+                                            onGlassTransparencyPreviewChange(50)
+                                            viewModel.updateSettings {
+                                                it.copy(liquidGlassTransparency = 50)
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    Text("恢复默认 (50%)")
+                                }
+                            }
+                        }
                     }
                 }
             }

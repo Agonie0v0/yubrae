@@ -8,6 +8,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.max
@@ -214,6 +215,156 @@ class LiquidGlassThemeTest {
         // 其余主题悬浮窗保持不透明实色卡片不变
         val yimuOverlay = resolveOverlayThemeColors(ThemeStyle.YIMU_FRESH, isDark = false)
         assertEquals(1f, Color(yimuOverlay.cardBg).alpha, 0.001f)
+    }
+
+    @Test
+    fun liquidGlassTransparency_50MatchesExactV152BaselineAndClampsOutOfRange() {
+        listOf(
+            false to false,
+            true to false,
+            true to true
+        ).forEach { (dark, oled) ->
+            val defaultTokens = resolveLiquidGlassTokens(darkTheme = dark, oledPureBlack = oled)
+            val explicit50 = resolveLiquidGlassTokens(darkTheme = dark, oledPureBlack = oled, transparencyPercent = 50)
+            assertSame(defaultTokens, explicit50)
+            assertEquals(defaultTokens, explicit50)
+
+            assertEquals(
+                resolveLiquidGlassTokens(darkTheme = dark, oledPureBlack = oled, transparencyPercent = 0),
+                resolveLiquidGlassTokens(darkTheme = dark, oledPureBlack = oled, transparencyPercent = -40)
+            )
+            assertEquals(
+                resolveLiquidGlassTokens(darkTheme = dark, oledPureBlack = oled, transparencyPercent = 100),
+                resolveLiquidGlassTokens(darkTheme = dark, oledPureBlack = oled, transparencyPercent = 180)
+            )
+        }
+    }
+
+    @Test
+    fun liquidGlassTransparency_monotonicFillsAndProtectedRimsAcross0And50And100() {
+        listOf(
+            false to false,
+            true to false,
+            true to true
+        ).forEach { (dark, oled) ->
+            val t0 = resolveLiquidGlassTokens(darkTheme = dark, oledPureBlack = oled, transparencyPercent = 0)
+            val t50 = resolveLiquidGlassTokens(darkTheme = dark, oledPureBlack = oled, transparencyPercent = 50)
+            val t100 = resolveLiquidGlassTokens(darkTheme = dark, oledPureBlack = oled, transparencyPercent = 100)
+
+            assertTrue(t0.cardFill.alpha > t50.cardFill.alpha && t50.cardFill.alpha > t100.cardFill.alpha)
+            assertTrue(t0.cardElevatedFill.alpha > t50.cardElevatedFill.alpha && t50.cardElevatedFill.alpha > t100.cardElevatedFill.alpha)
+            assertTrue(t0.dockFill.alpha > t50.dockFill.alpha && t50.dockFill.alpha > t100.dockFill.alpha)
+            assertTrue(t0.sheetFill.alpha > t50.sheetFill.alpha && t50.sheetFill.alpha > t100.sheetFill.alpha)
+            assertTrue(t0.dialogFill.alpha > t50.dialogFill.alpha && t50.dialogFill.alpha > t100.dialogFill.alpha)
+            assertTrue(t0.chipFill.alpha > t50.chipFill.alpha && t50.chipFill.alpha > t100.chipFill.alpha)
+            assertTrue(t0.inputFill.alpha > t50.inputFill.alpha && t50.inputFill.alpha > t100.inputFill.alpha)
+
+            // 越透亮（100%）光晕穿透增强，0% 更偏柔和磨砂
+            assertTrue(t100.orbPrimary.alpha > t50.orbPrimary.alpha && t50.orbPrimary.alpha > t0.orbPrimary.alpha)
+
+            // 弹窗与 BottomSheet 可读性安全底线
+            assertTrue(t100.sheetFill.alpha >= 0.80f)
+            assertTrue(t100.dialogFill.alpha >= 0.82f)
+            assertTrue(t100.topBarScrolledFill.alpha >= 0.68f)
+
+            // 100% 透亮下高光描边、微弱折射边与内嵌层阶保护
+            assertTrue(t100.rimTopStart.alpha >= t50.rimTopStart.alpha)
+            assertTrue(t100.cardSpecularTop.alpha >= t50.cardSpecularTop.alpha)
+            assertTrue(t100.outerHairline.alpha >= t50.outerHairline.alpha)
+            assertTrue(t100.chromaticRimColors[1].alpha >= 0.90f)
+            assertTrue(t0.withinActiveFill.alpha > t0.withinFill.alpha)
+            assertTrue(t100.withinActiveFill.alpha > t100.withinFill.alpha)
+        }
+    }
+
+    @Test
+    fun liquidGlassTransparency_wcagContrastHoldsAt0And50And100() {
+        listOf(0, 50, 100).forEach { transparency ->
+            listOf(
+                false to false,
+                true to false,
+                true to true
+            ).forEach { (dark, oled) ->
+                val scheme = resolveThemeColorScheme(ThemeStyle.LIQUID_GLASS, darkTheme = dark, oledPureBlack = oled)
+                val semantic = resolveKairoSemanticColors(
+                    themeStyle = ThemeStyle.LIQUID_GLASS,
+                    darkTheme = dark,
+                    oledPureBlack = oled,
+                    liquidGlassTransparency = transparency
+                )
+                val tokens = requireNotNull(semantic.glass)
+                val compositedCard = tokens.cardFill.compositeOver(tokens.backdropBase)
+                val compositedWithOrb = tokens.cardFill.compositeOver(tokens.orbPrimary.compositeOver(tokens.backdropBase))
+
+                listOf(compositedCard, compositedWithOrb).forEach { surface ->
+                    assertContrastAtLeast(4.5, scheme.onSurface, surface, "onSurface t=$transparency ($dark,$oled)")
+                    assertContrastAtLeast(4.5, scheme.onSurfaceVariant, surface, "onSurfaceVariant t=$transparency ($dark,$oled)")
+                    assertContrastAtLeast(4.5, semantic.expense, surface, "expense t=$transparency ($dark,$oled)")
+                    assertContrastAtLeast(4.5, semantic.income, surface, "income t=$transparency ($dark,$oled)")
+                    assertContrastAtLeast(4.5, semantic.transfer, surface, "transfer t=$transparency ($dark,$oled)")
+                }
+            }
+        }
+    }
+
+    @Test
+    fun liquidGlassTransparency_nonLiquidGlassThemesStayCompletelyUnaffected() {
+        val nonGlassStyles = ThemeStyle.all.filterNot { it == ThemeStyle.LIQUID_GLASS }
+        assertEquals(10, nonGlassStyles.size)
+
+        nonGlassStyles.forEach { style ->
+            listOf(
+                false to false,
+                true to false,
+                true to true
+            ).forEach { (dark, oled) ->
+                val s0 = resolveKairoSemanticColors(style, dark, oled, liquidGlassTransparency = 0)
+                val s50 = resolveKairoSemanticColors(style, dark, oled, liquidGlassTransparency = 50)
+                val s100 = resolveKairoSemanticColors(style, dark, oled, liquidGlassTransparency = 100)
+                assertFalse(s0.isLiquidGlass)
+                assertNull(s0.glass)
+                assertEquals(s50, s0)
+                assertEquals(s50, s100)
+
+                val o0 = resolveOverlayThemeColors(style, dark, oled, liquidGlassTransparency = 0)
+                val o50 = resolveOverlayThemeColors(style, dark, oled, liquidGlassTransparency = 50)
+                val o100 = resolveOverlayThemeColors(style, dark, oled, liquidGlassTransparency = 100)
+                assertEquals(o50, o0)
+                assertEquals(o50, o100)
+            }
+        }
+    }
+
+    @Test
+    fun overlayThemeColors_liquidGlassTransparencyPreservesMonotonicityAndWcagFloor() {
+        listOf(
+            false to false,
+            true to false,
+            true to true
+        ).forEach { (dark, oled) ->
+            val o0 = resolveOverlayThemeColors(ThemeStyle.LIQUID_GLASS, dark, oled, liquidGlassTransparency = 0)
+            val o50 = resolveOverlayThemeColors(ThemeStyle.LIQUID_GLASS, dark, oled, liquidGlassTransparency = 50)
+            val o100 = resolveOverlayThemeColors(ThemeStyle.LIQUID_GLASS, dark, oled, liquidGlassTransparency = 100)
+            assertEquals(resolveOverlayThemeColors(ThemeStyle.LIQUID_GLASS, dark, oled), o50)
+
+            val alpha0 = Color(o0.cardBg).alpha
+            val alpha50 = Color(o50.cardBg).alpha
+            val alpha100 = Color(o100.cardBg).alpha
+            assertTrue(alpha0 > alpha50 && alpha50 > alpha100)
+            assertTrue("Expected overlay safety floor >= 0.82f at 100%, got $alpha100", alpha100 >= 0.82f)
+
+            listOf(o0, o50, o100).forEach { overlay ->
+                val cardBg = Color(overlay.cardBg)
+                listOf(Color.Black, Color.White).forEach { thirdPartyBg ->
+                    val effectiveBg = cardBg.compositeOver(thirdPartyBg)
+                    assertContrastAtLeast(4.5, Color(overlay.textPrimary), effectiveBg, "overlay textPrimary ($dark,$oled)")
+                    assertContrastAtLeast(4.5, Color(overlay.textSecondary), effectiveBg, "overlay textSecondary ($dark,$oled)")
+                    assertContrastAtLeast(4.5, Color(overlay.expenseColor), effectiveBg, "overlay expense ($dark,$oled)")
+                    assertContrastAtLeast(4.5, Color(overlay.incomeColor), effectiveBg, "overlay income ($dark,$oled)")
+                    assertContrastAtLeast(4.5, Color(overlay.transferColor), effectiveBg, "overlay transfer ($dark,$oled)")
+                }
+            }
+        }
     }
 
     private fun assertContrastAtLeast(minRatio: Double, fg: Color, bg: Color, label: String) {

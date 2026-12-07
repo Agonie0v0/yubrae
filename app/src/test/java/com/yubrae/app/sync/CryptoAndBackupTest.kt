@@ -1,5 +1,6 @@
 package com.yubrae.app.sync
 
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.yubrae.app.data.db.AccountAliasEntity
 import com.yubrae.app.data.db.AccountEntity
 import com.yubrae.app.data.db.AccountGroup
@@ -21,17 +22,29 @@ import com.yubrae.app.data.db.TransactionEntity
 import com.yubrae.app.data.db.TransactionStatus
 import com.yubrae.app.data.db.TransactionType
 import com.yubrae.app.data.prefs.AppSettings
+import com.yubrae.app.data.prefs.SettingsStore
 import com.yubrae.app.data.prefs.ThemeMode
 import com.yubrae.app.data.prefs.ThemeStyle
 import com.yubrae.app.domain.FakeDebtRecordDao
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
 
 class CryptoAndBackupTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     @Test
     fun encryptAndDecrypt_roundTripsAndUsesKlbk1HeaderWithRandomSaltAndIv() {
@@ -854,5 +867,114 @@ class CryptoAndBackupTest {
         assertEquals(ThemeStyle.LIQUID_GLASS, db.settings.themeStyle)
         assertTrue(db.settings.oledPureBlack)
         assertEquals(ThemeMode.DARK, db.settings.themeMode)
+    }
+
+    @Test
+    fun backupSerializer_roundTripsLiquidGlassTransparencyAndClampsAndDefaultsLegacy() = runTest {
+        val db = InMemorySyncDatabase()
+        db.settings = AppSettings(
+            themeMode = ThemeMode.LIGHT,
+            themeStyle = ThemeStyle.LIQUID_GLASS,
+            liquidGlassTransparency = 82
+        )
+
+        val serializer = db.createSerializer()
+        val exportedJson = serializer.exportToJson()
+        assertTrue(exportedJson.contains("\"liquidGlassTransparency\":82"))
+
+        val decoded = serializer.decodeFromJson(exportedJson)
+        assertEquals(82, decoded.settings.liquidGlassTransparency)
+
+        db.settings = AppSettings(liquidGlassTransparency = 15)
+        serializer.restoreFromJson(exportedJson)
+        assertEquals(82, db.settings.liquidGlassTransparency)
+
+        // toSnapshotDto 与 applyOnto 越界 clamp 校验
+        val negativeDto = AppSettings(liquidGlassTransparency = -25).toSnapshotDto()
+        val overDto = AppSettings(liquidGlassTransparency = 188).toSnapshotDto()
+        assertEquals(0, negativeDto.liquidGlassTransparency)
+        assertEquals(100, overDto.liquidGlassTransparency)
+        assertEquals(0, SettingsSnapshotDto(liquidGlassTransparency = -10).applyOnto(AppSettings()).liquidGlassTransparency)
+        assertEquals(100, SettingsSnapshotDto(liquidGlassTransparency = 160).applyOnto(AppSettings()).liquidGlassTransparency)
+
+        // 旧版备份缺少 liquidGlassTransparency 字段时默认回退 50
+        val legacyJson = """
+            {
+              "formatVersion": 3,
+              "exportedAtMillis": 1795320000000,
+              "appName": "Yubrae",
+              "settings": {
+                "baseCurrency": "CNY",
+                "themeStyle": "LIQUID_GLASS"
+              }
+            }
+        """.trimIndent()
+        val legacyDecoded = serializer.decodeFromJson(legacyJson)
+        assertEquals(50, legacyDecoded.settings.liquidGlassTransparency)
+        serializer.restoreFromJson(legacyJson)
+        assertEquals(50, db.settings.liquidGlassTransparency)
+
+        // 外部损坏/越界 JSON 数值自动 clamp 到 0..100
+        val outOfRangeLowJson = """
+            {
+              "formatVersion": 3,
+              "exportedAtMillis": 1795320000000,
+              "appName": "Yubrae",
+              "settings": {
+                "liquidGlassTransparency": -12
+              }
+            }
+        """.trimIndent()
+        serializer.restoreFromJson(outOfRangeLowJson)
+        assertEquals(0, db.settings.liquidGlassTransparency)
+
+        val outOfRangeHighJson = """
+            {
+              "formatVersion": 3,
+              "exportedAtMillis": 1795320000000,
+              "appName": "Yubrae",
+              "settings": {
+                "liquidGlassTransparency": 145
+              }
+            }
+        """.trimIndent()
+        serializer.restoreFromJson(outOfRangeHighJson)
+        assertEquals(100, db.settings.liquidGlassTransparency)
+    }
+
+    @Test
+    fun settingsStore_dataStoreRoundTripsAndClampsLiquidGlassTransparency() = runTest {
+        val storeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val prefsFile = File(tempFolder.root, "kairo_settings_test.preferences_pb")
+            val dataStore = PreferenceDataStoreFactory.create(
+                scope = storeScope,
+                produceFile = { prefsFile }
+            )
+            val store = SettingsStore(dataStore)
+
+            // 默认值为 50
+            assertEquals(50, store.settingsFlow.first().liquidGlassTransparency)
+            assertEquals(50, store.getSnapshot().liquidGlassTransparency)
+
+            // 正常写入与读取
+            store.saveAll(
+                AppSettings(
+                    themeStyle = ThemeStyle.LIQUID_GLASS,
+                    liquidGlassTransparency = 76
+                )
+            )
+            assertEquals(76, store.settingsFlow.first().liquidGlassTransparency)
+            assertEquals(76, store.getSnapshot().liquidGlassTransparency)
+
+            // 越界 clamp 0..100
+            store.update { it.copy(liquidGlassTransparency = -15) }
+            assertEquals(0, store.getSnapshot().liquidGlassTransparency)
+
+            store.update { it.copy(liquidGlassTransparency = 140) }
+            assertEquals(100, store.getSnapshot().liquidGlassTransparency)
+        } finally {
+            storeScope.cancel()
+        }
     }
 }

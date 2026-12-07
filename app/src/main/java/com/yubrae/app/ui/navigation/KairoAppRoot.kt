@@ -26,6 +26,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -71,6 +72,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -155,6 +157,7 @@ import com.yubrae.app.ui.theme.liquidGlassPress
 import com.yubrae.app.ui.theme.rememberReducedMotion
 import com.yubrae.app.ui.viewmodel.KairoMainViewModel
 import com.yubrae.app.ui.viewmodel.KairoViewModelFactory
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -197,6 +200,13 @@ private sealed interface RootLayer {
     data class Overlay(val kind: String, val accountId: Long) : RootLayer
 }
 
+private data class PagerSyncSnapshot(
+    val currentPage: Int,
+    val settledPage: Int,
+    val isScrollInProgress: Boolean,
+    val programmaticTarget: Int?
+)
+
 @Composable
 fun KairoAppRoot(
     container: AppContainer,
@@ -237,6 +247,11 @@ fun KairoAppRoot(
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     val pagerState = rememberPagerState(initialPage = selectedTab.coerceIn(0, bottomTabs.lastIndex)) { bottomTabs.size }
+    var programmaticTargetTab by remember { mutableStateOf<Int?>(null) }
+    var tabScrollToken by remember { mutableIntStateOf(0) }
+    var tabScrollJob by remember { mutableStateOf<Job?>(null) }
+    val isPagerDragging by pagerState.interactionSource.collectIsDraggedAsState()
+    var liveGlassTransparencyPreview by remember { mutableStateOf<Int?>(null) }
     var isTxMultiSelect by remember { mutableStateOf(false) }
     var settingsSubRoute by rememberSaveable { mutableStateOf(SettingsRoutes.HUB) }
     var overlayKind by rememberSaveable { mutableStateOf(OverlayRouteKinds.NONE) }
@@ -311,17 +326,52 @@ fun KairoAppRoot(
         }
     }
 
-    // 双向同步 HorizontalPager 与底栏选中状态
+    // 手指横向拖拽 HorizontalPager 时立即取消残留程序化切页任务，确保页码与透镜无缝接管
+    LaunchedEffect(isPagerDragging) {
+        if (isPagerDragging) {
+            tabScrollJob?.cancel()
+            tabScrollJob = null
+            tabScrollToken++
+            programmaticTargetTab = null
+        }
+    }
+
+    // 双向同步 HorizontalPager 与底栏选中状态（程序化滚动锁定目标页，避免途经页跳变）
     LaunchedEffect(pagerState) {
-        snapshotFlow { pagerState.currentPage }
+        snapshotFlow {
+            PagerSyncSnapshot(
+                currentPage = pagerState.currentPage,
+                settledPage = pagerState.settledPage,
+                isScrollInProgress = pagerState.isScrollInProgress,
+                programmaticTarget = programmaticTargetTab
+            )
+        }
             .distinctUntilChanged()
-            .collect { page ->
-                selectedTab = page
-                if (page != 0) {
-                    isTxMultiSelect = false
-                }
-                if (page != 3) {
-                    settingsSubRoute = SettingsRoutes.HUB
+            .collect { syncState ->
+                val activeTarget = syncState.programmaticTarget
+                if (activeTarget != null) {
+                    if (!syncState.isScrollInProgress && syncState.currentPage == activeTarget) {
+                        selectedTab = syncState.currentPage
+                        if (syncState.currentPage != 0) {
+                            isTxMultiSelect = false
+                        }
+                        if (syncState.currentPage != 3) {
+                            settingsSubRoute = SettingsRoutes.HUB
+                        }
+                    }
+                } else {
+                    val syncedPage = if (!syncState.isScrollInProgress) {
+                        syncState.settledPage
+                    } else {
+                        syncState.currentPage
+                    }
+                    selectedTab = syncedPage
+                    if (syncedPage != 0) {
+                        isTxMultiSelect = false
+                    }
+                    if (syncedPage != 3) {
+                        settingsSubRoute = SettingsRoutes.HUB
+                    }
                 }
             }
     }
@@ -337,6 +387,10 @@ fun KairoAppRoot(
         var consumed = false
         if (initialTab != null) {
             val targetTab = initialTab.coerceIn(0, 3)
+            tabScrollJob?.cancel()
+            tabScrollJob = null
+            tabScrollToken++
+            programmaticTargetTab = null
             selectedTab = targetTab
             settingsSubRoute = SettingsRoutes.HUB
             overlayKind = OverlayRouteKinds.NONE
@@ -427,7 +481,8 @@ fun KairoAppRoot(
         dynamicColor = settings.dynamicColor,
         themeStyle = settings.themeStyle,
         oledPureBlack = settings.oledPureBlack,
-        greenExpenseMode = settings.greenExpenseMode
+        greenExpenseMode = settings.greenExpenseMode,
+        liquidGlassTransparency = (liveGlassTransparencyPreview ?: settings.liquidGlassTransparency).coerceIn(0, 100)
     ) {
         CompositionLocalProvider(LocalPrivacyMasked provides settings.privacyMaskEnabled) {
             Box(modifier = Modifier.fillMaxSize()) {
@@ -557,6 +612,10 @@ fun KairoAppRoot(
                                         showQuickRecord = true
                                     },
                                     onOpenAccountAliases = {
+                                        tabScrollJob?.cancel()
+                                        tabScrollJob = null
+                                        tabScrollToken++
+                                        programmaticTargetTab = null
                                         overlayKind = OverlayRouteKinds.NONE
                                         selectedTab = 3
                                         settingsSubRoute = SettingsRoutes.RULES
@@ -609,7 +668,9 @@ fun KairoAppRoot(
                                 )
                                 SettingsRoutes.APPEARANCE -> AppearanceSecurityScreen(
                                     viewModel = viewModel,
-                                    onBack = { settingsSubRoute = SettingsRoutes.HUB }
+                                    onBack = { settingsSubRoute = SettingsRoutes.HUB },
+                                    liveGlassTransparencyPreview = liveGlassTransparencyPreview,
+                                    onGlassTransparencyPreviewChange = { liveGlassTransparencyPreview = it }
                                 )
                                 SettingsRoutes.LOGS -> CaptureLogsScreen(
                                     viewModel = viewModel,
@@ -653,6 +714,14 @@ fun KairoAppRoot(
                         }
 
                         RootLayer.MainTabs -> {
+                            DisposableEffect(Unit) {
+                                onDispose {
+                                    tabScrollJob?.cancel()
+                                    tabScrollJob = null
+                                    tabScrollToken++
+                                    programmaticTargetTab = null
+                                }
+                            }
                             Scaffold(
                                 containerColor = KairoTheme.screenContainerColor,
                                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -684,29 +753,57 @@ fun KairoAppRoot(
                                         selectedTab = selectedTab,
                                         pendingCount = pendingCount,
                                         hasUpdateBadge = hasAvailableUpdate,
+                                        isPagerDragging = isPagerDragging,
                                         pagerOffsetProvider = {
                                             (pagerState.currentPage + pagerState.currentPageOffsetFraction)
                                                 .coerceIn(0f, bottomTabs.lastIndex.toFloat())
                                         },
                                         onSelectTab = { index ->
+                                            val targetTab = index.coerceIn(0, bottomTabs.lastIndex)
+                                            val prevSelected = selectedTab
                                             val currentPage = pagerState.currentPage
-                                            if (index == 3 || index != currentPage) {
+                                            if (targetTab == 3 || targetTab != prevSelected || targetTab != currentPage) {
                                                 settingsSubRoute = SettingsRoutes.HUB
                                             }
-                                            if (index != currentPage) {
-                                                scope.launch {
-                                                    if (reducedMotion) {
-                                                        pagerState.scrollToPage(index)
-                                                    } else if (abs(index - currentPage) == 1) {
-                                                        pagerState.animateScrollToPage(
-                                                            page = index,
-                                                            animationSpec = tween(
-                                                                durationMillis = 180,
-                                                                easing = FastOutSlowInEasing
+                                            if (targetTab != 0) {
+                                                isTxMultiSelect = false
+                                            }
+                                            val alreadySettled = currentPage == targetTab &&
+                                                abs(pagerState.currentPageOffsetFraction) < 0.001f &&
+                                                !pagerState.isScrollInProgress
+                                            selectedTab = targetTab
+                                            tabScrollJob?.cancel()
+                                            if (alreadySettled) {
+                                                tabScrollJob = null
+                                                tabScrollToken++
+                                                programmaticTargetTab = null
+                                            } else {
+                                                val token = ++tabScrollToken
+                                                val visualPage = (currentPage + pagerState.currentPageOffsetFraction)
+                                                    .coerceIn(0f, bottomTabs.lastIndex.toFloat())
+                                                val shouldAnimateAdjacent = !reducedMotion && (
+                                                    abs(targetTab - currentPage) <= 1 ||
+                                                        (abs(targetTab - prevSelected) <= 1 && abs(targetTab - visualPage) < 1.85f)
+                                                    )
+                                                programmaticTargetTab = targetTab
+                                                tabScrollJob = scope.launch {
+                                                    try {
+                                                        if (shouldAnimateAdjacent) {
+                                                            pagerState.animateScrollToPage(
+                                                                page = targetTab,
+                                                                animationSpec = tween(
+                                                                    durationMillis = 180,
+                                                                    easing = FastOutSlowInEasing
+                                                                )
                                                             )
-                                                        )
-                                                    } else {
-                                                        pagerState.scrollToPage(index)
+                                                        } else {
+                                                            pagerState.scrollToPage(targetTab)
+                                                        }
+                                                    } finally {
+                                                        if (tabScrollToken == token) {
+                                                            programmaticTargetTab = null
+                                                            tabScrollJob = null
+                                                        }
                                                     }
                                                 }
                                             }
@@ -814,6 +911,10 @@ fun KairoAppRoot(
                                                 listState = assetsListState,
                                                 onTogglePrivacy = onTogglePrivacy,
                                                 onOpenExchangeRates = {
+                                                    tabScrollJob?.cancel()
+                                                    tabScrollJob = null
+                                                    tabScrollToken++
+                                                    programmaticTargetTab = null
                                                     selectedTab = 3
                                                     settingsSubRoute = SettingsRoutes.RATES
                                                     scope.launch {
@@ -1346,6 +1447,7 @@ private fun YubraeBottomBar(
     selectedTab: Int,
     pendingCount: Int,
     hasUpdateBadge: Boolean = false,
+    isPagerDragging: Boolean = false,
     pagerOffsetProvider: () -> Float = { selectedTab.toFloat() },
     onSelectTab: (Int) -> Unit,
     onQuickRecord: () -> Unit,
@@ -1358,34 +1460,106 @@ private fun YubraeBottomBar(
         val dockShape = RoundedCornerShape(30.dp)
         val reducedMotion = rememberReducedMotion()
         val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-        val scope = rememberCoroutineScope()
-        val latestSelectedTab by rememberUpdatedState(selectedTab)
         val latestOnSelectTab by rememberUpdatedState(onSelectTab)
 
-        var isDockGestureActive by remember { mutableStateOf(false) }
+        var isFingerDragging by remember { mutableStateOf(false) }
+        var isDockPressed by remember { mutableStateOf(false) }
+        var isSlotSpringing by remember { mutableStateOf(false) }
+        var slotAnimToken by remember { mutableIntStateOf(0) }
+        var activeSpringToken by remember { mutableIntStateOf(0) }
+        var completedSpringToken by remember { mutableIntStateOf(0) }
+        var fingerDragSlot by remember { mutableFloatStateOf(tabToPhysicalSlot(selectedTab)) }
+        var pendingReleaseFromSlot by remember { mutableStateOf<Float?>(null) }
+        var releaseTrigger by remember { mutableIntStateOf(0) }
+
         var dockHoveredTab by remember { mutableIntStateOf(-1) }
         val dockSlotAnim = remember { Animatable(tabToPhysicalSlot(selectedTab)) }
         val dockLiftAnim = remember { Animatable(0f) }
         val dockInnerWidthHolder = remember { FloatArray(1) }
         var lastNonDragTab by remember { mutableIntStateOf(selectedTab) }
-        var dockAnimJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
-        LaunchedEffect(selectedTab, reducedMotion) {
+        // 声明式驱动透镜抬升膨胀，避免 scope.launch 并发竞态
+        LaunchedEffect(isFingerDragging, isDockPressed, reducedMotion) {
+            if (reducedMotion) {
+                dockLiftAnim.snapTo(0f)
+            } else if (isFingerDragging || isDockPressed) {
+                dockLiftAnim.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(
+                        dampingRatio = 0.65f,
+                        stiffness = Spring.StiffnessMedium
+                    )
+                )
+            } else {
+                dockLiftAnim.animateTo(
+                    targetValue = 0f,
+                    animationSpec = spring(
+                        dampingRatio = 0.62f,
+                        stiffness = Spring.StiffnessMedium
+                    )
+                )
+            }
+        }
+
+        // 槽位弹簧动画：自增 token + try/finally 确保协程取消时绝不遗留死锁态
+        LaunchedEffect(selectedTab, isFingerDragging, isPagerDragging, releaseTrigger, reducedMotion) {
+            if (isFingerDragging) {
+                return@LaunchedEffect
+            }
+            if (isPagerDragging) {
+                val token = ++slotAnimToken
+                activeSpringToken = token
+                completedSpringToken = token
+                isSlotSpringing = false
+                pendingReleaseFromSlot = null
+                lastNonDragTab = selectedTab
+                return@LaunchedEffect
+            }
+
             val prevTab = lastNonDragTab
             lastNonDragTab = selectedTab
-            if (!isDockGestureActive && !reducedMotion && abs(selectedTab - prevTab) > 1) {
-                dockAnimJob?.cancel()
-                dockAnimJob = launch {
-                    isDockGestureActive = true
-                    dockSlotAnim.snapTo(tabToPhysicalSlot(prevTab))
+            val releaseFrom = pendingReleaseFromSlot
+            val wasSpringInterrupted = completedSpringToken != activeSpringToken
+
+            if (reducedMotion) {
+                val token = ++slotAnimToken
+                activeSpringToken = token
+                completedSpringToken = token
+                isSlotSpringing = false
+                pendingReleaseFromSlot = null
+                dockSlotAnim.snapTo(tabToPhysicalSlot(selectedTab))
+                return@LaunchedEffect
+            }
+
+            if (releaseFrom != null || wasSpringInterrupted || abs(selectedTab - prevTab) > 1) {
+                val startSlot = releaseFrom
+                    ?: if (wasSpringInterrupted) dockSlotAnim.value else tabToPhysicalSlot(prevTab)
+                val targetSlot = tabToPhysicalSlot(selectedTab)
+                val token = ++slotAnimToken
+                activeSpringToken = token
+                try {
+                    isSlotSpringing = true
+                    dockSlotAnim.snapTo(startSlot)
+                    pendingReleaseFromSlot = null
                     dockSlotAnim.animateTo(
-                        targetValue = tabToPhysicalSlot(selectedTab),
-                        animationSpec = spring(
-                            dampingRatio = 0.78f,
-                            stiffness = Spring.StiffnessMediumLow
-                        )
+                        targetValue = targetSlot,
+                        animationSpec = if (releaseFrom != null) {
+                            spring(
+                                dampingRatio = 0.68f,
+                                stiffness = Spring.StiffnessMedium
+                            )
+                        } else {
+                            spring(
+                                dampingRatio = 0.78f,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
+                        }
                     )
-                    isDockGestureActive = false
+                    completedSpringToken = token
+                } finally {
+                    if (slotAnimToken == token) {
+                        isSlotSpringing = false
+                    }
                 }
             }
         }
@@ -1485,6 +1659,7 @@ private fun YubraeBottomBar(
                                 var totalDx = 0f
                                 var totalDy = 0f
                                 var lastHapticTab = -1
+                                isDockPressed = true
 
                                 try {
                                     while (true) {
@@ -1500,36 +1675,11 @@ private fun YubraeBottomBar(
                                                 finishedNormally = true
                                                 val rawSlot = rawXToSlotFloat(change.position.x, innerWidth)
                                                 val targetTab = dockRawSlotToTab(rawSlot)
-                                                val targetPhysical = tabToPhysicalSlot(targetTab)
-                                                dockHoveredTab = targetTab
+                                                val releaseSlot = (rawSlot - 0.5f).coerceIn(0f, 4f)
+                                                fingerDragSlot = releaseSlot
+                                                pendingReleaseFromSlot = releaseSlot
+                                                releaseTrigger++
                                                 latestOnSelectTab(targetTab)
-                                                dockAnimJob?.cancel()
-                                                dockAnimJob = scope.launch {
-                                                    isDockGestureActive = true
-                                                    if (reducedMotion) {
-                                                        dockSlotAnim.snapTo(targetPhysical)
-                                                        dockLiftAnim.snapTo(0f)
-                                                    } else {
-                                                        launch {
-                                                            dockLiftAnim.animateTo(
-                                                                0f,
-                                                                spring(
-                                                                    dampingRatio = 0.62f,
-                                                                    stiffness = Spring.StiffnessMedium
-                                                                )
-                                                            )
-                                                        }
-                                                        dockSlotAnim.animateTo(
-                                                            targetPhysical,
-                                                            spring(
-                                                                dampingRatio = 0.68f,
-                                                                stiffness = Spring.StiffnessMedium
-                                                            )
-                                                        )
-                                                    }
-                                                    isDockGestureActive = false
-                                                    dockHoveredTab = -1
-                                                }
                                             }
                                             break
                                         }
@@ -1544,25 +1694,18 @@ private fun YubraeBottomBar(
                                             if (abs(totalDx) > touchSlop && abs(totalDx) >= abs(totalDy)) {
                                                 dragStarted = true
                                                 change.consume()
-                                                dockAnimJob?.cancel()
                                                 val rawSlot = rawXToSlotFloat(change.position.x, innerWidth)
                                                 val initialPhysical = (rawSlot - 0.5f).coerceIn(0f, 4f)
                                                 val initialTab = dockRawSlotToTab(rawSlot)
                                                 lastHapticTab = initialTab
                                                 dockHoveredTab = initialTab
-                                                isDockGestureActive = true
-                                                scope.launch {
-                                                    dockSlotAnim.snapTo(initialPhysical)
-                                                    if (!reducedMotion) {
-                                                        dockLiftAnim.animateTo(
-                                                            1f,
-                                                            spring(
-                                                                dampingRatio = 0.65f,
-                                                                stiffness = Spring.StiffnessMedium
-                                                            )
-                                                        )
-                                                    }
-                                                }
+                                                val token = ++slotAnimToken
+                                                activeSpringToken = token
+                                                completedSpringToken = token
+                                                isSlotSpringing = false
+                                                pendingReleaseFromSlot = null
+                                                fingerDragSlot = initialPhysical
+                                                isFingerDragging = true
                                             }
                                         } else {
                                             change.consume()
@@ -1574,42 +1717,17 @@ private fun YubraeBottomBar(
                                                 lastHapticTab = hoveredTab
                                                 dockHoveredTab = hoveredTab
                                             }
-                                            scope.launch {
-                                                dockSlotAnim.snapTo(physicalSlot)
-                                            }
+                                            fingerDragSlot = physicalSlot
                                         }
                                     }
                                 } finally {
                                     if (dragStarted && !finishedNormally) {
-                                        val fallbackTab = lastHapticTab.takeIf { it in 0..3 } ?: latestSelectedTab
-                                        val fallbackPhysical = tabToPhysicalSlot(fallbackTab)
-                                        dockAnimJob?.cancel()
-                                        dockAnimJob = scope.launch {
-                                            if (reducedMotion) {
-                                                dockSlotAnim.snapTo(fallbackPhysical)
-                                                dockLiftAnim.snapTo(0f)
-                                            } else {
-                                                launch {
-                                                    dockLiftAnim.animateTo(
-                                                        0f,
-                                                        spring(
-                                                            dampingRatio = 0.65f,
-                                                            stiffness = Spring.StiffnessMedium
-                                                        )
-                                                    )
-                                                }
-                                                dockSlotAnim.animateTo(
-                                                    fallbackPhysical,
-                                                    spring(
-                                                        dampingRatio = 0.72f,
-                                                        stiffness = Spring.StiffnessMedium
-                                                    )
-                                                )
-                                            }
-                                            isDockGestureActive = false
-                                            dockHoveredTab = -1
-                                        }
+                                        pendingReleaseFromSlot = fingerDragSlot
+                                        releaseTrigger++
                                     }
+                                    isFingerDragging = false
+                                    isDockPressed = false
+                                    dockHoveredTab = -1
                                 }
                             }
                         }
@@ -1631,10 +1749,12 @@ private fun YubraeBottomBar(
                             .graphicsLayer {
                                 val slotStepPx = size.width
                                 val rawPage = pagerOffsetProvider().coerceIn(0f, 3f)
-                                val physicalSlot = if (isDockGestureActive) {
-                                    dockSlotAnim.value.coerceIn(0f, 4f)
-                                } else {
-                                    pageOffsetToPhysicalSlot(rawPage)
+                                val pendingRelease = pendingReleaseFromSlot
+                                val physicalSlot = when {
+                                    isFingerDragging -> fingerDragSlot.coerceIn(0f, 4f)
+                                    pendingRelease != null -> pendingRelease.coerceIn(0f, 4f)
+                                    isSlotSpringing && !isPagerDragging -> dockSlotAnim.value.coerceIn(0f, 4f)
+                                    else -> pageOffsetToPhysicalSlot(rawPage)
                                 }
                                 val distFromCenter = abs(physicalSlot - 2f)
                                 val passWeight = (1f - distFromCenter).coerceIn(0f, 1f)

@@ -119,6 +119,7 @@ import com.yubrae.app.ui.components.transactionAmountColor
 import com.yubrae.app.ui.theme.KairoTheme
 import com.yubrae.app.ui.theme.LiquidGlassTokens
 import com.yubrae.app.ui.theme.YubraeTheme
+import com.yubrae.app.ui.theme.interpolateGlassAlpha
 import com.yubrae.app.ui.theme.liquidGlassPill
 import com.yubrae.app.ui.theme.liquidGlassSurface
 import com.yubrae.app.ui.theme.tabular
@@ -229,7 +230,8 @@ internal fun FloatingConfirmOverlayRoot(
         dynamicColor = settings.dynamicColor,
         themeStyle = settings.themeStyle,
         oledPureBlack = settings.oledPureBlack,
-        greenExpenseMode = settings.greenExpenseMode
+        greenExpenseMode = settings.greenExpenseMode,
+        liquidGlassTransparency = settings.liquidGlassTransparency
     ) {
         val focusManager = LocalFocusManager.current
 
@@ -249,10 +251,17 @@ internal fun FloatingConfirmOverlayRoot(
             val isGlass = semantic.isLiquidGlass && glass != null
             val cardShape = RoundedCornerShape(24.dp)
             val overlayGlassModifier = if (semantic.isLiquidGlass && glass != null) {
+                val transparency = settings.liquidGlassTransparency.coerceIn(0, 100)
                 val overlayFill = when {
-                    glass.isOledPureBlack -> Color(0xFF080D14).copy(alpha = 0.94f)
-                    glass.isDark -> Color(0xFF0F2036).copy(alpha = 0.92f)
-                    else -> Color(0xFFF3F8FF).copy(alpha = 0.92f)
+                    glass.isOledPureBlack -> Color(0xFF080D14).copy(
+                        alpha = interpolateGlassAlpha(transparency, 0.97f, 0.94f, 0.86f)
+                    )
+                    glass.isDark -> Color(0xFF0F2036).copy(
+                        alpha = interpolateGlassAlpha(transparency, 0.96f, 0.92f, 0.85f)
+                    )
+                    else -> Color(0xFFF3F8FF).copy(
+                        alpha = interpolateGlassAlpha(transparency, 0.96f, 0.92f, 0.88f)
+                    )
                 }
                 val overlaySpecular = glass.cardSpecularTop.copy(
                     alpha = if (glass.isDark) 0.14f else 0.48f

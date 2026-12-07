@@ -82,7 +82,8 @@ data class SettingsSnapshotDto(
     val hiddenAssetAccountIds: List<Long> = emptyList(),
     val hiddenAssetModules: List<String> = emptyList(),
     val assetGroupOrder: List<String> = emptyList(),
-    val collapsedAssetGroups: List<String> = emptyList()
+    val collapsedAssetGroups: List<String> = emptyList(),
+    val liquidGlassTransparency: Int = 50
 )
 
 @Serializable
@@ -323,7 +324,8 @@ internal fun AppSettings.toSnapshotDto(): SettingsSnapshotDto = SettingsSnapshot
     hiddenAssetAccountIds = hiddenAssetAccountIds.sorted(),
     hiddenAssetModules = hiddenAssetModules.sorted(),
     assetGroupOrder = assetGroupOrder.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
-    collapsedAssetGroups = collapsedAssetGroups.map { it.trim() }.filter { it.isNotEmpty() }.sorted()
+    collapsedAssetGroups = collapsedAssetGroups.map { it.trim() }.filter { it.isNotEmpty() }.sorted(),
+    liquidGlassTransparency = liquidGlassTransparency.coerceIn(0, 100)
 )
 
 internal fun SettingsSnapshotDto.applyOnto(current: AppSettings): AppSettings = current.copy(
@@ -353,7 +355,8 @@ internal fun SettingsSnapshotDto.applyOnto(current: AppSettings): AppSettings = 
     hiddenAssetAccountIds = hiddenAssetAccountIds.toSet(),
     hiddenAssetModules = hiddenAssetModules.map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
     assetGroupOrder = assetGroupOrder.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
-    collapsedAssetGroups = collapsedAssetGroups.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+    collapsedAssetGroups = collapsedAssetGroups.map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
+    liquidGlassTransparency = liquidGlassTransparency.coerceIn(0, 100)
 )
 
 internal fun AccountEntity.toDto() = AccountDto(
