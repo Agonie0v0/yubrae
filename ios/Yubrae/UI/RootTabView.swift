@@ -73,6 +73,8 @@ public struct RootTabView: View {
     @State private var lastDockHapticTab: YubraeTab?
     @State private var didTriggerCenterLongPress = false
     @GestureState private var isCenterLongPressTracking = false
+    @GestureState private var isDockGestureTracking = false
+    @State private var liveGlassTransparencyPreview: Int? = nil
 
     // Global Update Check State
     @State private var availableUpdate: AppUpdateInfo?
@@ -99,8 +101,23 @@ public struct RootTabView: View {
         self.store = store
     }
 
+    private var effectiveSettings: AppSettings {
+        guard let preview = liveGlassTransparencyPreview else { return store.settings }
+        var copy = store.settings
+        copy.liquidGlassTransparency = AppSettings.clampLiquidGlassTransparency(preview)
+        return copy
+    }
+
     private var palette: YubraePalette {
-        YubraeTheme.palette(for: store.settings, colorScheme: colorScheme)
+        YubraeTheme.palette(for: effectiveSettings, colorScheme: colorScheme)
+    }
+
+    private var isAnyDockInterruptingOverlayActive: Bool {
+        quickRecordContext != nil
+            || smartInputLaunch != nil
+            || isBiometricLocked
+            || showUpdateSheet
+            || showKlbkPassphraseSheet
     }
 
     private var hasUpdateBadge: Bool {
@@ -209,6 +226,7 @@ public struct RootTabView: View {
                     .zIndex(90)
             }
         }
+        .environment(\.yubraeLiveGlassTransparencyPreview, $liveGlassTransparencyPreview)
         .fullScreenCover(item: $quickRecordContext) { ctx in
             QuickRecordSheet(store: store, editingTransaction: ctx.editingTransaction)
                 .yubraeSheetStyle(palette: palette)
@@ -248,10 +266,19 @@ public struct RootTabView: View {
             consumePendingSmartInputIfReady()
         }
         .onChange(of: selectedTab) { _ in
+            if isDockDragging || dockDragSlot != nil || lastDockHapticTab != nil {
+                resetDockDragState(animated: true)
+            }
             triggerImpactFeedback(.light)
         }
         .onChange(of: scenePhase) { newPhase in
             handleScenePhaseChange(newPhase)
+        }
+        .onChange(of: store.settings.themeStyle) { newStyle in
+            if ThemeStyle.from(newStyle) != .liquidGlass {
+                liveGlassTransparencyPreview = nil
+                resetDockDragState(animated: false)
+            }
         }
         .onChange(of: store.pendingSmartInputLaunch) { newLaunch in
             if newLaunch != nil {
@@ -303,6 +330,30 @@ public struct RootTabView: View {
         generator.selectionChanged()
     }
 
+    private func resetDockDragState(animated: Bool) {
+        guard isDockDragging || dockDragSlot != nil || lastDockHapticTab != nil else { return }
+        let resetBlock = {
+            isDockDragging = false
+            dockDragSlot = nil
+            lastDockHapticTab = nil
+        }
+        if animated {
+            withAnimation(
+                reduceMotion
+                    ? .easeOut(duration: 0.14)
+                    : .spring(response: 0.36, dampingFraction: 0.78)
+            ) {
+                resetBlock()
+            }
+        } else {
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) {
+                resetBlock()
+            }
+        }
+    }
+
     @ViewBuilder
     private var yubraeBottomTabBar: some View {
         if palette.isLiquidGlass {
@@ -323,6 +374,7 @@ public struct RootTabView: View {
                 ZStack {
                     Capsule(style: .continuous)
                         .fill(.ultraThinMaterial)
+                        .opacity(max(0.66, palette.glassMaterialOpacity))
                     Capsule(style: .continuous)
                         .fill(
                             LinearGradient(
@@ -397,6 +449,9 @@ public struct RootTabView: View {
             )
             .simultaneousGesture(
                 DragGesture(minimumDistance: 8, coordinateSpace: .local)
+                    .updating($isDockGestureTracking) { _, state, _ in
+                        state = true
+                    }
                     .onChanged { value in
                         let horizontalInset: CGFloat = 8
                         let slotSpacing: CGFloat = 4
@@ -460,10 +515,34 @@ public struct RootTabView: View {
                         ) {
                             isDockDragging = false
                             dockDragSlot = nil
-                            selectedTab = targetTab
+                            if selectedTab != targetTab {
+                                selectedTab = targetTab
+                            }
                         }
                     }
             )
+            .onChange(of: isDockGestureTracking) { tracking in
+                if !tracking && (isDockDragging || dockDragSlot != nil || lastDockHapticTab != nil) {
+                    DispatchQueue.main.async {
+                        if !isDockGestureTracking && (isDockDragging || dockDragSlot != nil || lastDockHapticTab != nil) {
+                            resetDockDragState(animated: true)
+                        }
+                    }
+                }
+            }
+            .onChange(of: isAnyDockInterruptingOverlayActive) { active in
+                if active {
+                    resetDockDragState(animated: false)
+                }
+            }
+            .onChange(of: palette.isLiquidGlass) { isGlass in
+                if !isGlass {
+                    resetDockDragState(animated: false)
+                }
+            }
+            .onDisappear {
+                resetDockDragState(animated: false)
+            }
             .shadow(color: palette.glassShadowColor, radius: 18, x: 0, y: 8)
             .padding(.horizontal, 14)
             .padding(.bottom, 6)
@@ -523,6 +602,9 @@ public struct RootTabView: View {
 
         return Button {
             guard !isDockDragging else { return }
+            if dockDragSlot != nil || lastDockHapticTab != nil {
+                resetDockDragState(animated: true)
+            }
             if selectedTab != tab {
                 if abs(tab.rawValue - selectedTab.rawValue) == 1 {
                     withAnimation(.easeOut(duration: 0.2)) {
@@ -948,6 +1030,11 @@ public struct RootTabView: View {
     }
 
     private func handleScenePhaseChange(_ newPhase: ScenePhase) {
+        if newPhase != .active {
+            resetDockDragState(animated: false)
+            isCenterButtonPressed = false
+            didTriggerCenterLongPress = false
+        }
         switch newPhase {
         case .background:
             if store.settings.biometricLockEnabled {
@@ -1395,15 +1482,16 @@ private struct YubraeDockSlidingLens: View, Animatable {
     }
 
     var body: some View {
+        let safeSlot = slotProgress.isFinite ? min(max(slotProgress, 0), 4) : 0
         let horizontalInset: CGFloat = 8
         let slotSpacing: CGFloat = 4
         let innerWidth = max(1, dockSize.width - horizontalInset * 2)
         let slotWidth = max(24, (innerWidth - slotSpacing * 4) / 5)
-        let centerX = horizontalInset + slotProgress * (slotWidth + slotSpacing) + slotWidth * 0.5
+        let centerX = horizontalInset + safeSlot * (slotWidth + slotSpacing) + slotWidth * 0.5
         let centerY = dockSize.height * 0.5
 
         // 经过中央 '+' 槽位 (slot=2) 时平滑压窄降透，丝滑掠过中央棱镜胶囊而不生硬碰撞
-        let centerProximity = max(0, 1.0 - abs(slotProgress - 2.0) / 0.72)
+        let centerProximity = max(0, 1.0 - abs(safeSlot - 2.0) / 0.72)
         let dragScale: CGFloat = (isDragging && !reduceMotion) ? 1.07 : 1.0
         let scaleX = dragScale * (1.0 - 0.16 * centerProximity)
         let scaleY = dragScale * (1.0 - 0.06 * centerProximity)

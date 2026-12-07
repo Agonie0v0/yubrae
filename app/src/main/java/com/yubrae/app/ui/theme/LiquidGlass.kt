@@ -27,9 +27,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -231,13 +232,212 @@ private val OledLiquidGlassTokens = LiquidGlassTokens(
     isOledPureBlack = true
 )
 
+private data class GlassTransparencyEndpoints(
+    val cardFillFrosted: Float,
+    val cardFillCrystal: Float,
+    val cardElevatedFillFrosted: Float,
+    val cardElevatedFillCrystal: Float,
+    val dockFillFrosted: Float,
+    val dockFillCrystal: Float,
+    val sheetFillFrosted: Float,
+    val sheetFillCrystal: Float,
+    val dialogFillFrosted: Float,
+    val dialogFillCrystal: Float,
+    val chipFillFrosted: Float,
+    val chipFillCrystal: Float,
+    val inputFillFrosted: Float,
+    val inputFillCrystal: Float,
+    val topBarScrolledFillFrosted: Float,
+    val topBarScrolledFillCrystal: Float,
+    val orbPrimaryFrosted: Float,
+    val orbPrimaryCrystal: Float,
+    val orbSecondaryFrosted: Float,
+    val orbSecondaryCrystal: Float,
+    val orbTertiaryFrosted: Float,
+    val orbTertiaryCrystal: Float,
+    val cardSpecularTopFrosted: Float,
+    val cardSpecularTopCrystal: Float,
+    val cardSpecularBottomFrosted: Float,
+    val cardSpecularBottomCrystal: Float,
+    val rimTopStartFrosted: Float,
+    val rimTopStartCrystal: Float,
+    val rimMidFrosted: Float,
+    val rimMidCrystal: Float,
+    val rimBottomEndFrosted: Float,
+    val rimBottomEndCrystal: Float,
+    val dockRimFrosted: Float,
+    val dockRimCrystal: Float,
+    val dockPillActiveFillFrosted: Float,
+    val dockPillActiveFillCrystal: Float,
+    val hairlineFrosted: Float,
+    val hairlineCrystal: Float,
+    val outerHairlineFrosted: Float,
+    val outerHairlineCrystal: Float,
+    val withinFillFrosted: Float,
+    val withinFillCrystal: Float,
+    val withinActiveFillFrosted: Float,
+    val withinActiveFillCrystal: Float
+)
+
+private val LightGlassTransparencyEndpoints = GlassTransparencyEndpoints(
+    cardFillFrosted = 0.90f, cardFillCrystal = 0.28f,
+    cardElevatedFillFrosted = 0.95f, cardElevatedFillCrystal = 0.42f,
+    dockFillFrosted = 0.95f, dockFillCrystal = 0.58f,
+    sheetFillFrosted = 0.98f, sheetFillCrystal = 0.80f,
+    dialogFillFrosted = 0.99f, dialogFillCrystal = 0.83f,
+    chipFillFrosted = 0.88f, chipFillCrystal = 0.28f,
+    inputFillFrosted = 0.92f, inputFillCrystal = 0.38f,
+    topBarScrolledFillFrosted = 0.96f, topBarScrolledFillCrystal = 0.69f,
+    orbPrimaryFrosted = 0.17f, orbPrimaryCrystal = 0.28f,
+    orbSecondaryFrosted = 0.14f, orbSecondaryCrystal = 0.24f,
+    orbTertiaryFrosted = 0.12f, orbTertiaryCrystal = 0.21f,
+    cardSpecularTopFrosted = 0.48f, cardSpecularTopCrystal = 0.76f,
+    cardSpecularBottomFrosted = 0.02f, cardSpecularBottomCrystal = 0.07f,
+    rimTopStartFrosted = 0.86f, rimTopStartCrystal = 0.98f,
+    rimMidFrosted = 0.36f, rimMidCrystal = 0.58f,
+    rimBottomEndFrosted = 0.58f, rimBottomEndCrystal = 0.82f,
+    dockRimFrosted = 0.86f, dockRimCrystal = 0.98f,
+    dockPillActiveFillFrosted = 0.17f, dockPillActiveFillCrystal = 0.13f,
+    hairlineFrosted = 0.26f, hairlineCrystal = 0.22f,
+    outerHairlineFrosted = 0.05f, outerHairlineCrystal = 0.09f,
+    withinFillFrosted = 0.07f, withinFillCrystal = 0.035f,
+    withinActiveFillFrosted = 0.13f, withinActiveFillCrystal = 0.08f
+)
+
+private val DarkGlassTransparencyEndpoints = GlassTransparencyEndpoints(
+    cardFillFrosted = 0.88f, cardFillCrystal = 0.26f,
+    cardElevatedFillFrosted = 0.92f, cardElevatedFillCrystal = 0.38f,
+    dockFillFrosted = 0.94f, dockFillCrystal = 0.54f,
+    sheetFillFrosted = 0.97f, sheetFillCrystal = 0.80f,
+    dialogFillFrosted = 0.98f, dialogFillCrystal = 0.83f,
+    chipFillFrosted = 0.86f, chipFillCrystal = 0.34f,
+    inputFillFrosted = 0.90f, inputFillCrystal = 0.42f,
+    topBarScrolledFillFrosted = 0.95f, topBarScrolledFillCrystal = 0.69f,
+    orbPrimaryFrosted = 0.14f, orbPrimaryCrystal = 0.24f,
+    orbSecondaryFrosted = 0.10f, orbSecondaryCrystal = 0.19f,
+    orbTertiaryFrosted = 0.09f, orbTertiaryCrystal = 0.18f,
+    cardSpecularTopFrosted = 0.11f, cardSpecularTopCrystal = 0.22f,
+    cardSpecularBottomFrosted = 0.01f, cardSpecularBottomCrystal = 0.04f,
+    rimTopStartFrosted = 0.24f, rimTopStartCrystal = 0.44f,
+    rimMidFrosted = 0.10f, rimMidCrystal = 0.18f,
+    rimBottomEndFrosted = 0.14f, rimBottomEndCrystal = 0.28f,
+    dockRimFrosted = 0.22f, dockRimCrystal = 0.38f,
+    dockPillActiveFillFrosted = 0.22f, dockPillActiveFillCrystal = 0.18f,
+    hairlineFrosted = 0.18f, hairlineCrystal = 0.18f,
+    outerHairlineFrosted = 0.08f, outerHairlineCrystal = 0.15f,
+    withinFillFrosted = 0.11f, withinFillCrystal = 0.06f,
+    withinActiveFillFrosted = 0.18f, withinActiveFillCrystal = 0.12f
+)
+
+private val OledGlassTransparencyEndpoints = GlassTransparencyEndpoints(
+    cardFillFrosted = 0.94f, cardFillCrystal = 0.42f,
+    cardElevatedFillFrosted = 0.96f, cardElevatedFillCrystal = 0.54f,
+    dockFillFrosted = 0.96f, dockFillCrystal = 0.64f,
+    sheetFillFrosted = 0.98f, sheetFillCrystal = 0.82f,
+    dialogFillFrosted = 0.99f, dialogFillCrystal = 0.84f,
+    chipFillFrosted = 0.92f, chipFillCrystal = 0.44f,
+    inputFillFrosted = 0.94f, inputFillCrystal = 0.52f,
+    topBarScrolledFillFrosted = 0.96f, topBarScrolledFillCrystal = 0.72f,
+    orbPrimaryFrosted = 0.06f, orbPrimaryCrystal = 0.12f,
+    orbSecondaryFrosted = 0.04f, orbSecondaryCrystal = 0.09f,
+    orbTertiaryFrosted = 0.04f, orbTertiaryCrystal = 0.08f,
+    cardSpecularTopFrosted = 0.06f, cardSpecularTopCrystal = 0.14f,
+    cardSpecularBottomFrosted = 0.01f, cardSpecularBottomCrystal = 0.03f,
+    rimTopStartFrosted = 0.20f, rimTopStartCrystal = 0.36f,
+    rimMidFrosted = 0.08f, rimMidCrystal = 0.15f,
+    rimBottomEndFrosted = 0.12f, rimBottomEndCrystal = 0.25f,
+    dockRimFrosted = 0.18f, dockRimCrystal = 0.34f,
+    dockPillActiveFillFrosted = 0.20f, dockPillActiveFillCrystal = 0.16f,
+    hairlineFrosted = 0.17f, hairlineCrystal = 0.17f,
+    outerHairlineFrosted = 0.10f, outerHairlineCrystal = 0.18f,
+    withinFillFrosted = 0.12f, withinFillCrystal = 0.07f,
+    withinActiveFillFrosted = 0.19f, withinActiveFillCrystal = 0.13f
+)
+
+internal fun interpolateGlassAlpha(
+    transparencyPercent: Int,
+    frostedAlpha: Float,
+    standardAlpha: Float,
+    crystalAlpha: Float
+): Float {
+    val p = transparencyPercent.coerceIn(0, 100)
+    return when {
+        p == 50 -> standardAlpha
+        p < 50 -> {
+            val t = p / 50f
+            frostedAlpha + (standardAlpha - frostedAlpha) * t
+        }
+        else -> {
+            val t = (p - 50) / 50f
+            standardAlpha + (crystalAlpha - standardAlpha) * t
+        }
+    }.coerceIn(0f, 1f)
+}
+
+private fun Color.withInterpolatedAlpha(
+    transparencyPercent: Int,
+    frostedAlpha: Float,
+    crystalAlpha: Float
+): Color = copy(
+    alpha = interpolateGlassAlpha(
+        transparencyPercent = transparencyPercent,
+        frostedAlpha = frostedAlpha,
+        standardAlpha = alpha,
+        crystalAlpha = crystalAlpha
+    )
+)
+
 internal fun resolveLiquidGlassTokens(
     darkTheme: Boolean,
-    oledPureBlack: Boolean
-): LiquidGlassTokens = when {
-    darkTheme && oledPureBlack -> OledLiquidGlassTokens
-    darkTheme -> DarkLiquidGlassTokens
-    else -> LightLiquidGlassTokens
+    oledPureBlack: Boolean,
+    transparencyPercent: Int = 50
+): LiquidGlassTokens {
+    val clamped = transparencyPercent.coerceIn(0, 100)
+    val base = when {
+        darkTheme && oledPureBlack -> OledLiquidGlassTokens
+        darkTheme -> DarkLiquidGlassTokens
+        else -> LightLiquidGlassTokens
+    }
+    if (clamped == 50) return base
+
+    val ep = when {
+        darkTheme && oledPureBlack -> OledGlassTransparencyEndpoints
+        darkTheme -> DarkGlassTransparencyEndpoints
+        else -> LightGlassTransparencyEndpoints
+    }
+    val chromaticScale = if (clamped < 50) {
+        0.88f + (1.0f - 0.88f) * (clamped / 50f)
+    } else {
+        1.0f + 0.08f * ((clamped - 50) / 50f)
+    }
+
+    return base.copy(
+        orbPrimary = base.orbPrimary.withInterpolatedAlpha(clamped, ep.orbPrimaryFrosted, ep.orbPrimaryCrystal),
+        orbSecondary = base.orbSecondary.withInterpolatedAlpha(clamped, ep.orbSecondaryFrosted, ep.orbSecondaryCrystal),
+        orbTertiary = base.orbTertiary.withInterpolatedAlpha(clamped, ep.orbTertiaryFrosted, ep.orbTertiaryCrystal),
+        cardFill = base.cardFill.withInterpolatedAlpha(clamped, ep.cardFillFrosted, ep.cardFillCrystal),
+        cardElevatedFill = base.cardElevatedFill.withInterpolatedAlpha(clamped, ep.cardElevatedFillFrosted, ep.cardElevatedFillCrystal),
+        cardSpecularTop = base.cardSpecularTop.withInterpolatedAlpha(clamped, ep.cardSpecularTopFrosted, ep.cardSpecularTopCrystal),
+        cardSpecularBottom = base.cardSpecularBottom.withInterpolatedAlpha(clamped, ep.cardSpecularBottomFrosted, ep.cardSpecularBottomCrystal),
+        rimTopStart = base.rimTopStart.withInterpolatedAlpha(clamped, ep.rimTopStartFrosted, ep.rimTopStartCrystal),
+        rimMid = base.rimMid.withInterpolatedAlpha(clamped, ep.rimMidFrosted, ep.rimMidCrystal),
+        rimBottomEnd = base.rimBottomEnd.withInterpolatedAlpha(clamped, ep.rimBottomEndFrosted, ep.rimBottomEndCrystal),
+        dockFill = base.dockFill.withInterpolatedAlpha(clamped, ep.dockFillFrosted, ep.dockFillCrystal),
+        dockRim = base.dockRim.withInterpolatedAlpha(clamped, ep.dockRimFrosted, ep.dockRimCrystal),
+        dockPillActiveFill = base.dockPillActiveFill.withInterpolatedAlpha(clamped, ep.dockPillActiveFillFrosted, ep.dockPillActiveFillCrystal),
+        sheetFill = base.sheetFill.withInterpolatedAlpha(clamped, ep.sheetFillFrosted, ep.sheetFillCrystal),
+        dialogFill = base.dialogFill.withInterpolatedAlpha(clamped, ep.dialogFillFrosted, ep.dialogFillCrystal),
+        chipFill = base.chipFill.withInterpolatedAlpha(clamped, ep.chipFillFrosted, ep.chipFillCrystal),
+        inputFill = base.inputFill.withInterpolatedAlpha(clamped, ep.inputFillFrosted, ep.inputFillCrystal),
+        hairline = base.hairline.withInterpolatedAlpha(clamped, ep.hairlineFrosted, ep.hairlineCrystal),
+        outerHairline = base.outerHairline.withInterpolatedAlpha(clamped, ep.outerHairlineFrosted, ep.outerHairlineCrystal),
+        withinFill = base.withinFill.withInterpolatedAlpha(clamped, ep.withinFillFrosted, ep.withinFillCrystal),
+        withinActiveFill = base.withinActiveFill.withInterpolatedAlpha(clamped, ep.withinActiveFillFrosted, ep.withinActiveFillCrystal),
+        chromaticRimColors = base.chromaticRimColors.map { stop ->
+            stop.copy(alpha = (stop.alpha * chromaticScale).coerceIn(0f, 1f))
+        },
+        topBarScrolledFill = base.topBarScrolledFill.withInterpolatedAlpha(clamped, ep.topBarScrolledFillFrosted, ep.topBarScrolledFillCrystal)
+    )
 }
 
 /**
@@ -433,7 +633,6 @@ fun <T> LiquidGlassSegmentedControl(
     val glass = semantic.glass.takeIf { semantic.isLiquidGlass }
     val reducedMotion = rememberReducedMotion()
     val haptic = LocalHapticFeedback.current
-    val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val paddingPx = with(density) { 3.dp.toPx() }
@@ -444,22 +643,45 @@ fun <T> LiquidGlassSegmentedControl(
     val lensPosAnim = remember(count) { Animatable(safeSelected.toFloat()) }
     val liftAnim = remember { Animatable(0f) }
     var isDragging by remember { mutableStateOf(false) }
+    var dragPosState by remember(count) { mutableFloatStateOf(safeSelected.toFloat()) }
+    var pendingReleaseFromPos by remember(count) { mutableStateOf<Float?>(null) }
+    var dragReleaseTrigger by remember(count) { mutableIntStateOf(0) }
     val trackWidthHolder = remember { FloatArray(1) }
 
-    LaunchedEffect(safeSelected, isDragging, reducedMotion) {
-        if (!isDragging) {
-            val target = safeSelected.toFloat()
-            if (reducedMotion) {
-                lensPosAnim.snapTo(target)
-            } else {
-                lensPosAnim.animateTo(
-                    targetValue = target,
-                    animationSpec = spring(
-                        dampingRatio = 0.74f,
-                        stiffness = Spring.StiffnessMediumLow
-                    )
+    LaunchedEffect(isDragging, reducedMotion) {
+        if (reducedMotion) {
+            liftAnim.snapTo(0f)
+        } else if (isDragging) {
+            liftAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium)
+            )
+        } else {
+            liftAnim.animateTo(
+                targetValue = 0f,
+                animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMedium)
+            )
+        }
+    }
+
+    LaunchedEffect(safeSelected, isDragging, dragReleaseTrigger, reducedMotion) {
+        if (isDragging) return@LaunchedEffect
+        val releaseFrom = pendingReleaseFromPos
+        if (releaseFrom != null) {
+            lensPosAnim.snapTo(releaseFrom)
+            pendingReleaseFromPos = null
+        }
+        val target = safeSelected.toFloat()
+        if (reducedMotion) {
+            lensPosAnim.snapTo(target)
+        } else {
+            lensPosAnim.animateTo(
+                targetValue = target,
+                animationSpec = spring(
+                    dampingRatio = 0.74f,
+                    stiffness = Spring.StiffnessMediumLow
                 )
-            }
+            )
         }
     }
 
@@ -510,8 +732,12 @@ fun <T> LiquidGlassSegmentedControl(
                 }
             }
             .pointerInput(count, reducedMotion, isRtl) {
-                if (count <= 1) return@pointerInput
+                if (count <= 1) {
+                    isDragging = false
+                    return@pointerInput
+                }
                 var dragStartFromActive = false
+                var dragStartTab = latestSelected
                 var dragAccumulatedPx = 0f
                 var dragPos = latestSelected.toFloat()
                 var lastHapticIndex = latestSelected
@@ -521,89 +747,73 @@ fun <T> LiquidGlassSegmentedControl(
                     return if (isRtl) innerWidth - x else x
                 }
 
-                detectHorizontalDragGestures(
-                    onDragStart = { startOffset ->
-                        val innerWidth = trackWidthHolder[0]
-                        if (innerWidth <= 0f) return@detectHorizontalDragGestures
-                        val slotWidth = innerWidth / count
-                        val logicalX = offsetToLogicalX(startOffset.x, innerWidth)
-                        val touchedSlot = (logicalX / slotWidth)
-                            .toInt()
-                            .coerceIn(0, count - 1)
-                        dragStartFromActive = touchedSlot == latestSelected
-                        dragAccumulatedPx = 0f
-                        dragPos = if (dragStartFromActive) {
-                            latestSelected.toFloat()
-                        } else {
-                            (logicalX / slotWidth - 0.5f)
-                                .coerceIn(0f, (count - 1).toFloat())
-                        }
-                        lastHapticIndex = dragPos.roundToInt().coerceIn(0, count - 1)
-                        isDragging = true
-                        scope.launch {
-                            lensPosAnim.snapTo(dragPos)
-                            if (!reducedMotion) {
-                                liftAnim.animateTo(
-                                    1f,
-                                    spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium)
-                                )
-                            }
-                        }
-                    },
-                    onHorizontalDrag = { change, dragAmount ->
-                        val innerWidth = trackWidthHolder[0]
-                        if (innerWidth <= 0f) return@detectHorizontalDragGestures
-                        change.consume()
-                        val slotWidth = innerWidth / count
-                        dragAccumulatedPx += if (isRtl) -dragAmount else dragAmount
-                        dragPos = if (dragStartFromActive) {
-                            (latestSelected.toFloat() + dragAccumulatedPx / slotWidth)
-                                .coerceIn(0f, (count - 1).toFloat())
-                        } else {
-                            val logicalX = offsetToLogicalX(change.position.x, innerWidth)
-                            (logicalX / slotWidth - 0.5f)
-                                .coerceIn(0f, (count - 1).toFloat())
-                        }
-                        val hovered = dragPos.roundToInt().coerceIn(0, count - 1)
-                        if (hovered != lastHapticIndex) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            lastHapticIndex = hovered
-                        }
-                        scope.launch {
-                            lensPosAnim.snapTo(dragPos)
-                        }
-                    },
-                    onDragEnd = {
-                        val targetIndex = dragPos.roundToInt().coerceIn(0, count - 1)
-                        isDragging = false
-                        scope.launch {
-                            if (reducedMotion) {
-                                liftAnim.snapTo(0f)
+                try {
+                    detectHorizontalDragGestures(
+                        onDragStart = { startOffset ->
+                            val innerWidth = trackWidthHolder[0]
+                            if (innerWidth <= 0f) return@detectHorizontalDragGestures
+                            val slotWidth = innerWidth / count
+                            val logicalX = offsetToLogicalX(startOffset.x, innerWidth)
+                            val touchedSlot = (logicalX / slotWidth)
+                                .toInt()
+                                .coerceIn(0, count - 1)
+                            dragStartTab = latestSelected
+                            dragStartFromActive = touchedSlot == dragStartTab
+                            dragAccumulatedPx = 0f
+                            dragPos = if (dragStartFromActive) {
+                                dragStartTab.toFloat()
                             } else {
-                                liftAnim.animateTo(
-                                    0f,
-                                    spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMedium)
-                                )
+                                (logicalX / slotWidth - 0.5f)
+                                    .coerceIn(0f, (count - 1).toFloat())
                             }
-                        }
-                        if (targetIndex != latestSelected) {
-                            latestOnSelect(targetIndex)
-                        }
-                    },
-                    onDragCancel = {
-                        isDragging = false
-                        scope.launch {
-                            if (reducedMotion) {
-                                liftAnim.snapTo(0f)
+                            lastHapticIndex = dragPos.roundToInt().coerceIn(0, count - 1)
+                            dragPosState = dragPos
+                            pendingReleaseFromPos = null
+                            isDragging = true
+                        },
+                        onHorizontalDrag = { change, dragAmount ->
+                            val innerWidth = trackWidthHolder[0]
+                            if (innerWidth <= 0f) return@detectHorizontalDragGestures
+                            change.consume()
+                            val slotWidth = innerWidth / count
+                            dragAccumulatedPx += if (isRtl) -dragAmount else dragAmount
+                            dragPos = if (dragStartFromActive) {
+                                (dragStartTab.toFloat() + dragAccumulatedPx / slotWidth)
+                                    .coerceIn(0f, (count - 1).toFloat())
                             } else {
-                                liftAnim.animateTo(
-                                    0f,
-                                    spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMedium)
-                                )
+                                val logicalX = offsetToLogicalX(change.position.x, innerWidth)
+                                (logicalX / slotWidth - 0.5f)
+                                    .coerceIn(0f, (count - 1).toFloat())
                             }
+                            val hovered = dragPos.roundToInt().coerceIn(0, count - 1)
+                            if (hovered != lastHapticIndex) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                lastHapticIndex = hovered
+                            }
+                            dragPosState = dragPos
+                        },
+                        onDragEnd = {
+                            val targetIndex = dragPos.roundToInt().coerceIn(0, count - 1)
+                            pendingReleaseFromPos = dragPosState
+                            dragReleaseTrigger++
+                            isDragging = false
+                            if (targetIndex != latestSelected) {
+                                latestOnSelect(targetIndex)
+                            }
+                        },
+                        onDragCancel = {
+                            pendingReleaseFromPos = dragPosState
+                            dragReleaseTrigger++
+                            isDragging = false
                         }
+                    )
+                } finally {
+                    if (isDragging) {
+                        pendingReleaseFromPos = dragPosState
+                        dragReleaseTrigger++
                     }
-                )
+                    isDragging = false
+                }
             }
     ) {
         Layout(
@@ -614,7 +824,12 @@ fun <T> LiquidGlassSegmentedControl(
                     modifier = Modifier
                         .graphicsLayer {
                             val dirSign = if (isRtl) -1f else 1f
-                            translationX = lensPosAnim.value * size.width * dirSign
+                            val activePos = when {
+                                isDragging -> dragPosState
+                                pendingReleaseFromPos != null -> pendingReleaseFromPos!!
+                                else -> lensPosAnim.value
+                            }
+                            translationX = activePos * size.width * dirSign
                             val lift = if (reducedMotion) 0f else liftAnim.value
                             scaleX = 1f + 0.055f * lift
                             scaleY = 1f + 0.08f * lift
@@ -630,9 +845,11 @@ fun <T> LiquidGlassSegmentedControl(
 
                             val lensBaseColor = if (glass != null) {
                                 if (glass.isDark) {
-                                    Color(0xFF27384F).copy(alpha = 0.90f)
+                                    val lensAlpha = (glass.cardElevatedFill.alpha + 0.14f).coerceIn(0.78f, 0.96f)
+                                    Color(0xFF27384F).copy(alpha = lensAlpha)
                                 } else {
-                                    Color.White.copy(alpha = 0.94f)
+                                    val lensAlpha = (glass.cardElevatedFill.alpha + 0.12f).coerceIn(0.78f, 0.97f)
+                                    Color.White.copy(alpha = lensAlpha)
                                 }
                             } else {
                                 fallbackLensColor
@@ -728,7 +945,12 @@ fun <T> LiquidGlassSegmentedControl(
                                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
                             ),
                             color = {
-                                val fraction = (1f - abs(index - lensPosAnim.value)).coerceIn(0f, 1f)
+                                val currentPos = when {
+                                    isDragging -> dragPosState
+                                    pendingReleaseFromPos != null -> pendingReleaseFromPos!!
+                                    else -> lensPosAnim.value
+                                }
+                                val fraction = (1f - abs(index - currentPos)).coerceIn(0f, 1f)
                                 lerp(unselectedTextColor, selectedTextColor, fraction)
                             },
                             maxLines = 1,

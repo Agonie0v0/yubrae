@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 import XCTest
 @testable import Yubrae
 
@@ -2185,5 +2186,236 @@ final class LedgerStoreTests: XCTestCase {
         let store2 = LedgerStore(storageDirectory: dir2, useKeychain: false)
         _ = try store2.importEncryptedBackup(reExported, passphrase: "glass-roundtrip")
         XCTAssertEqual(store2.settings.themeStyle, ThemeStyle.LIQUID_GLASS)
+        XCTAssertEqual(store2.settings.liquidGlassTransparency, AppSettings.defaultLiquidGlassTransparency)
+    }
+
+    private func alphaComponent(of color: Color) -> Double {
+        let uiColor = UIColor(color)
+        var r: CGFloat = 0
+        var g: CGFloat = 0
+        var b: CGFloat = 0
+        var a: CGFloat = 0
+        if uiColor.getRed(&r, green: &g, blue: &b, alpha: &a) {
+            return Double(a)
+        }
+        var white: CGFloat = 0
+        if uiColor.getWhite(&white, alpha: &a) {
+            return Double(a)
+        }
+        XCTFail("Unable to extract alpha from Color: \(color)")
+        return -1
+    }
+
+    @MainActor
+    func testLiquidGlassTransparencyCodecClampKlbkAndPaletteTokens() throws {
+        // 1. 默认值与构造 / 赋值边界 clamp（0...100）
+        XCTAssertEqual(AppSettings.defaultLiquidGlassTransparency, 50)
+        XCTAssertEqual(AppSettings().liquidGlassTransparency, 50)
+        XCTAssertEqual(SettingsSnapshotDto().liquidGlassTransparency, 50)
+        XCTAssertEqual(AppSettings(liquidGlassTransparency: -25).liquidGlassTransparency, 0)
+        XCTAssertEqual(AppSettings(liquidGlassTransparency: 180).liquidGlassTransparency, 100)
+        XCTAssertEqual(SettingsSnapshotDto(liquidGlassTransparency: -1).liquidGlassTransparency, 0)
+        XCTAssertEqual(SettingsSnapshotDto(liquidGlassTransparency: 999).liquidGlassTransparency, 100)
+
+        var mutated = AppSettings()
+        mutated.liquidGlassTransparency = -10
+        XCTAssertEqual(mutated.liquidGlassTransparency, 0)
+        mutated.liquidGlassTransparency = 142
+        XCTAssertEqual(mutated.liquidGlassTransparency, 100)
+        mutated.liquidGlassTransparency = 76
+        XCTAssertEqual(mutated.liquidGlassTransparency, 76)
+
+        // 2. JSON 编解码：字段名 "liquidGlassTransparency"、旧版缺省回退 50、越界 clamp
+        let encodedData = try JSONEncoder().encode(mutated)
+        let encodedJson = try XCTUnwrap(String(data: encodedData, encoding: .utf8))
+        XCTAssertTrue(encodedJson.contains("\"liquidGlassTransparency\":76"))
+        let decodedSettings = try JSONDecoder().decode(AppSettings.self, from: encodedData)
+        XCTAssertEqual(decodedSettings.liquidGlassTransparency, 76)
+
+        let legacyJson = """
+        {
+          "baseCurrency": "CNY",
+          "themeMode": "LIGHT",
+          "themeStyle": "LIQUID_GLASS"
+        }
+        """
+        let decodedLegacyApp = try JSONDecoder().decode(AppSettings.self, from: Data(legacyJson.utf8))
+        let decodedLegacyDto = try JSONDecoder().decode(SettingsSnapshotDto.self, from: Data(legacyJson.utf8))
+        XCTAssertEqual(decodedLegacyApp.liquidGlassTransparency, 50)
+        XCTAssertEqual(decodedLegacyDto.liquidGlassTransparency, 50)
+
+        let outOfRangeLowJson = """
+        {
+          "baseCurrency": "CNY",
+          "themeStyle": "LIQUID_GLASS",
+          "liquidGlassTransparency": -42
+        }
+        """
+        let outOfRangeHighJson = """
+        {
+          "baseCurrency": "CNY",
+          "themeStyle": "LIQUID_GLASS",
+          "liquidGlassTransparency": 205
+        }
+        """
+        XCTAssertEqual(try JSONDecoder().decode(AppSettings.self, from: Data(outOfRangeLowJson.utf8)).liquidGlassTransparency, 0)
+        XCTAssertEqual(try JSONDecoder().decode(SettingsSnapshotDto.self, from: Data(outOfRangeLowJson.utf8)).liquidGlassTransparency, 0)
+        XCTAssertEqual(try JSONDecoder().decode(AppSettings.self, from: Data(outOfRangeHighJson.utf8)).liquidGlassTransparency, 100)
+        XCTAssertEqual(try JSONDecoder().decode(SettingsSnapshotDto.self, from: Data(outOfRangeHighJson.utf8)).liquidGlassTransparency, 100)
+
+        // 3. toSnapshotDto() 与 applying(_:) 双向映射及 .klbk 跨端备份同步
+        let dto = mutated.toSnapshotDto()
+        XCTAssertEqual(dto.liquidGlassTransparency, 76)
+        let applied = AppSettings().applying(dto)
+        XCTAssertEqual(applied.liquidGlassTransparency, 76)
+
+        let dir1 = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir1) }
+        let store1 = LedgerStore(storageDirectory: dir1, useKeychain: false)
+
+        let androidKlbkJson = """
+        {
+          "formatVersion": 3,
+          "exportedAtMillis": 1772000000000,
+          "appName": "Yubrae",
+          "settings": {
+            "baseCurrency": "CNY",
+            "themeMode": "DARK",
+            "themeStyle": "LIQUID_GLASS",
+            "oledPureBlack": false,
+            "liquidGlassTransparency": 84
+          },
+          "ledgers": [{ "id": 1, "name": "日常账本" }],
+          "accounts": [],
+          "categories": [],
+          "transactions": [],
+          "tags": []
+        }
+        """
+        let encryptedAndroid = try KlbkCrypto.encryptString(androidKlbkJson, passphrase: "glass-opacity-sync")
+        _ = try store1.importEncryptedBackup(encryptedAndroid, passphrase: "glass-opacity-sync")
+        XCTAssertEqual(store1.settings.themeStyle, ThemeStyle.LIQUID_GLASS)
+        XCTAssertEqual(store1.settings.liquidGlassTransparency, 84)
+
+        let reExported = try store1.exportEncryptedBackup(passphrase: "glass-opacity-ios")
+        let dir2 = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir2) }
+        let store2 = LedgerStore(storageDirectory: dir2, useKeychain: false)
+        _ = try store2.importEncryptedBackup(reExported, passphrase: "glass-opacity-ios")
+        XCTAssertEqual(store2.settings.liquidGlassTransparency, 84)
+
+        // 4. YubraeTheme.palette 50% 基线校验（与 v1.5.2 完全一致）及 0/50/100 单调性 + 可读性底线
+        let glassLight50 = YubraeTheme.palette(
+            for: AppSettings(themeStyle: ThemeStyle.LIQUID_GLASS, oledPureBlack: false, liquidGlassTransparency: 50),
+            colorScheme: .light
+        )
+        XCTAssertEqual(glassLight50.liquidGlassTransparency, 50)
+        XCTAssertEqual(alphaComponent(of: glassLight50.surface), 0.74, accuracy: 0.0001)
+        XCTAssertEqual(alphaComponent(of: glassLight50.glassTint), 0.46, accuracy: 0.0001)
+        XCTAssertEqual(alphaComponent(of: glassLight50.glassElevatedTint), 0.62, accuracy: 0.0001)
+        XCTAssertEqual(alphaComponent(of: glassLight50.glassHighlight), 0.88, accuracy: 0.0001)
+        XCTAssertEqual(alphaComponent(of: glassLight50.glassBorderTop), 0.92, accuracy: 0.0001)
+        XCTAssertEqual(alphaComponent(of: glassLight50.glassListRowFill), 0.76, accuracy: 0.0001)
+        XCTAssertEqual(alphaComponent(of: glassLight50.glassInputFill), 0.45, accuracy: 0.0001)
+        XCTAssertEqual(glassLight50.glassMaterialOpacity, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(glassLight50.glassElevatedMaterialOpacity, 1.0, accuracy: 0.0001)
+
+        let glassDark50 = YubraeTheme.palette(
+            for: AppSettings(themeStyle: ThemeStyle.LIQUID_GLASS, oledPureBlack: false, liquidGlassTransparency: 50),
+            colorScheme: .dark
+        )
+        XCTAssertEqual(alphaComponent(of: glassDark50.surface), 0.72, accuracy: 0.0001)
+        XCTAssertEqual(alphaComponent(of: glassDark50.glassTint), 0.46, accuracy: 0.0001)
+        XCTAssertEqual(alphaComponent(of: glassDark50.glassElevatedTint), 0.60, accuracy: 0.0001)
+        XCTAssertEqual(alphaComponent(of: glassDark50.glassBorderTop), 0.36, accuracy: 0.0001)
+        XCTAssertEqual(alphaComponent(of: glassDark50.glassListRowFill), 0.72, accuracy: 0.0001)
+        XCTAssertEqual(alphaComponent(of: glassDark50.glassInputFill), 0.42, accuracy: 0.0001)
+
+        let glassOled50 = YubraeTheme.palette(
+            for: AppSettings(themeStyle: ThemeStyle.LIQUID_GLASS, oledPureBlack: true, liquidGlassTransparency: 50),
+            colorScheme: .dark
+        )
+        XCTAssertEqual(alphaComponent(of: glassOled50.surface), 0.84, accuracy: 0.0001)
+        XCTAssertEqual(alphaComponent(of: glassOled50.glassTint), 0.66, accuracy: 0.0001)
+        XCTAssertEqual(alphaComponent(of: glassOled50.glassElevatedTint), 0.78, accuracy: 0.0001)
+        XCTAssertEqual(alphaComponent(of: glassOled50.glassBorderTop), 0.32, accuracy: 0.0001)
+        XCTAssertEqual(alphaComponent(of: glassOled50.glassListRowFill), 0.86, accuracy: 0.0001)
+        XCTAssertEqual(alphaComponent(of: glassOled50.glassInputFill), 0.42, accuracy: 0.0001)
+
+        for (scheme, oled) in [(ColorScheme.light, false), (ColorScheme.dark, false), (ColorScheme.dark, true)] {
+            let p0 = YubraeTheme.palette(
+                for: AppSettings(themeStyle: ThemeStyle.LIQUID_GLASS, oledPureBlack: oled, liquidGlassTransparency: 0),
+                colorScheme: scheme
+            )
+            let p50 = YubraeTheme.palette(
+                for: AppSettings(themeStyle: ThemeStyle.LIQUID_GLASS, oledPureBlack: oled, liquidGlassTransparency: 50),
+                colorScheme: scheme
+            )
+            let p100 = YubraeTheme.palette(
+                for: AppSettings(themeStyle: ThemeStyle.LIQUID_GLASS, oledPureBlack: oled, liquidGlassTransparency: 100),
+                colorScheme: scheme
+            )
+
+            // 填充不透明度随透明度增大（0 -> 50 -> 100）严格单调递减
+            XCTAssertGreaterThan(alphaComponent(of: p0.glassTint), alphaComponent(of: p50.glassTint))
+            XCTAssertGreaterThan(alphaComponent(of: p50.glassTint), alphaComponent(of: p100.glassTint))
+
+            XCTAssertGreaterThan(alphaComponent(of: p0.glassElevatedTint), alphaComponent(of: p50.glassElevatedTint))
+            XCTAssertGreaterThan(alphaComponent(of: p50.glassElevatedTint), alphaComponent(of: p100.glassElevatedTint))
+
+            XCTAssertGreaterThan(alphaComponent(of: p0.surface), alphaComponent(of: p50.surface))
+            XCTAssertGreaterThan(alphaComponent(of: p50.surface), alphaComponent(of: p100.surface))
+
+            XCTAssertGreaterThan(alphaComponent(of: p0.glassListRowFill), alphaComponent(of: p50.glassListRowFill))
+            XCTAssertGreaterThan(alphaComponent(of: p50.glassListRowFill), alphaComponent(of: p100.glassListRowFill))
+
+            XCTAssertGreaterThan(alphaComponent(of: p0.glassInputFill), alphaComponent(of: p50.glassInputFill))
+            XCTAssertGreaterThan(alphaComponent(of: p50.glassInputFill), alphaComponent(of: p100.glassInputFill))
+
+            XCTAssertGreaterThan(alphaComponent(of: p0.dockGradientColors[0]), alphaComponent(of: p50.dockGradientColors[0]))
+            XCTAssertGreaterThan(alphaComponent(of: p50.dockGradientColors[0]), alphaComponent(of: p100.dockGradientColors[0]))
+
+            // 100% 晶莹剔透下保留镜面高光描边、微弱折射层与悬浮弹窗清晰度底线
+            XCTAssertGreaterThanOrEqual(alphaComponent(of: p100.glassBorderTop), 0.24)
+            XCTAssertGreaterThanOrEqual(alphaComponent(of: p100.glassHighlight), 0.20)
+            XCTAssertGreaterThanOrEqual(alphaComponent(of: p100.glassElevatedTint), 0.44)
+            XCTAssertGreaterThanOrEqual(p100.glassMaterialOpacity, 0.50)
+            XCTAssertGreaterThanOrEqual(p100.glassElevatedMaterialOpacity, 0.80)
+        }
+
+        // 5. 非 .liquidGlass 其余 10 套主题在 0 / 50 / 100 下保持 100% 不受影响
+        for style in ThemeStyle.allCases where style != .liquidGlass {
+            for scheme in [ColorScheme.light, ColorScheme.dark] {
+                let base50 = YubraeTheme.palette(
+                    for: AppSettings(themeStyle: style.rawValue, oledPureBlack: false, liquidGlassTransparency: 50),
+                    colorScheme: scheme
+                )
+                let t0 = YubraeTheme.palette(
+                    for: AppSettings(themeStyle: style.rawValue, oledPureBlack: false, liquidGlassTransparency: 0),
+                    colorScheme: scheme
+                )
+                let t100 = YubraeTheme.palette(
+                    for: AppSettings(themeStyle: style.rawValue, oledPureBlack: false, liquidGlassTransparency: 100),
+                    colorScheme: scheme
+                )
+
+                XCTAssertEqual(t0.surface, base50.surface)
+                XCTAssertEqual(t100.surface, base50.surface)
+                XCTAssertEqual(t0.glassTint, base50.glassTint)
+                XCTAssertEqual(t100.glassTint, base50.glassTint)
+                XCTAssertEqual(t0.glassElevatedTint, base50.glassElevatedTint)
+                XCTAssertEqual(t100.glassElevatedTint, base50.glassElevatedTint)
+                XCTAssertEqual(t0.glassBorderTop, base50.glassBorderTop)
+                XCTAssertEqual(t100.glassBorderTop, base50.glassBorderTop)
+                XCTAssertEqual(t0.dockGradientColors, base50.dockGradientColors)
+                XCTAssertEqual(t100.dockGradientColors, base50.dockGradientColors)
+                XCTAssertEqual(t0.glassListRowFill, base50.glassListRowFill)
+                XCTAssertEqual(t100.glassListRowFill, base50.glassListRowFill)
+                XCTAssertEqual(t0.glassInputFill, base50.glassInputFill)
+                XCTAssertEqual(t100.glassInputFill, base50.glassInputFill)
+                XCTAssertEqual(t0.glassMaterialOpacity, 1.0)
+                XCTAssertEqual(t100.glassMaterialOpacity, 1.0)
+            }
+        }
     }
 }

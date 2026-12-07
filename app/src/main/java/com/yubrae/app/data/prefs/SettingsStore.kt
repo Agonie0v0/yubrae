@@ -104,10 +104,15 @@ data class AppSettings(
     val initialAccountsSeeded: Boolean = false,
     val assetGroupOrder: List<String> = emptyList(),
     val collapsedAssetGroups: Set<String> = emptySet(),
-    val accessibilityDiagnosticCaptureEnabled: Boolean = false
+    val accessibilityDiagnosticCaptureEnabled: Boolean = false,
+    val liquidGlassTransparency: Int = 50
 )
 
-class SettingsStore(private val context: Context) {
+class SettingsStore internal constructor(
+    private val dataStore: DataStore<Preferences>
+) {
+
+    constructor(context: Context) : this(context.kairoDataStore)
 
     private object Keys {
         val BASE_CURRENCY = stringPreferencesKey("base_currency")
@@ -158,9 +163,10 @@ class SettingsStore(private val context: Context) {
         val ASSET_GROUP_ORDER = stringPreferencesKey("asset_group_order")
         val COLLAPSED_ASSET_GROUPS = stringPreferencesKey("collapsed_asset_groups")
         val ACCESSIBILITY_DIAGNOSTIC_CAPTURE = booleanPreferencesKey("accessibility_diagnostic_capture")
+        val LIQUID_GLASS_TRANSPARENCY = intPreferencesKey("liquid_glass_transparency")
     }
 
-    val settingsFlow: Flow<AppSettings> = context.kairoDataStore.data.map { prefs ->
+    val settingsFlow: Flow<AppSettings> = dataStore.data.map { prefs ->
         val pinnedRaw = prefs[Keys.PINNED_CURRENCIES]
         val pinned = pinnedRaw?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
             ?.takeIf { it.isNotEmpty() } ?: CurrencyCatalog.PINNED_CURRENCIES
@@ -237,7 +243,8 @@ class SettingsStore(private val context: Context) {
             initialAccountsSeeded = prefs[Keys.INITIAL_ACCOUNTS_SEEDED] ?: false,
             assetGroupOrder = assetGroupOrder,
             collapsedAssetGroups = collapsedAssetGroups,
-            accessibilityDiagnosticCaptureEnabled = prefs[Keys.ACCESSIBILITY_DIAGNOSTIC_CAPTURE] ?: false
+            accessibilityDiagnosticCaptureEnabled = prefs[Keys.ACCESSIBILITY_DIAGNOSTIC_CAPTURE] ?: false,
+            liquidGlassTransparency = (prefs[Keys.LIQUID_GLASS_TRANSPARENCY] ?: 50).coerceIn(0, 100)
         )
     }
 
@@ -250,7 +257,7 @@ class SettingsStore(private val context: Context) {
     }
 
     suspend fun saveAll(settings: AppSettings) {
-        context.kairoDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[Keys.BASE_CURRENCY] = settings.baseCurrency
             prefs[Keys.PINNED_CURRENCIES] = settings.pinnedCurrencies.joinToString(",")
             prefs[Keys.THEME_MODE] = settings.themeMode.name
@@ -307,26 +314,27 @@ class SettingsStore(private val context: Context) {
                 .sorted()
                 .joinToString(",")
             prefs[Keys.ACCESSIBILITY_DIAGNOSTIC_CAPTURE] = settings.accessibilityDiagnosticCaptureEnabled
+            prefs[Keys.LIQUID_GLASS_TRANSPARENCY] = settings.liquidGlassTransparency.coerceIn(0, 100)
         }
     }
 
     suspend fun markInitialAccountsSeeded() {
-        context.kairoDataStore.edit { it[Keys.INITIAL_ACCOUNTS_SEEDED] = true }
+        dataStore.edit { it[Keys.INITIAL_ACCOUNTS_SEEDED] = true }
     }
 
     suspend fun markRateSynced(epochMillis: Long = System.currentTimeMillis()) {
-        context.kairoDataStore.edit { it[Keys.LAST_RATE_SYNC] = epochMillis }
+        dataStore.edit { it[Keys.LAST_RATE_SYNC] = epochMillis }
     }
 
     suspend fun markBackupSynced(epochMillis: Long = System.currentTimeMillis()) {
-        context.kairoDataStore.edit { it[Keys.LAST_BACKUP_SYNC] = epochMillis }
+        dataStore.edit { it[Keys.LAST_BACKUP_SYNC] = epochMillis }
     }
 
     suspend fun markUpdateChecked(epochMillis: Long = System.currentTimeMillis()) {
-        context.kairoDataStore.edit { it[Keys.LAST_UPDATE_CHECK] = epochMillis }
+        dataStore.edit { it[Keys.LAST_UPDATE_CHECK] = epochMillis }
     }
 
     suspend fun markRuleSynced(epochMillis: Long = System.currentTimeMillis()) {
-        context.kairoDataStore.edit { it[Keys.LAST_RULE_SYNC] = epochMillis }
+        dataStore.edit { it[Keys.LAST_RULE_SYNC] = epochMillis }
     }
 }

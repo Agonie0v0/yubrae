@@ -1694,13 +1694,53 @@ public struct BackupAndSyncView: View {
 public struct AppearanceAndPrivacyView: View {
     @ObservedObject public var store: LedgerStore
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.yubraeLiveGlassTransparencyPreview) private var liveTransparencyPreview
+
+    @State private var transparencySliderValue: Double
+    @State private var isEditingTransparency = false
+    @State private var localTransparencyPreview: Int?
 
     public init(store: LedgerStore) {
         self.store = store
+        _transparencySliderValue = State(
+            initialValue: Double(AppSettings.clampLiquidGlassTransparency(store.settings.liquidGlassTransparency))
+        )
+    }
+
+    private var displayedTransparency: Int {
+        if let localTransparencyPreview {
+            return AppSettings.clampLiquidGlassTransparency(localTransparencyPreview)
+        }
+        if let shared = liveTransparencyPreview?.wrappedValue {
+            return AppSettings.clampLiquidGlassTransparency(shared)
+        }
+        return AppSettings.clampLiquidGlassTransparency(store.settings.liquidGlassTransparency)
     }
 
     private var palette: YubraePalette {
-        YubraeTheme.palette(for: store.settings, colorScheme: colorScheme)
+        var effective = store.settings
+        effective.liquidGlassTransparency = displayedTransparency
+        return YubraeTheme.palette(for: effective, colorScheme: colorScheme)
+    }
+
+    private func liquidGlassTransparencyHint(for percent: Int) -> String {
+        switch percent {
+        case ..<35: return "浓雾磨砂"
+        case 35...65: return "标准通透"
+        default: return "晶莹剔透"
+        }
+    }
+
+    private func commitTransparencyIfNeeded(_ value: Int) {
+        let clamped = AppSettings.clampLiquidGlassTransparency(value)
+        isEditingTransparency = false
+        localTransparencyPreview = nil
+        liveTransparencyPreview?.wrappedValue = nil
+        transparencySliderValue = Double(clamped)
+        if store.settings.liquidGlassTransparency != clamped {
+            store.updateSettings { $0.liquidGlassTransparency = clamped }
+        }
     }
 
     public var body: some View {
@@ -1748,6 +1788,11 @@ public struct AppearanceAndPrivacyView: View {
                     ForEach(ThemeStyle.allCases) { style in
                         let selected = ThemeStyle.from(store.settings.themeStyle) == style
                         Button {
+                            if style != .liquidGlass {
+                                isEditingTransparency = false
+                                localTransparencyPreview = nil
+                                liveTransparencyPreview?.wrappedValue = nil
+                            }
                             store.updateSettings { $0.themeStyle = style.rawValue }
                         } label: {
                             HStack(spacing: 8) {
@@ -1778,6 +1823,105 @@ public struct AppearanceAndPrivacyView: View {
             }
             .yubraeGlassListRowBackground(palette: palette)
 
+            if palette.isLiquidGlass {
+                Section("液态玻璃透明度") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(alignment: .center, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("液态玻璃透明度")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundColor(palette.textPrimary)
+                                Text(liquidGlassTransparencyHint(for: displayedTransparency))
+                                    .font(.caption)
+                                    .foregroundColor(palette.textSecondary)
+                            }
+                            Spacer(minLength: 8)
+                            Text("\(displayedTransparency)%")
+                                .font(.subheadline.monospacedDigit().weight(.bold))
+                                .foregroundColor(palette.primary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .yubraeGlassWithin(palette: palette, cornerRadius: 999, active: true)
+                        }
+
+                        Slider(
+                            value: Binding(
+                                get: { transparencySliderValue },
+                                set: { newValue in
+                                    let rounded = AppSettings.clampLiquidGlassTransparency(Int(newValue.rounded()))
+                                    transparencySliderValue = Double(rounded)
+                                    if isEditingTransparency {
+                                        localTransparencyPreview = rounded
+                                        liveTransparencyPreview?.wrappedValue = rounded
+                                    } else if rounded != store.settings.liquidGlassTransparency {
+                                        commitTransparencyIfNeeded(rounded)
+                                    }
+                                }
+                            ),
+                            in: 0...100,
+                            step: 1,
+                            label: {
+                                Text("液态玻璃透明度")
+                            },
+                            onEditingChanged: { editing in
+                                isEditingTransparency = editing
+                                if editing {
+                                    let current = AppSettings.clampLiquidGlassTransparency(Int(transparencySliderValue.rounded()))
+                                    localTransparencyPreview = current
+                                    liveTransparencyPreview?.wrappedValue = current
+                                } else {
+                                    let finalValue = AppSettings.clampLiquidGlassTransparency(Int(transparencySliderValue.rounded()))
+                                    commitTransparencyIfNeeded(finalValue)
+                                }
+                            }
+                        )
+                        .tint(palette.primary)
+                        .accessibilityLabel("液态玻璃透明度")
+                        .accessibilityValue("\(displayedTransparency)% · \(liquidGlassTransparencyHint(for: displayedTransparency))")
+
+                        HStack {
+                            Text("0% 浓雾磨砂")
+                                .font(.caption2)
+                                .foregroundColor(palette.textTertiary)
+                            Spacer()
+                            Text("50% 标准")
+                                .font(.caption2)
+                                .foregroundColor(palette.textTertiary)
+                            Spacer()
+                            Text("100% 晶莹剔透")
+                                .font(.caption2)
+                                .foregroundColor(palette.textTertiary)
+                        }
+
+                        HStack {
+                            Spacer()
+                            Button {
+                                commitTransparencyIfNeeded(AppSettings.defaultLiquidGlassTransparency)
+                            } label: {
+                                Label("恢复默认 (50%)", systemImage: "arrow.counterclockwise")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(
+                                        displayedTransparency == AppSettings.defaultLiquidGlassTransparency
+                                            ? palette.textTertiary
+                                            : palette.primary
+                                    )
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .yubraeGlassWithin(
+                                        palette: palette,
+                                        cornerRadius: 999,
+                                        active: displayedTransparency != AppSettings.defaultLiquidGlassTransparency
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(displayedTransparency == AppSettings.defaultLiquidGlassTransparency)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+                .yubraeGlassListRowBackground(palette: palette)
+            }
+
             Section(header: Text("隐私与安全"), footer: Text("开启面容 ID 应用锁后，冷启动或从后台切回余白时需先验证生物识别或锁屏密码。")) {
                 Toggle("面容 ID / 触控 ID 应用锁", isOn: Binding(
                     get: { store.settings.biometricLockEnabled },
@@ -1803,6 +1947,29 @@ public struct AppearanceAndPrivacyView: View {
         .yubraeScreenBackground(palette: palette)
         .navigationTitle("外观与隐私")
         .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: store.settings.liquidGlassTransparency) { newValue in
+            if !isEditingTransparency {
+                let clamped = AppSettings.clampLiquidGlassTransparency(newValue)
+                transparencySliderValue = Double(clamped)
+                localTransparencyPreview = nil
+                liveTransparencyPreview?.wrappedValue = nil
+            }
+        }
+        .onChange(of: scenePhase) { newPhase in
+            if newPhase != .active && isEditingTransparency {
+                let finalValue = AppSettings.clampLiquidGlassTransparency(Int(transparencySliderValue.rounded()))
+                commitTransparencyIfNeeded(finalValue)
+            }
+        }
+        .onDisappear {
+            if isEditingTransparency {
+                let finalValue = AppSettings.clampLiquidGlassTransparency(Int(transparencySliderValue.rounded()))
+                commitTransparencyIfNeeded(finalValue)
+            } else {
+                localTransparencyPreview = nil
+                liveTransparencyPreview?.wrappedValue = nil
+            }
+        }
     }
 
     @ViewBuilder
@@ -1898,7 +2065,11 @@ public struct AppearanceAndPrivacyView: View {
     private func themeStyleCardBorder(style: ThemeStyle, selected: Bool) -> some View {
         if style == .liquidGlass {
             let glassPalette = YubraeTheme.palette(
-                for: AppSettings(themeStyle: ThemeStyle.LIQUID_GLASS, oledPureBlack: store.settings.oledPureBlack),
+                for: AppSettings(
+                    themeStyle: ThemeStyle.LIQUID_GLASS,
+                    oledPureBlack: store.settings.oledPureBlack,
+                    liquidGlassTransparency: displayedTransparency
+                ),
                 colorScheme: colorScheme
             )
             RoundedRectangle(cornerRadius: 12, style: .continuous)

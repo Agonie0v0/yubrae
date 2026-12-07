@@ -343,11 +343,25 @@ public func currentEpochMillis() -> Int64 {
 // MARK: - AppSettings (Full Local + Syncable Settings)
 
 public struct AppSettings: Codable, Equatable, Sendable {
+    public static let defaultLiquidGlassTransparency = 50
+
+    public static func clampLiquidGlassTransparency(_ value: Int) -> Int {
+        min(max(value, 0), 100)
+    }
+
     public var baseCurrency: String
     public var pinnedCurrencies: [String]
     public var themeMode: ThemeMode
     public var dynamicColor: Bool
     public var themeStyle: String
+    public var liquidGlassTransparency: Int {
+        didSet {
+            let clamped = Self.clampLiquidGlassTransparency(liquidGlassTransparency)
+            if clamped != liquidGlassTransparency {
+                liquidGlassTransparency = clamped
+            }
+        }
+    }
     public var activeLedgerId: Int64
     public var privacyMaskEnabled: Bool
     public var biometricLockEnabled: Bool
@@ -420,7 +434,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         ignoredUpdateTag: String = "",
         updateMirrorPrefix: String = "",
         assetGroupOrder: [String] = [],
-        collapsedAssetGroups: [String] = []
+        collapsedAssetGroups: [String] = [],
+        liquidGlassTransparency: Int = AppSettings.defaultLiquidGlassTransparency
     ) {
         self.baseCurrency = baseCurrency
         self.pinnedCurrencies = pinnedCurrencies
@@ -460,10 +475,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.updateMirrorPrefix = updateMirrorPrefix
         self.assetGroupOrder = assetGroupOrder
         self.collapsedAssetGroups = collapsedAssetGroups
+        self.liquidGlassTransparency = Self.clampLiquidGlassTransparency(liquidGlassTransparency)
     }
 
     enum CodingKeys: String, CodingKey {
-        case baseCurrency, pinnedCurrencies, themeMode, dynamicColor, themeStyle, activeLedgerId, privacyMaskEnabled, biometricLockEnabled, floatingRichEditorEnabled, notificationCaptureEnabled, smsCaptureEnabled, autoAccountingBridgeEnabled, floatingConfirmEnabled, floatingAutoConfirmSeconds, defaultPendingWhenUncertain, llmEnabled, llmBaseUrl, llmApiKey, llmModel, webDavUrl, webDavUsername, webDavPassword, webDavRemoteDir, backupPassphrase, autoBackupEnabled, lastRateSyncMillis, lastBackupSyncMillis, oledPureBlack, greenExpenseMode, accessibilityOrderDetailEnabled, hiddenAssetAccountIds, hiddenAssetModules, autoCheckUpdateEnabled, lastUpdateCheckMillis, ignoredUpdateTag, updateMirrorPrefix, assetGroupOrder, collapsedAssetGroups
+        case baseCurrency, pinnedCurrencies, themeMode, dynamicColor, themeStyle, liquidGlassTransparency, activeLedgerId, privacyMaskEnabled, biometricLockEnabled, floatingRichEditorEnabled, notificationCaptureEnabled, smsCaptureEnabled, autoAccountingBridgeEnabled, floatingConfirmEnabled, floatingAutoConfirmSeconds, defaultPendingWhenUncertain, llmEnabled, llmBaseUrl, llmApiKey, llmModel, webDavUrl, webDavUsername, webDavPassword, webDavRemoteDir, backupPassphrase, autoBackupEnabled, lastRateSyncMillis, lastBackupSyncMillis, oledPureBlack, greenExpenseMode, accessibilityOrderDetailEnabled, hiddenAssetAccountIds, hiddenAssetModules, autoCheckUpdateEnabled, lastUpdateCheckMillis, ignoredUpdateTag, updateMirrorPrefix, assetGroupOrder, collapsedAssetGroups
     }
 
     public init(from decoder: Decoder) throws {
@@ -512,6 +528,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.updateMirrorPrefix = try c.decodeIfPresent(String.self, forKey: .updateMirrorPrefix) ?? d.updateMirrorPrefix
         self.assetGroupOrder = try c.decodeIfPresent([String].self, forKey: .assetGroupOrder) ?? d.assetGroupOrder
         self.collapsedAssetGroups = try c.decodeIfPresent([String].self, forKey: .collapsedAssetGroups) ?? d.collapsedAssetGroups
+        let decodedTransparency = try c.decodeIfPresent(Int.self, forKey: .liquidGlassTransparency) ?? d.liquidGlassTransparency
+        self.liquidGlassTransparency = Self.clampLiquidGlassTransparency(decodedTransparency)
     }
 
     private static func normalizedOrderedUniqueStrings(_ raw: [String]) -> [String] {
@@ -554,7 +572,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
             hiddenAssetAccountIds: Array(Set(hiddenAssetAccountIds)).sorted(),
             hiddenAssetModules: Array(Set(hiddenAssetModules.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })).sorted(),
             assetGroupOrder: Self.normalizedOrderedUniqueStrings(assetGroupOrder),
-            collapsedAssetGroups: Array(Set(collapsedAssetGroups.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })).sorted()
+            collapsedAssetGroups: Array(Set(collapsedAssetGroups.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })).sorted(),
+            liquidGlassTransparency: Self.clampLiquidGlassTransparency(liquidGlassTransparency)
         )
     }
 
@@ -597,6 +616,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         copy.hiddenAssetModules = Array(Set(dto.hiddenAssetModules.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })).sorted()
         copy.assetGroupOrder = Self.normalizedOrderedUniqueStrings(dto.assetGroupOrder)
         copy.collapsedAssetGroups = Array(Set(dto.collapsedAssetGroups.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })).sorted()
+        copy.liquidGlassTransparency = Self.clampLiquidGlassTransparency(dto.liquidGlassTransparency)
         return copy
     }
 }
@@ -696,6 +716,14 @@ public struct SettingsSnapshotDto: Codable, Equatable, Sendable {
     public var themeMode: String
     public var dynamicColor: Bool
     public var themeStyle: String
+    public var liquidGlassTransparency: Int {
+        didSet {
+            let clamped = AppSettings.clampLiquidGlassTransparency(liquidGlassTransparency)
+            if clamped != liquidGlassTransparency {
+                liquidGlassTransparency = clamped
+            }
+        }
+    }
     public var activeLedgerId: Int64
     public var privacyMaskEnabled: Bool
     public var biometricLockEnabled: Bool
@@ -746,7 +774,8 @@ public struct SettingsSnapshotDto: Codable, Equatable, Sendable {
         hiddenAssetAccountIds: [Int64] = [],
         hiddenAssetModules: [String] = [],
         assetGroupOrder: [String] = [],
-        collapsedAssetGroups: [String] = []
+        collapsedAssetGroups: [String] = [],
+        liquidGlassTransparency: Int = AppSettings.defaultLiquidGlassTransparency
     ) {
         self.baseCurrency = baseCurrency
         self.pinnedCurrencies = pinnedCurrencies
@@ -775,10 +804,11 @@ public struct SettingsSnapshotDto: Codable, Equatable, Sendable {
         self.hiddenAssetModules = hiddenAssetModules
         self.assetGroupOrder = assetGroupOrder
         self.collapsedAssetGroups = collapsedAssetGroups
+        self.liquidGlassTransparency = AppSettings.clampLiquidGlassTransparency(liquidGlassTransparency)
     }
 
     enum CodingKeys: String, CodingKey {
-        case baseCurrency, pinnedCurrencies, themeMode, dynamicColor, themeStyle, activeLedgerId, privacyMaskEnabled, biometricLockEnabled, floatingRichEditorEnabled, notificationCaptureEnabled, smsCaptureEnabled, autoAccountingBridgeEnabled, floatingConfirmEnabled, floatingAutoConfirmSeconds, defaultPendingWhenUncertain, llmEnabled, llmBaseUrl, llmModel, webDavRemoteDir, autoBackupEnabled, oledPureBlack, greenExpenseMode, accessibilityOrderDetailEnabled, hiddenAssetAccountIds, hiddenAssetModules, assetGroupOrder, collapsedAssetGroups
+        case baseCurrency, pinnedCurrencies, themeMode, dynamicColor, themeStyle, liquidGlassTransparency, activeLedgerId, privacyMaskEnabled, biometricLockEnabled, floatingRichEditorEnabled, notificationCaptureEnabled, smsCaptureEnabled, autoAccountingBridgeEnabled, floatingConfirmEnabled, floatingAutoConfirmSeconds, defaultPendingWhenUncertain, llmEnabled, llmBaseUrl, llmModel, webDavRemoteDir, autoBackupEnabled, oledPureBlack, greenExpenseMode, accessibilityOrderDetailEnabled, hiddenAssetAccountIds, hiddenAssetModules, assetGroupOrder, collapsedAssetGroups
     }
 
     public init(from decoder: Decoder) throws {
@@ -811,6 +841,8 @@ public struct SettingsSnapshotDto: Codable, Equatable, Sendable {
         self.hiddenAssetModules = try c.decodeIfPresent([String].self, forKey: .hiddenAssetModules) ?? d.hiddenAssetModules
         self.assetGroupOrder = try c.decodeIfPresent([String].self, forKey: .assetGroupOrder) ?? d.assetGroupOrder
         self.collapsedAssetGroups = try c.decodeIfPresent([String].self, forKey: .collapsedAssetGroups) ?? d.collapsedAssetGroups
+        let decodedTransparency = try c.decodeIfPresent(Int.self, forKey: .liquidGlassTransparency) ?? d.liquidGlassTransparency
+        self.liquidGlassTransparency = AppSettings.clampLiquidGlassTransparency(decodedTransparency)
     }
 }
 
