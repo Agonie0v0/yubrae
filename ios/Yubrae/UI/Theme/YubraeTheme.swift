@@ -75,6 +75,10 @@ public struct YubraePalette {
     public let dockActivePillFill: Color
     public let heroBorder: Color
     public let heroPillFill: Color
+    public let outerHairline: Color
+    public let withinFill: Color
+    public let withinActiveFill: Color
+    public let chromaticRimGradient: LinearGradient
 
     public var accentSoftFill: Color {
         isDark ? primary.opacity(0.22) : primaryContainer
@@ -128,14 +132,14 @@ public enum YubraeTheme {
             if isDark {
                 if isOledPureBlack {
                     background = .black
-                    surface = Color(argbHex: 0xFF0B111A).opacity(0.84)
-                    surfaceSecondary = Color(argbHex: 0xFF131B26).opacity(0.82)
-                    outline = Color(argbHex: 0xFF82C4FF).opacity(0.20)
+                    surface = Color(argbHex: 0xFF0A0F16).opacity(0.84)
+                    surfaceSecondary = Color(argbHex: 0xFF121A24).opacity(0.82)
+                    outline = Color(argbHex: 0xFF8CC8FF).opacity(0.20)
                 } else {
                     background = Color(argbHex: 0xFF071324)
-                    surface = Color(argbHex: 0xFF10223A).opacity(0.70)
-                    surfaceSecondary = Color(argbHex: 0xFF19304E).opacity(0.64)
-                    outline = Color(argbHex: 0xFF82C4FF).opacity(0.24)
+                    surface = Color(argbHex: 0xFF111C2B).opacity(0.72)
+                    surfaceSecondary = Color(argbHex: 0xFF1A283B).opacity(0.66)
+                    outline = Color(argbHex: 0xFF94C9FF).opacity(0.22)
                 }
             } else {
                 background = lightBackground(for: style)
@@ -219,20 +223,27 @@ public enum YubraeTheme {
         let dockActivePillFill: Color
         let heroBorder: Color
         let heroPillFill: Color
+        let outerHairline: Color
+        let withinFill: Color
+        let withinActiveFill: Color
+        let chromaticRimGradient: LinearGradient
 
         if isLiquidGlass {
             if isDark {
                 if isOledPureBlack {
                     ambientColors = [Color.black, Color(argbHex: 0xFF040911), Color.black]
-                    glassTint = Color(argbHex: 0xFF090E16).opacity(0.64)
-                    glassElevatedTint = Color(argbHex: 0xFF101824).opacity(0.76)
-                    glassHighlight = Color(argbHex: 0xFF9AD4FF).opacity(0.24)
-                    glassBorderTop = Color(argbHex: 0xFFB0E2FF).opacity(0.28)
-                    glassBorderMid = Color(argbHex: 0xFF5FA8F5).opacity(0.13)
-                    glassBorderBottom = Color(argbHex: 0xFF28486B).opacity(0.10)
-                    glassShadowColor = Color(argbHex: 0xFF0A7AFF).opacity(0.12)
-                    dockGradientColors = [Color(argbHex: 0xFF0F1620).opacity(0.78), Color(argbHex: 0xFF06090E).opacity(0.74)]
+                    glassTint = Color(argbHex: 0xFF0B1018).opacity(0.66)
+                    glassElevatedTint = Color(argbHex: 0xFF131B26).opacity(0.78)
+                    glassHighlight = Color(argbHex: 0xFFAAD9FF).opacity(0.26)
+                    glassBorderTop = Color(argbHex: 0xFFC2E8FF).opacity(0.32)
+                    glassBorderMid = Color(argbHex: 0xFF6FB4F7).opacity(0.15)
+                    glassBorderBottom = Color(argbHex: 0xFF2D4F73).opacity(0.11)
+                    glassShadowColor = Color(argbHex: 0xFF0A7AFF).opacity(0.14)
+                    dockGradientColors = [Color(argbHex: 0xFF101822).opacity(0.76), Color(argbHex: 0xFF06090E).opacity(0.72)]
                     dockActivePillFill = Color(argbHex: 0xFF4CA8FF).opacity(0.22)
+                    outerHairline = Color.white.opacity(0.13)
+                    withinFill = Color.white.opacity(0.08)
+                    withinActiveFill = Color.white.opacity(0.15)
                 } else {
                     ambientColors = [
                         Color(argbHex: 0xFF06111F),
@@ -240,18 +251,31 @@ public enum YubraeTheme {
                         Color(argbHex: 0xFF0A2C42),
                         Color(argbHex: 0xFF111936)
                     ]
-                    glassTint = Color(argbHex: 0xFF10243E).opacity(0.42)
-                    glassElevatedTint = Color(argbHex: 0xFF163152).opacity(0.54)
-                    glassHighlight = Color(argbHex: 0xFFBCE4FF).opacity(0.32)
-                    glassBorderTop = Color(argbHex: 0xFFD6EEFF).opacity(0.40)
-                    glassBorderMid = Color(argbHex: 0xFF6BB5FF).opacity(0.20)
-                    glassBorderBottom = Color(argbHex: 0xFF3B82D6).opacity(0.14)
+                    glassTint = Color(argbHex: 0xFF101A28).opacity(0.46)
+                    glassElevatedTint = Color(argbHex: 0xFF18263A).opacity(0.60)
+                    glassHighlight = Color(argbHex: 0xFFCDE8FF).opacity(0.30)
+                    glassBorderTop = Color(argbHex: 0xFFE2F2FF).opacity(0.36)
+                    glassBorderMid = Color(argbHex: 0xFF8CC5FF).opacity(0.17)
+                    glassBorderBottom = Color(argbHex: 0xFF4778B0).opacity(0.12)
                     glassShadowColor = Color.black.opacity(0.44)
-                    dockGradientColors = [Color(argbHex: 0xFF142D4C).opacity(0.62), Color(argbHex: 0xFF0B1C32).opacity(0.50)]
+                    dockGradientColors = [Color(argbHex: 0xFF162336).opacity(0.64), Color(argbHex: 0xFF0C1420).opacity(0.54)]
                     dockActivePillFill = Color(argbHex: 0xFF4CA8FF).opacity(0.24)
+                    outerHairline = Color.white.opacity(0.11)
+                    withinFill = Color.white.opacity(0.09)
+                    withinActiveFill = Color.white.opacity(0.16)
                 }
                 heroBorder = Color(argbHex: 0xFF9AD4FF).opacity(0.32)
                 heroPillFill = Color.white.opacity(0.14)
+                chromaticRimGradient = LinearGradient(
+                    colors: [
+                        Color(argbHex: 0xFF38BDF8).opacity(0.64),
+                        Color.white.opacity(0.78),
+                        Color(argbHex: 0xFF818CF8).opacity(0.54),
+                        Color(argbHex: 0xFF67E8F9).opacity(0.44)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
             } else {
                 ambientColors = [
                     Color(argbHex: 0xFFEAF3FF),
@@ -270,6 +294,19 @@ public enum YubraeTheme {
                 dockActivePillFill = Color(argbHex: 0xFF0A7AFF).opacity(0.15)
                 heroBorder = Color.white.opacity(0.58)
                 heroPillFill = Color.white.opacity(0.22)
+                outerHairline = Color.black.opacity(0.06)
+                withinFill = Color.black.opacity(0.05)
+                withinActiveFill = Color.black.opacity(0.10)
+                chromaticRimGradient = LinearGradient(
+                    colors: [
+                        Color(argbHex: 0xFF38BDF8).opacity(0.68),
+                        Color.white.opacity(0.95),
+                        Color(argbHex: 0xFFA5B4FC).opacity(0.66),
+                        Color(argbHex: 0xFF67E8F9).opacity(0.55)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
             }
         } else {
             ambientColors = [background, background]
@@ -284,6 +321,14 @@ public enum YubraeTheme {
             dockActivePillFill = isDark ? primary.opacity(0.22) : primaryContainer
             heroBorder = Color.white.opacity(0.18)
             heroPillFill = Color.white.opacity(0.16)
+            outerHairline = outline
+            withinFill = surfaceSecondary
+            withinActiveFill = isDark ? primary.opacity(0.22) : primaryContainer
+            chromaticRimGradient = LinearGradient(
+                colors: [outline, outline],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
         }
 
         let glassRimGradient = LinearGradient(
@@ -329,7 +374,11 @@ public enum YubraeTheme {
             dockGradientColors: dockGradientColors,
             dockActivePillFill: dockActivePillFill,
             heroBorder: heroBorder,
-            heroPillFill: heroPillFill
+            heroPillFill: heroPillFill,
+            outerHairline: outerHairline,
+            withinFill: withinFill,
+            withinActiveFill: withinActiveFill,
+            chromaticRimGradient: chromaticRimGradient
         )
     }
 
@@ -738,13 +787,13 @@ public struct YubraeGlassListRowBackground: View {
     public var body: some View {
         if palette.isLiquidGlass {
             let rowFill = palette.isDark
-                ? Color(argbHex: 0xFF15243A).opacity(palette.isOledPureBlack ? 0.86 : 0.72)
+                ? Color(argbHex: 0xFF132033).opacity(palette.isOledPureBlack ? 0.86 : 0.72)
                 : Color.white.opacity(0.76)
             Rectangle()
                 .fill(rowFill)
                 .overlay(alignment: .top) {
                     Rectangle()
-                        .fill(palette.glassHighlight.opacity(palette.isDark ? 0.16 : 0.38))
+                        .fill(palette.glassHighlight.opacity(palette.isDark ? 0.18 : 0.38))
                         .frame(height: 0.5)
                 }
         } else {
@@ -1397,21 +1446,40 @@ public extension View {
         elevated: Bool = false
     ) -> some View {
         if palette.isLiquidGlass {
-            self
-                .background(
-                    YubraeGlassCardBackground(palette: palette, cornerRadius: cornerRadius, elevated: elevated)
-                        .shadow(
-                            color: elevated ? palette.glassShadowColor : Color.clear,
-                            radius: elevated ? 16 : 0,
-                            x: 0,
-                            y: elevated ? 8 : 0
-                        )
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .strokeBorder(palette.glassRimGradient, lineWidth: elevated ? 1.15 : 0.95)
-                        .allowsHitTesting(false)
-                )
+            if elevated {
+                self
+                    .background(
+                        YubraeGlassCardBackground(palette: palette, cornerRadius: cornerRadius, elevated: true)
+                            .shadow(color: palette.glassShadowColor, radius: 16, x: 0, y: 8)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .strokeBorder(palette.glassRimGradient, lineWidth: 1.15)
+                            .allowsHitTesting(false)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: cornerRadius + 0.5, style: .continuous)
+                            .strokeBorder(palette.outerHairline, lineWidth: 0.5)
+                            .padding(-0.5)
+                            .allowsHitTesting(false)
+                    )
+            } else {
+                self
+                    .background(
+                        YubraeGlassCardBackground(palette: palette, cornerRadius: cornerRadius, elevated: false)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .strokeBorder(palette.glassRimGradient, lineWidth: 0.90)
+                            .allowsHitTesting(false)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: cornerRadius + 0.5, style: .continuous)
+                            .strokeBorder(palette.outerHairline, lineWidth: 0.5)
+                            .padding(-0.5)
+                            .allowsHitTesting(false)
+                    )
+            }
         } else {
             self
                 .background(
@@ -1421,6 +1489,60 @@ public extension View {
                 .overlay(
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                         .strokeBorder(palette.outline, lineWidth: 0.8)
+                        .allowsHitTesting(false)
+                )
+        }
+    }
+
+    /// Glisse Glass-on-Glass 卡片内部嵌套控件降噪柔底：替代多层亮面折光边框重叠，无离屏阴影。
+    @ViewBuilder
+    func yubraeGlassWithin(
+        palette: YubraePalette,
+        cornerRadius: CGFloat = 12,
+        active: Bool = false,
+        tint: Color? = nil
+    ) -> some View {
+        if palette.isLiquidGlass {
+            let fillColor: Color = {
+                if let tint {
+                    return tint.opacity(active ? (palette.isDark ? 0.24 : 0.16) : (palette.isDark ? 0.13 : 0.08))
+                }
+                return active ? palette.withinActiveFill : palette.withinFill
+            }()
+            let strokeColor: Color = {
+                if active {
+                    return (tint ?? palette.primary).opacity(palette.isDark ? 0.42 : 0.30)
+                }
+                return palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)
+            }()
+            self
+                .background(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(fillColor)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(strokeColor, lineWidth: active ? 0.75 : 0.5)
+                        .allowsHitTesting(false)
+                )
+        } else {
+            let fillColor: Color = {
+                if let tint {
+                    return tint.opacity(active ? 0.16 : 0.09)
+                }
+                return active ? palette.accentSoftFill : palette.surfaceSecondary
+            }()
+            let strokeColor: Color = active
+                ? (tint ?? palette.primary).opacity(0.42)
+                : palette.outline.opacity(0.75)
+            self
+                .background(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(fillColor)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(strokeColor, lineWidth: 0.7)
                         .allowsHitTesting(false)
                 )
         }
@@ -1818,6 +1940,361 @@ public enum YubraeReleaseNotesFormatter {
             result.removeSubrange(prevIdx..<result.endIndex)
         }
         return result
+    }
+}
+
+/// Glisse 级液态玻璃按压样式：敏捷弹簧膨润微扩至 `1.05x` 并叠顶部冷白镜面闪光，松手清脆弹性回弹；尊重 `accessibilityReduceMotion`。
+public struct YubraeLiquidPressStyle: ButtonStyle {
+    public var palette: YubraePalette?
+    public var scale: CGFloat
+    public var cornerRadius: CGFloat
+    public var showSpecularFlash: Bool
+
+    public init(
+        palette: YubraePalette? = nil,
+        scale: CGFloat = 1.05,
+        cornerRadius: CGFloat = 14,
+        showSpecularFlash: Bool = true
+    ) {
+        self.palette = palette
+        self.scale = scale
+        self.cornerRadius = cornerRadius
+        self.showSpecularFlash = showSpecularFlash
+    }
+
+    public func makeBody(configuration: Configuration) -> some View {
+        YubraeLiquidPressBody(
+            configuration: configuration,
+            palette: palette,
+            scale: scale,
+            cornerRadius: cornerRadius,
+            showSpecularFlash: showSpecularFlash
+        )
+    }
+}
+
+private struct YubraeLiquidPressBody: View {
+    let configuration: ButtonStyle.Configuration
+    let palette: YubraePalette?
+    let scale: CGFloat
+    let cornerRadius: CGFloat
+    let showSpecularFlash: Bool
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        if palette?.isLiquidGlass == false {
+            configuration.label
+        } else if reduceMotion {
+            configuration.label
+                .opacity(configuration.isPressed ? 0.72 : 1.0)
+                .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
+        } else {
+            let isDark = palette?.isDark ?? false
+            configuration.label
+                .overlay {
+                    if showSpecularFlash {
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        Color.white.opacity(isDark ? 0.28 : 0.44),
+                                        Color.white.opacity(0.06),
+                                        Color.clear
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+                            .opacity(configuration.isPressed ? 1.0 : 0.0)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .scaleEffect(configuration.isPressed ? scale : 1.0)
+                .animation(
+                    configuration.isPressed
+                        ? .spring(response: 0.24, dampingFraction: 0.68)
+                        : .spring(response: 0.34, dampingFraction: 0.60),
+                    value: configuration.isPressed
+                )
+        }
+    }
+}
+
+private struct YubraeSegmentedWidthPreferenceKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        let next = nextValue()
+        if next > 0 {
+            value = next
+        }
+    }
+}
+
+/// Glisse 级连续滑动液态分段控制器：支持点击弹簧滑行、横向拖拽切换、抬起虹彩光边与触感反馈。
+public struct YubraeLiquidSegmentedControl<Item: Hashable>: View {
+    public let items: [Item]
+    @Binding public var selection: Item
+    public let palette: YubraePalette
+    public var accentColor: Color?
+    public let label: (Item) -> String
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var controlWidth: CGFloat = 0
+    @State private var isDragging = false
+    @State private var dragFractionIndex: CGFloat? = nil
+    @State private var lastHapticIndex: Int? = nil
+
+    public init(
+        items: [Item],
+        selection: Binding<Item>,
+        palette: YubraePalette,
+        accentColor: Color? = nil,
+        label: @escaping (Item) -> String
+    ) {
+        self.items = items
+        self._selection = selection
+        self.palette = palette
+        self.accentColor = accentColor
+        self.label = label
+    }
+
+    public var body: some View {
+        if items.isEmpty {
+            EmptyView()
+        } else {
+            let inset: CGFloat = 3
+            let count = items.count
+            let selectedIndex = items.firstIndex(of: selection) ?? 0
+            let activeProgress = dragFractionIndex ?? CGFloat(selectedIndex)
+            let highlightedIndex = min(max(Int(activeProgress.rounded()), 0), count - 1)
+            let resolvedAccent = accentColor ?? palette.primary
+
+            HStack(spacing: 0) {
+                ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+                    let isHighlighted = index == highlightedIndex
+                    let textColor: Color = {
+                        if isHighlighted {
+                            if accentColor != nil {
+                                return resolvedAccent
+                            }
+                            return palette.textPrimary
+                        }
+                        return palette.textSecondary
+                    }()
+
+                    Text(label(item))
+                        .font(.system(size: 13, weight: isHighlighted ? .semibold : .medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .foregroundColor(textColor)
+                        .padding(.horizontal, 8)
+                        .frame(maxWidth: .infinity, minHeight: 30)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            guard selection != item else { return }
+                            triggerSelectionHaptic()
+                            if reduceMotion {
+                                selection = item
+                            } else {
+                                withAnimation(.spring(response: 0.34, dampingFraction: 0.76)) {
+                                    selection = item
+                                }
+                            }
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(label(item))
+                        .accessibilityAddTraits(index == selectedIndex ? [.isButton, .isSelected] : [.isButton])
+                }
+            }
+            .padding(inset)
+            .background {
+                GeometryReader { geo in
+                    let trackWidth = max(1, geo.size.width - inset * 2)
+                    let slotWidth = trackWidth / CGFloat(count)
+                    let thumbHeight = max(20, geo.size.height - inset * 2)
+                    let thumbCenterX = inset + (activeProgress + 0.5) * slotWidth
+                    let thumbCenterY = geo.size.height / 2
+
+                    ZStack(alignment: .topLeading) {
+                        if palette.isLiquidGlass {
+                            Capsule(style: .continuous)
+                                .fill(palette.withinFill)
+                                .overlay(
+                                    Capsule(style: .continuous)
+                                        .strokeBorder(palette.outerHairline, lineWidth: 0.5)
+                                )
+                        } else {
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .fill(palette.surfaceSecondary)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        .strokeBorder(palette.outline.opacity(0.8), lineWidth: 0.6)
+                                )
+                        }
+
+                        if geo.size.width > inset * 2 && geo.size.height > inset * 2 {
+                            segmentedThumbView(
+                                width: max(16, slotWidth),
+                                height: thumbHeight,
+                                resolvedAccent: resolvedAccent
+                            )
+                            .position(x: thumbCenterX, y: thumbCenterY)
+                        }
+                    }
+                    .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+                    .preference(key: YubraeSegmentedWidthPreferenceKey.self, value: geo.size.width)
+                }
+                .allowsHitTesting(false)
+            }
+            .onPreferenceChange(YubraeSegmentedWidthPreferenceKey.self) { newWidth in
+                controlWidth = newWidth
+            }
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 6, coordinateSpace: .local)
+                    .onChanged { value in
+                        guard count > 1, controlWidth > inset * 2 else { return }
+                        if !isDragging {
+                            if abs(value.translation.height) > abs(value.translation.width) * 1.15
+                                && abs(value.translation.height) > 6 {
+                                return
+                            }
+                            guard abs(value.translation.width) >= 6 else { return }
+                            withAnimation(
+                                reduceMotion
+                                    ? .easeOut(duration: 0.12)
+                                    : .spring(response: 0.22, dampingFraction: 0.72)
+                            ) {
+                                isDragging = true
+                            }
+                        }
+                        let trackWidth = max(1, controlWidth - inset * 2)
+                        let slotWidth = trackWidth / CGFloat(count)
+                        let raw = (value.location.x - inset - slotWidth * 0.5) / slotWidth
+                        let clamped = min(max(raw, 0), CGFloat(count - 1))
+                        dragFractionIndex = clamped
+                        let hovered = min(max(Int(clamped.rounded()), 0), count - 1)
+                        if lastHapticIndex != hovered {
+                            lastHapticIndex = hovered
+                            triggerSelectionHaptic()
+                        }
+                    }
+                    .onEnded { value in
+                        guard isDragging else {
+                            dragFractionIndex = nil
+                            lastHapticIndex = nil
+                            return
+                        }
+                        let trackWidth = max(1, controlWidth - inset * 2)
+                        let slotWidth = trackWidth / CGFloat(count)
+                        let raw = (value.location.x - inset - slotWidth * 0.5) / slotWidth
+                        let clamped = min(max(raw, 0), CGFloat(count - 1))
+                        let finalIndex = min(max(Int(clamped.rounded()), 0), count - 1)
+                        if lastHapticIndex != finalIndex {
+                            triggerSelectionHaptic()
+                        }
+                        lastHapticIndex = nil
+                        withAnimation(
+                            reduceMotion
+                                ? .easeOut(duration: 0.14)
+                                : .spring(response: 0.34, dampingFraction: 0.76)
+                        ) {
+                            isDragging = false
+                            dragFractionIndex = nil
+                            selection = items[finalIndex]
+                        }
+                    }
+            )
+            .animation(
+                reduceMotion
+                    ? .easeOut(duration: 0.14)
+                    : .spring(response: 0.34, dampingFraction: 0.76),
+                value: selectedIndex
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func segmentedThumbView(width: CGFloat, height: CGFloat, resolvedAccent: Color) -> some View {
+        let liftScale: CGFloat = (isDragging && !reduceMotion) ? 1.045 : 1.0
+        if palette.isLiquidGlass {
+            let thumbFill: Color = {
+                if let accentColor {
+                    return accentColor.opacity(palette.isDark ? 0.28 : 0.18)
+                }
+                return palette.isDark
+                    ? Color(argbHex: 0xFF273952).opacity(0.90)
+                    : Color.white.opacity(0.94)
+            }()
+            let restingBorder: LinearGradient = {
+                if let accentColor {
+                    return LinearGradient(
+                        colors: [accentColor.opacity(0.50), accentColor.opacity(0.24)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                }
+                return palette.glassRimGradient
+            }()
+
+            ZStack {
+                Capsule(style: .continuous)
+                    .fill(thumbFill)
+                Capsule(style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(palette.isDark ? 0.22 : 0.74),
+                                Color.clear
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+            }
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(
+                        isDragging ? palette.chromaticRimGradient : restingBorder,
+                        lineWidth: isDragging ? 1.15 : 0.85
+                    )
+            )
+            .frame(width: width, height: height)
+            .scaleEffect(liftScale)
+            .shadow(
+                color: isDragging ? palette.glassShadowColor : Color.clear,
+                radius: isDragging ? 8 : 0,
+                x: 0,
+                y: isDragging ? 3 : 0
+            )
+        } else {
+            let thumbFill: Color = accentColor != nil
+                ? resolvedAccent.opacity(palette.isDark ? 0.26 : 0.16)
+                : palette.surface
+            let strokeColor: Color = accentColor != nil
+                ? resolvedAccent.opacity(0.42)
+                : palette.outline.opacity(0.65)
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(thumbFill)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(strokeColor, lineWidth: 0.65)
+                )
+                .frame(width: width, height: height)
+                .scaleEffect(liftScale)
+                .shadow(
+                    color: Color.black.opacity(palette.isDark ? 0.24 : 0.08),
+                    radius: isDragging ? 5 : 2,
+                    x: 0,
+                    y: 1
+                )
+        }
+    }
+
+    private func triggerSelectionHaptic() {
+        let generator = UISelectionFeedbackGenerator()
+        generator.prepare()
+        generator.selectionChanged()
     }
 }
 

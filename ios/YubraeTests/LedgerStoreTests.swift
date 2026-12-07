@@ -2093,12 +2093,24 @@ final class LedgerStoreTests: XCTestCase {
         XCTAssertFalse(lightGlass.isOledPureBlack)
         XCTAssertGreaterThanOrEqual(lightGlass.ambientColors.count, 3)
         XCTAssertGreaterThanOrEqual(lightGlass.dockGradientColors.count, 2)
+        XCTAssertNotEqual(lightGlass.outerHairline, .clear)
+        XCTAssertNotEqual(lightGlass.withinFill, .clear)
+        XCTAssertNotEqual(lightGlass.withinActiveFill, .clear)
+        XCTAssertNotEqual(lightGlass.withinFill, lightGlass.withinActiveFill)
+        let lightRimDesc = String(describing: lightGlass.chromaticRimGradient)
+        XCTAssertFalse(lightRimDesc.isEmpty)
 
         let darkGlass = YubraeTheme.palette(for: glassSettings, colorScheme: .dark)
         XCTAssertTrue(darkGlass.isLiquidGlass)
         XCTAssertTrue(darkGlass.isDark)
         XCTAssertFalse(darkGlass.isOledPureBlack)
         XCTAssertGreaterThanOrEqual(darkGlass.ambientColors.count, 3)
+        XCTAssertNotEqual(darkGlass.outerHairline, .clear)
+        XCTAssertNotEqual(darkGlass.outerHairline, lightGlass.outerHairline)
+        XCTAssertNotEqual(darkGlass.withinFill, darkGlass.withinActiveFill)
+        let darkRimDesc = String(describing: darkGlass.chromaticRimGradient)
+        XCTAssertFalse(darkRimDesc.isEmpty)
+        XCTAssertNotEqual(darkRimDesc, lightRimDesc)
 
         let oledGlassSettings = AppSettings(themeStyle: ThemeStyle.LIQUID_GLASS, oledPureBlack: true)
         let oledGlass = YubraeTheme.palette(for: oledGlassSettings, colorScheme: .dark)
@@ -2106,17 +2118,38 @@ final class LedgerStoreTests: XCTestCase {
         XCTAssertTrue(oledGlass.isDark)
         XCTAssertTrue(oledGlass.isOledPureBlack)
         XCTAssertEqual(oledGlass.background, Color.black)
+        XCTAssertNotEqual(oledGlass.outerHairline, .clear)
+        XCTAssertNotEqual(oledGlass.outerHairline, darkGlass.outerHairline)
+        XCTAssertNotEqual(oledGlass.withinFill, oledGlass.withinActiveFill)
+        XCTAssertFalse(String(describing: oledGlass.chromaticRimGradient).isEmpty)
+
+        let pressStyle = YubraeLiquidPressStyle(palette: lightGlass)
+        XCTAssertEqual(Double(pressStyle.scale), 1.05, accuracy: 0.0001)
+        let segmented = YubraeLiquidSegmentedControl(
+            items: ThemeMode.allCases,
+            selection: .constant(ThemeMode.system),
+            palette: lightGlass
+        ) { $0.labelZh }
+        XCTAssertEqual(segmented.items.count, 3)
 
         for style in ThemeStyle.allCases where style != .liquidGlass {
             let otherSettings = AppSettings(themeStyle: style.rawValue, oledPureBlack: false)
+            let otherLight = YubraeTheme.palette(for: otherSettings, colorScheme: .light)
+            let otherDark = YubraeTheme.palette(for: otherSettings, colorScheme: .dark)
             XCTAssertFalse(
-                YubraeTheme.palette(for: otherSettings, colorScheme: .light).isLiquidGlass,
+                otherLight.isLiquidGlass,
                 "\(style.rawValue) light should not enable liquid glass"
             )
             XCTAssertFalse(
-                YubraeTheme.palette(for: otherSettings, colorScheme: .dark).isLiquidGlass,
+                otherDark.isLiquidGlass,
                 "\(style.rawValue) dark should not enable liquid glass"
             )
+            XCTAssertEqual(otherLight.withinFill, otherLight.surfaceSecondary)
+            XCTAssertEqual(otherLight.withinActiveFill, otherLight.accentSoftFill)
+            XCTAssertEqual(otherDark.withinFill, otherDark.surfaceSecondary)
+            XCTAssertEqual(otherDark.withinActiveFill, otherDark.accentSoftFill)
+            XCTAssertNotEqual(lightRimDesc, String(describing: otherLight.chromaticRimGradient))
+            XCTAssertNotEqual(darkRimDesc, String(describing: otherDark.chromaticRimGradient))
         }
 
         // 3. .klbk 加密导入/导出跨端保留 LIQUID_GLASS

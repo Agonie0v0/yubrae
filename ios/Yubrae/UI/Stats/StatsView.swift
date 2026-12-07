@@ -279,13 +279,28 @@ public struct StatsView: View {
     private var dimensionControlsCard: some View {
         YubraeCard(palette: palette, padding: 14) {
             VStack(spacing: 12) {
-                Picker("统计粒度", selection: $granularity) {
-                    Text("周").tag(StatsGranularity.weekly)
-                    Text("月").tag(StatsGranularity.monthly)
-                    Text("年").tag(StatsGranularity.yearly)
-                    Text("自定义").tag(StatsGranularity.custom)
+                if palette.isLiquidGlass {
+                    YubraeLiquidSegmentedControl(
+                        items: [StatsGranularity.weekly, .monthly, .yearly, .custom],
+                        selection: $granularity,
+                        palette: palette
+                    ) { item in
+                        switch item {
+                        case .weekly: return "周"
+                        case .monthly: return "月"
+                        case .yearly: return "年"
+                        case .custom: return "自定义"
+                        }
+                    }
+                } else {
+                    Picker("统计粒度", selection: $granularity) {
+                        Text("周").tag(StatsGranularity.weekly)
+                        Text("月").tag(StatsGranularity.monthly)
+                        Text("年").tag(StatsGranularity.yearly)
+                        Text("自定义").tag(StatsGranularity.custom)
+                    }
+                    .pickerStyle(.segmented)
                 }
-                .pickerStyle(.segmented)
 
                 if granularity == .custom {
                     HStack(spacing: 8) {
@@ -311,6 +326,7 @@ public struct StatsView: View {
                                 .font(.title3)
                                 .foregroundColor(palette.primary)
                         }
+                        .buttonStyle(YubraeLiquidPressStyle(palette: palette, scale: 1.06, cornerRadius: 999))
                         Spacer(minLength: 8)
                         Button {
                             activePeriodPicker = granularity
@@ -328,7 +344,7 @@ public struct StatsView: View {
                             .padding(.vertical, 6)
                             .modifier(StatsPeriodPillModifier(palette: palette))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(YubraeLiquidPressStyle(palette: palette, scale: 1.05, cornerRadius: 999))
                         .accessibilityLabel("选择统计周期")
                         Spacer(minLength: 8)
                         Button { shiftAnchor(by: 1) } label: {
@@ -336,6 +352,7 @@ public struct StatsView: View {
                                 .font(.title3)
                                 .foregroundColor(palette.primary)
                         }
+                        .buttonStyle(YubraeLiquidPressStyle(palette: palette, scale: 1.06, cornerRadius: 999))
                     }
                 }
             }
@@ -418,26 +435,7 @@ public struct StatsView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 8)
-                        .background {
-                            if palette.isLiquidGlass {
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(.ultraThinMaterial)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                            .fill(palette.incomeColor.opacity(0.12))
-                                    )
-                            } else {
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(palette.incomeColor.opacity(0.10))
-                            }
-                        }
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(
-                                    palette.isLiquidGlass ? palette.incomeColor.opacity(0.28) : Color.clear,
-                                    lineWidth: 0.7
-                                )
-                        )
+                        .modifier(StatsWithinTileModifier(palette: palette, tint: palette.incomeColor))
                     }
 
                     if summary.feeBaseMicros > 0 {
@@ -467,26 +465,7 @@ public struct StatsView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 8)
-                        .background {
-                            if palette.isLiquidGlass {
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(.ultraThinMaterial)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                            .fill(palette.warningColor.opacity(0.12))
-                                    )
-                            } else {
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(palette.warningColor.opacity(0.10))
-                            }
-                        }
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(
-                                    palette.isLiquidGlass ? palette.warningColor.opacity(0.28) : Color.clear,
-                                    lineWidth: 0.7
-                                )
-                        )
+                        .modifier(StatsWithinTileModifier(palette: palette, tint: palette.warningColor))
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
@@ -506,13 +485,24 @@ public struct StatsView: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
                     Spacer(minLength: 4)
-                    Picker("图表模式", selection: $chartMode) {
-                        ForEach(StatsChartMode.allCases) { m in
-                            Text(m.title).tag(m)
+                    if palette.isLiquidGlass {
+                        YubraeLiquidSegmentedControl(
+                            items: StatsChartMode.allCases,
+                            selection: $chartMode,
+                            palette: palette
+                        ) { mode in
+                            mode.title
                         }
+                        .frame(width: 172)
+                    } else {
+                        Picker("图表模式", selection: $chartMode) {
+                            ForEach(StatsChartMode.allCases) { m in
+                                Text(m.title).tag(m)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(width: 152)
                     }
-                    .pickerStyle(.segmented)
-                    .frame(width: 152)
                 }
 
                 if chartMode == .cashflow {
@@ -682,12 +672,24 @@ public struct StatsView: View {
                         .foregroundColor(palette.textPrimary)
                         .lineLimit(1)
                     Spacer(minLength: 8)
-                    Picker("分类类型", selection: $breakdownType) {
-                        Text("支出").tag(TransactionType.EXPENSE)
-                        Text("收入").tag(TransactionType.INCOME)
+                    if palette.isLiquidGlass {
+                        YubraeLiquidSegmentedControl(
+                            items: [TransactionType.EXPENSE, TransactionType.INCOME],
+                            selection: $breakdownType,
+                            palette: palette,
+                            accentColor: breakdownType == TransactionType.EXPENSE ? palette.expenseColor : palette.incomeColor
+                        ) { typeCode in
+                            typeCode == TransactionType.EXPENSE ? "支出" : "收入"
+                        }
+                        .frame(width: 132)
+                    } else {
+                        Picker("分类类型", selection: $breakdownType) {
+                            Text("支出").tag(TransactionType.EXPENSE)
+                            Text("收入").tag(TransactionType.INCOME)
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(width: 132)
                     }
-                    .pickerStyle(.segmented)
-                    .frame(width: 132)
                 }
 
                 if stats.isEmpty {
@@ -808,13 +810,7 @@ public struct StatsView: View {
                                     .lineLimit(1)
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 3)
-                                    .background(Capsule().fill(Color(argbHex: item.colorHex).opacity(0.14)))
-                                    .overlay(
-                                        Capsule().strokeBorder(
-                                            palette.isLiquidGlass ? Color(argbHex: item.colorHex).opacity(0.32) : Color.clear,
-                                            lineWidth: 0.7
-                                        )
-                                    )
+                                    .modifier(StatsWithinCapsuleModifier(palette: palette, tint: Color(argbHex: item.colorHex)))
                                 Text("\(item.count) 笔")
                                     .font(.caption2)
                                     .foregroundColor(palette.textSecondary)
@@ -1105,11 +1101,40 @@ private struct StatsPeriodPillModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         if palette.isLiquidGlass {
-            content.yubraeGlassPill(palette: palette, selected: false)
+            content.yubraeGlassWithin(palette: palette, cornerRadius: 999)
         } else {
             content
                 .background(Capsule().fill(palette.surfaceSecondary))
                 .overlay(Capsule().strokeBorder(palette.outline, lineWidth: 0.7))
+        }
+    }
+}
+
+private struct StatsWithinTileModifier: ViewModifier {
+    let palette: YubraePalette
+    let tint: Color
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content.yubraeGlassWithin(palette: palette, cornerRadius: 10, active: false, tint: tint)
+        } else {
+            content.background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(tint.opacity(0.10))
+            )
+        }
+    }
+}
+
+private struct StatsWithinCapsuleModifier: ViewModifier {
+    let palette: YubraePalette
+    let tint: Color
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content.yubraeGlassWithin(palette: palette, cornerRadius: 999, active: false, tint: tint)
+        } else {
+            content.background(Capsule().fill(tint.opacity(0.14)))
         }
     }
 }

@@ -328,6 +328,7 @@ import com.yubrae.app.data.db.TransactionType
 import com.yubrae.app.ui.theme.KairoTheme
 import com.yubrae.app.ui.theme.liquidGlassPill
 import com.yubrae.app.ui.theme.liquidGlassSurface
+import com.yubrae.app.ui.theme.liquidGlassWithin
 import com.yubrae.app.ui.theme.tabular
 import java.time.DayOfWeek
 import java.time.Instant
@@ -1158,9 +1159,10 @@ fun CurrencyBadge(
             .clip(CircleShape)
             .then(
                 if (isGlass) {
-                    Modifier.liquidGlassPill(
-                        selected = selected,
-                        accentTint = MaterialTheme.colorScheme.primary
+                    Modifier.liquidGlassWithin(
+                        shape = CircleShape,
+                        active = selected,
+                        accentTint = if (selected) MaterialTheme.colorScheme.primary else null
                     )
                 } else {
                     Modifier
@@ -1238,7 +1240,7 @@ fun QuickCurrencySelectorRow(
                 modifier = Modifier
                     .height(32.dp)
                     .clip(CircleShape)
-                    .then(if (isGlass) Modifier.liquidGlassPill(selected = false) else Modifier)
+                    .then(if (isGlass) Modifier.liquidGlassWithin(shape = CircleShape) else Modifier)
                     .clickable(onClick = onOpenMore),
                 shape = CircleShape,
                 color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1328,18 +1330,20 @@ fun ChannelChip(
 ) {
     val label = KairoFormats.channelLabel(channel)
     val icon = KairoFormats.channelIcon(channel)
-    val glass = KairoTheme.semantic.glass
-    val isGlass = KairoTheme.semantic.isLiquidGlass && glass != null
+    val isGlass = KairoTheme.semantic.isLiquidGlass
+    val shape = RoundedCornerShape(6.dp)
     Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(6.dp),
+        modifier = modifier.then(
+            if (isGlass) Modifier.liquidGlassWithin(shape = shape) else Modifier
+        ),
+        shape = shape,
         color = if (isGlass) {
-            glass!!.chipFill
+            Color.Transparent
         } else {
             MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
         },
         contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-        border = if (isGlass) BorderStroke(0.5.dp, glass!!.rimMid) else null
+        border = null
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
@@ -1379,12 +1383,23 @@ fun ParseStatusChip(
         else -> MaterialTheme.colorScheme.surfaceContainerHigh to MaterialTheme.colorScheme.onSurfaceVariant
     }
     val isGlass = semantic.isLiquidGlass
+    val shape = RoundedCornerShape(8.dp)
     Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(8.dp),
-        color = bg,
+        modifier = modifier.then(
+            if (isGlass) {
+                Modifier.liquidGlassWithin(
+                    shape = shape,
+                    active = false,
+                    accentTint = bg.copy(alpha = if (semantic.isDark) 0.52f else 0.68f)
+                )
+            } else {
+                Modifier
+            }
+        ),
+        shape = shape,
+        color = if (isGlass) Color.Transparent else bg,
         contentColor = fg,
-        border = if (isGlass) BorderStroke(0.5.dp, fg.copy(alpha = 0.28f)) else null
+        border = null
     ) {
         Text(
             text = KairoFormats.parseStatusLabel(status),
@@ -2025,9 +2040,9 @@ fun TagBadgeChip(
     val isGlass = KairoTheme.semantic.isLiquidGlass && glass != null
     val shape = RoundedCornerShape(6.dp)
     val bgColor = when {
-        selected -> tagColor.copy(alpha = if (isGlass) 0.22f else 0.16f)
-        onClick == null -> tagColor.copy(alpha = if (isGlass) 0.14f else 0.10f)
-        isGlass -> glass!!.chipFill
+        isGlass -> Color.Transparent
+        selected -> tagColor.copy(alpha = 0.16f)
+        onClick == null -> tagColor.copy(alpha = 0.10f)
         else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
     }
     val fgColor = when {
@@ -2036,15 +2051,32 @@ fun TagBadgeChip(
         else -> MaterialTheme.colorScheme.onSurface
     }
     val border = when {
+        isGlass && selected -> BorderStroke(1.dp, tagColor.copy(alpha = 0.85f))
+        isGlass -> null
         selected -> BorderStroke(1.dp, tagColor.copy(alpha = 0.85f))
-        onClick == null -> BorderStroke(0.5.dp, tagColor.copy(alpha = if (isGlass) 0.34f else 0.22f))
-        isGlass -> BorderStroke(0.6.dp, glass!!.rimMid)
+        onClick == null -> BorderStroke(0.5.dp, tagColor.copy(alpha = 0.22f))
         else -> null
+    }
+    val glassModifier = if (isGlass) {
+        val withinTint = when {
+            selected -> tagColor.copy(alpha = if (glass!!.isDark) 0.24f else 0.14f)
+            onClick == null -> tagColor.copy(alpha = if (glass!!.isDark) 0.15f else 0.10f)
+            else -> null
+        }
+        Modifier.liquidGlassWithin(
+            shape = shape,
+            active = selected,
+            accentTint = withinTint
+        )
+    } else {
+        Modifier
     }
 
     val clickModifier = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
     Surface(
-        modifier = modifier.then(clickModifier),
+        modifier = modifier
+            .then(glassModifier)
+            .then(clickModifier),
         shape = shape,
         color = bgColor,
         contentColor = fgColor,

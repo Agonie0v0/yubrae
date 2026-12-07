@@ -124,7 +124,10 @@ import com.yubrae.app.ui.security.BiometricLockHelper
 import com.yubrae.app.ui.theme.KairoTheme
 import com.yubrae.app.ui.theme.KairoThemePreset
 import com.yubrae.app.ui.theme.KairoThemePresets
+import com.yubrae.app.ui.theme.LiquidGlassSegmentedControl
+import com.yubrae.app.ui.theme.liquidGlassPress
 import com.yubrae.app.ui.theme.liquidGlassTopAppBarColors
+import com.yubrae.app.ui.theme.liquidGlassWithin
 import com.yubrae.app.ui.theme.tabular
 import com.yubrae.app.ui.viewmodel.KairoMainViewModel
 import com.yubrae.app.update.AppUpdateManager
@@ -699,11 +702,12 @@ private fun QuickToolCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isGlass = KairoTheme.semantic.isLiquidGlass
     YimuCard(
         cornerRadius = 14.dp,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
         onClick = onClick,
-        modifier = modifier
+        modifier = modifier.liquidGlassPress(maxScale = 1.035f)
     ) {
         Column(
             modifier = Modifier
@@ -712,12 +716,7 @@ private fun QuickToolCard(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            GlassAdaptiveSurface(
-                shape = CircleShape,
-                tintColor = accentColor.copy(alpha = 0.18f),
-                fallbackColor = accentColor.copy(alpha = 0.13f),
-                modifier = Modifier.size(40.dp)
-            ) {
+            val iconBox: @Composable () -> Unit = {
                 Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center
@@ -729,6 +728,28 @@ private fun QuickToolCard(
                         modifier = Modifier.size(20.dp)
                     )
                 }
+            }
+            if (isGlass) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Transparent,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .liquidGlassWithin(
+                            shape = CircleShape,
+                            active = true,
+                            accentTint = accentColor
+                        ),
+                    content = iconBox
+                )
+            } else {
+                GlassAdaptiveSurface(
+                    shape = CircleShape,
+                    tintColor = accentColor.copy(alpha = 0.18f),
+                    fallbackColor = accentColor.copy(alpha = 0.13f),
+                    modifier = Modifier.size(40.dp),
+                    content = iconBox
+                )
             }
             Text(
                 text = label,
@@ -1288,20 +1309,38 @@ fun AppearanceSecurityScreen(
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val themeModes = remember {
                             listOf(
                                 ThemeMode.SYSTEM to "跟随系统",
                                 ThemeMode.LIGHT to "浅色",
                                 ThemeMode.DARK to "深色"
-                            ).forEach { (mode, label) ->
-                                val isModeSelected = settings.themeMode == mode
-                                FilterChip(
-                                    selected = isModeSelected,
-                                    onClick = { viewModel.updateSettings { it.copy(themeMode = mode) } },
-                                    label = { Text(label) },
-                                    colors = kairoFilterChipColors(),
-                                    border = kairoFilterChipBorder(selected = isModeSelected)
-                                )
+                            )
+                        }
+                        if (KairoTheme.semantic.isLiquidGlass) {
+                            val selectedModeIndex = themeModes.indexOfFirst { it.first == settings.themeMode }.coerceAtLeast(0)
+                            LiquidGlassSegmentedControl(
+                                items = themeModes,
+                                selectedIndex = selectedModeIndex,
+                                onSelect = { idx ->
+                                    val mode = themeModes[idx].first
+                                    viewModel.updateSettings { it.copy(themeMode = mode) }
+                                },
+                                itemLabel = { it.second },
+                                accentColor = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                themeModes.forEach { (mode, label) ->
+                                    val isModeSelected = settings.themeMode == mode
+                                    FilterChip(
+                                        selected = isModeSelected,
+                                        onClick = { viewModel.updateSettings { it.copy(themeMode = mode) } },
+                                        label = { Text(label) },
+                                        colors = kairoFilterChipColors(),
+                                        border = kairoFilterChipBorder(selected = isModeSelected)
+                                    )
+                                }
                             }
                         }
 
@@ -1511,12 +1550,23 @@ private fun ThemePresetGalleryCard(
     modifier: Modifier = Modifier
 ) {
     val isGlassThemeActive = KairoTheme.semantic.isLiquidGlass
+    val glass = KairoTheme.semantic.glass
     val isLiquidGlassPreset = preset.id.equals(ThemeStyle.LIQUID_GLASS, ignoreCase = true)
     val cardShape = RoundedCornerShape(16.dp)
-    val border = if (selected) {
-        BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
-    } else {
-        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+    val chromaticColors = remember(glass) {
+        glass?.chromaticRimColors ?: listOf(
+            Color(0xC26EE2F5),
+            Color(0xF5FFFFFF),
+            Color(0xC2A3B2FF)
+        )
+    }
+    val chromaticRimBrush = remember(chromaticColors) {
+        Brush.linearGradient(colors = chromaticColors)
+    }
+    val border = when {
+        selected -> BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+        isLiquidGlassPreset -> BorderStroke(1.25.dp, chromaticRimBrush)
+        else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
     }
     val containerColor = if (selected) {
         MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
@@ -1530,18 +1580,20 @@ private fun ThemePresetGalleryCard(
         tintColor = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else null,
         fallbackColor = containerColor,
         fallbackBorder = border,
-        modifier = modifier.then(
-            if (isGlassThemeActive && selected) {
-                Modifier.border(2.dp, MaterialTheme.colorScheme.primary, cardShape)
-            } else {
-                Modifier
-            }
-        ),
+        modifier = modifier
+            .liquidGlassPress(maxScale = 1.045f)
+            .then(
+                when {
+                    isGlassThemeActive && selected -> Modifier.border(2.dp, MaterialTheme.colorScheme.primary, cardShape)
+                    isGlassThemeActive && isLiquidGlassPreset -> Modifier.border(1.25.dp, chromaticRimBrush, cardShape)
+                    else -> Modifier
+                }
+            ),
         onClick = onClick
     ) {
         Column {
             if (isLiquidGlassPreset) {
-                // 液态玻璃专属质感预览：渐变冰晶光晕底 + 对角镜面反光带 + 折光高亮边框 + 通透微胶囊
+                // 液态玻璃专属质感预览：渐变冰晶光晕底 + 对角镜面反光带 + 棱镜虹彩折光高亮边 + 通透微胶囊
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1580,14 +1632,8 @@ private fun ThemePresetGalleryCard(
                             )
                         )
                         .border(
-                            width = 1.dp,
-                            brush = Brush.linearGradient(
-                                colors = listOf(
-                                    Color.White.copy(alpha = 0.92f),
-                                    Color(0xFF7AD7FF).copy(alpha = 0.55f),
-                                    Color.White.copy(alpha = 0.72f)
-                                )
-                            ),
+                            width = 1.15.dp,
+                            brush = chromaticRimBrush,
                             shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
                         )
                         .padding(horizontal = 10.dp, vertical = 8.dp)
@@ -1596,13 +1642,8 @@ private fun ThemePresetGalleryCard(
                         shape = CircleShape,
                         color = Color.White.copy(alpha = 0.44f),
                         border = BorderStroke(
-                            width = 0.8.dp,
-                            brush = Brush.linearGradient(
-                                colors = listOf(
-                                    Color.White.copy(alpha = 0.95f),
-                                    Color(0xFF93E2FF).copy(alpha = 0.58f)
-                                )
-                            )
+                            width = 0.85.dp,
+                            brush = chromaticRimBrush
                         ),
                         modifier = Modifier.align(Alignment.CenterStart)
                     ) {
@@ -1990,6 +2031,7 @@ private fun PermissionRow(
     actionLabel: String = "去设置"
 ) {
     val semantic = KairoTheme.semantic
+    val isGlass = semantic.isLiquidGlass
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -2000,17 +2042,33 @@ private fun PermissionRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            GlassAdaptivePill(
-                selected = false,
-                accentTint = if (granted) semantic.income else semantic.warning,
-                fallbackColor = if (granted) semantic.incomeContainer else semantic.warningContainer
-            ) {
+            val statusTint = if (granted) semantic.income else semantic.warning
+            val statusContent: @Composable () -> Unit = {
                 Text(
                     text = if (granted) okLabel else failLabel,
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (granted) semantic.income else semantic.warning,
+                    color = statusTint,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
+            if (isGlass) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Transparent,
+                    modifier = Modifier.liquidGlassWithin(
+                        shape = CircleShape,
+                        active = true,
+                        accentTint = statusTint
+                    ),
+                    content = statusContent
+                )
+            } else {
+                GlassAdaptivePill(
+                    selected = false,
+                    accentTint = statusTint,
+                    fallbackColor = if (granted) semantic.incomeContainer else semantic.warningContainer,
+                    content = statusContent
                 )
             }
             if (!granted && onAction != null) {
@@ -2035,6 +2093,7 @@ private fun HubNavRow(
     highlightStatus: Boolean = false,
     onClick: () -> Unit
 ) {
+    val isGlass = KairoTheme.semantic.isLiquidGlass
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -2043,12 +2102,8 @@ private fun HubNavRow(
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        GlassAdaptiveSurface(
-            shape = RoundedCornerShape(10.dp),
-            tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-            fallbackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
-            modifier = Modifier.size(34.dp)
-        ) {
+        val iconShape = RoundedCornerShape(10.dp)
+        val iconBox: @Composable () -> Unit = {
             Box(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
@@ -2060,6 +2115,28 @@ private fun HubNavRow(
                     modifier = Modifier.size(18.dp)
                 )
             }
+        }
+        if (isGlass) {
+            Surface(
+                shape = iconShape,
+                color = Color.Transparent,
+                modifier = Modifier
+                    .size(34.dp)
+                    .liquidGlassWithin(
+                        shape = iconShape,
+                        active = true,
+                        accentTint = MaterialTheme.colorScheme.primary
+                    ),
+                content = iconBox
+            )
+        } else {
+            GlassAdaptiveSurface(
+                shape = iconShape,
+                tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                fallbackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                modifier = Modifier.size(34.dp),
+                content = iconBox
+            )
         }
         Spacer(modifier = Modifier.width(12.dp))
         Column(
@@ -2091,15 +2168,7 @@ private fun HubNavRow(
         }
         if (!statusText.isNullOrBlank()) {
             Spacer(modifier = Modifier.width(8.dp))
-            GlassAdaptivePill(
-                selected = highlightStatus,
-                accentTint = if (highlightStatus) MaterialTheme.colorScheme.primary else null,
-                fallbackColor = if (highlightStatus) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerLow
-                }
-            ) {
+            val statusContent: @Composable () -> Unit = {
                 Text(
                     text = statusText,
                     style = MaterialTheme.typography.labelSmall.copy(
@@ -2115,6 +2184,29 @@ private fun HubNavRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
+            if (isGlass) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Transparent,
+                    modifier = Modifier.liquidGlassWithin(
+                        shape = CircleShape,
+                        active = highlightStatus,
+                        accentTint = if (highlightStatus) MaterialTheme.colorScheme.primary else null
+                    ),
+                    content = statusContent
+                )
+            } else {
+                GlassAdaptivePill(
+                    selected = highlightStatus,
+                    accentTint = if (highlightStatus) MaterialTheme.colorScheme.primary else null,
+                    fallbackColor = if (highlightStatus) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerLow
+                    },
+                    content = statusContent
                 )
             }
         }

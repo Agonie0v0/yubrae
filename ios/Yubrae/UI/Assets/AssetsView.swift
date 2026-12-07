@@ -249,6 +249,9 @@ public struct AssetsView: View {
                                 .font(.caption2)
                         }
                         .foregroundColor(palette.textTertiary)
+                        .padding(.horizontal, palette.isLiquidGlass ? 12 : 0)
+                        .padding(.vertical, palette.isLiquidGlass ? 6 : 0)
+                        .modifier(AssetsWithinHintModifier(palette: palette))
                         .frame(maxWidth: .infinity)
                         .padding(.top, 2)
                     }
@@ -595,7 +598,7 @@ public struct AssetsView: View {
                     )
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(YubraeLiquidPressStyle(palette: palette, scale: 1.05, cornerRadius: 12))
     }
 
     // MARK: - Search Bar & Hidden Strip
@@ -616,7 +619,7 @@ public struct AssetsView: View {
                     .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
-                    .background(Capsule().fill(palette.accentSoftFill))
+                    .modifier(AssetsWithinCapsuleModifier(palette: palette, tint: palette.primary, nonGlassFill: palette.accentSoftFill))
                 Button {
                     searchQuery = ""
                 } label: {
@@ -752,7 +755,7 @@ public struct AssetsView: View {
                             .fixedSize(horizontal: true, vertical: false)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
-                            .background(Capsule().fill(palette.surfaceSecondary))
+                            .modifier(AssetsWithinCapsuleModifier(palette: palette, nonGlassFill: palette.surfaceSecondary))
                         }
                         .buttonStyle(.plain)
                     }
@@ -820,7 +823,13 @@ public struct AssetsView: View {
                                 .fixedSize(horizontal: true, vertical: false)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(Capsule().fill((isLend ? palette.incomeColor : palette.expenseColor).opacity(0.14)))
+                                .modifier(
+                                    AssetsWithinCapsuleModifier(
+                                        palette: palette,
+                                        tint: isLend ? palette.incomeColor : palette.expenseColor,
+                                        nonGlassFill: (isLend ? palette.incomeColor : palette.expenseColor).opacity(0.14)
+                                    )
+                                )
                             Text(debt.personName)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundColor(isSettled ? palette.textSecondary : palette.textPrimary)
@@ -833,7 +842,7 @@ public struct AssetsView: View {
                                     .fixedSize(horizontal: true, vertical: false)
                                     .padding(.horizontal, 5)
                                     .padding(.vertical, 1.5)
-                                    .background(Capsule().fill(palette.accentSoftFill))
+                                    .modifier(AssetsWithinCapsuleModifier(palette: palette, tint: palette.primary, nonGlassFill: palette.accentSoftFill))
                             }
                             if isSettled {
                                 Text("已结清")
@@ -843,7 +852,7 @@ public struct AssetsView: View {
                                     .fixedSize(horizontal: true, vertical: false)
                                     .padding(.horizontal, 5)
                                     .padding(.vertical, 1.5)
-                                    .background(Capsule().fill(palette.surfaceSecondary))
+                                    .modifier(AssetsWithinCapsuleModifier(palette: palette, nonGlassFill: palette.surfaceSecondary))
                             }
                         }
 
@@ -906,7 +915,7 @@ public struct AssetsView: View {
                         .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
-                        .background(Capsule().fill(palette.accentSoftFill))
+                        .modifier(AssetsWithinCapsuleModifier(palette: palette, tint: palette.primary, nonGlassFill: palette.accentSoftFill))
                 }
                 .buttonStyle(.plain)
             }
@@ -981,7 +990,7 @@ public struct AssetsView: View {
                         .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1.5)
-                        .background(Capsule().fill(palette.surfaceSecondary))
+                        .modifier(AssetsWithinCapsuleModifier(palette: palette, nonGlassFill: palette.surfaceSecondary))
                 }
                 .contentShape(Rectangle())
             }
@@ -1182,7 +1191,7 @@ public struct AssetsView: View {
                                 .fixedSize(horizontal: true, vertical: false)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(Capsule().fill(palette.surfaceSecondary))
+                                .modifier(AssetsWithinCapsuleModifier(palette: palette, nonGlassFill: palette.surfaceSecondary))
                         }
                         if !acc.includeInNetWorth {
                             Text("不计净资产")
@@ -1192,7 +1201,7 @@ public struct AssetsView: View {
                                 .fixedSize(horizontal: true, vertical: false)
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1.5)
-                                .background(Capsule().fill(palette.surfaceSecondary))
+                                .modifier(AssetsWithinCapsuleModifier(palette: palette, nonGlassFill: palette.surfaceSecondary))
                         }
                     }
 
@@ -1294,7 +1303,7 @@ public struct AssetsView: View {
                     .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1.5)
-                    .background(Capsule().fill(palette.accentSoftFill))
+                    .modifier(AssetsWithinCapsuleModifier(palette: palette, tint: palette.primary, nonGlassFill: palette.accentSoftFill))
             }
             if let dRepay = cycle?.daysUntilRepayment {
                 let urgent = dRepay <= 5
@@ -1305,7 +1314,13 @@ public struct AssetsView: View {
                     .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1.5)
-                    .background(Capsule().fill(urgent ? palette.warningColor.opacity(0.16) : palette.surfaceSecondary))
+                    .modifier(
+                        AssetsWithinCapsuleModifier(
+                            palette: palette,
+                            tint: urgent ? palette.warningColor : nil,
+                            nonGlassFill: urgent ? palette.warningColor.opacity(0.16) : palette.surfaceSecondary
+                        )
+                    )
             }
         }
     }
@@ -2763,6 +2778,32 @@ private struct AssetsTogglePillModifier: ViewModifier {
             content
                 .background(Capsule().fill(isActive ? palette.accentSoftFill : palette.surface))
                 .overlay(Capsule().strokeBorder(isActive ? palette.primary.opacity(0.4) : palette.outline, lineWidth: 0.8))
+        }
+    }
+}
+
+private struct AssetsWithinCapsuleModifier: ViewModifier {
+    let palette: YubraePalette
+    var tint: Color? = nil
+    let nonGlassFill: Color
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content.yubraeGlassWithin(palette: palette, cornerRadius: 999, active: false, tint: tint)
+        } else {
+            content.background(Capsule().fill(nonGlassFill))
+        }
+    }
+}
+
+private struct AssetsWithinHintModifier: ViewModifier {
+    let palette: YubraePalette
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content.yubraeGlassWithin(palette: palette, cornerRadius: 999)
+        } else {
+            content
         }
     }
 }

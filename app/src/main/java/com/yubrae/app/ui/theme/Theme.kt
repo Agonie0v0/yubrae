@@ -351,7 +351,7 @@ fun resolveOverlayThemeColors(
     val isLiquidGlass = spec.id == ThemeStyle.LIQUID_GLASS
     val cardBg = when {
         isLiquidGlass && isDark && oledPureBlack -> Color(0xFF080D14).copy(alpha = 0.94f)
-        isLiquidGlass && isDark -> Color(0xFF0F2036).copy(alpha = 0.92f)
+        isLiquidGlass && isDark -> Color(0xFF111B29).copy(alpha = 0.92f)
         isLiquidGlass -> Color(0xFFF3F8FF).copy(alpha = 0.92f)
         isDark && oledPureBlack -> scheme.surfaceContainerLow
         isDark -> scheme.surfaceContainer
@@ -359,20 +359,20 @@ fun resolveOverlayThemeColors(
     }
     val cardStroke = when {
         isLiquidGlass && isDark && oledPureBlack -> Color(0xFFCFE6FF).copy(alpha = 0.28f)
-        isLiquidGlass && isDark -> Color(0xFF9ACBFF).copy(alpha = 0.36f)
+        isLiquidGlass && isDark -> Color(0xFF9ACBFF).copy(alpha = 0.34f)
         isLiquidGlass -> Color(0xFFFFFFFF).copy(alpha = 0.92f)
         else -> scheme.outlineVariant
     }
     val chipBg = when {
         isLiquidGlass && isDark && oledPureBlack -> Color(0xFF111B29).copy(alpha = 0.90f)
-        isLiquidGlass && isDark -> Color(0xFF172E4A).copy(alpha = 0.86f)
+        isLiquidGlass && isDark -> Color(0xFF18263A).copy(alpha = 0.86f)
         isLiquidGlass -> Color(0xFFE5F0FC).copy(alpha = 0.88f)
         isDark -> scheme.surfaceContainerHigh
         else -> scheme.surfaceContainer
     }
     val inputBg = when {
         isLiquidGlass && isDark && oledPureBlack -> Color(0xFF0D1520).copy(alpha = 0.92f)
-        isLiquidGlass && isDark -> Color(0xFF13263E).copy(alpha = 0.88f)
+        isLiquidGlass && isDark -> Color(0xFF142133).copy(alpha = 0.88f)
         isLiquidGlass -> Color(0xFFFFFFFF).copy(alpha = 0.82f)
         isDark && oledPureBlack -> scheme.surfaceContainer
         isDark -> scheme.surfaceContainerHigh

@@ -174,32 +174,7 @@ internal struct TransactionRowView: View {
                     }
 
                     ForEach(inlineTags, id: \.self) { tag in
-                        Text("#\(tag)")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundColor(palette.primary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .fill(
-                                        palette.primary.opacity(
-                                            palette.isDark
-                                                ? (palette.isLiquidGlass ? 0.20 : 0.16)
-                                                : (palette.isLiquidGlass ? 0.12 : 0.09)
-                                        )
-                                    )
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .strokeBorder(
-                                        palette.isLiquidGlass
-                                            ? palette.primary.opacity(palette.isDark ? 0.34 : 0.22)
-                                            : Color.clear,
-                                        lineWidth: 0.5
-                                    )
-                            )
+                        inlineTagChip(tag)
                     }
 
                     if !line2MetaText.isEmpty {
@@ -307,32 +282,43 @@ internal struct TransactionRowView: View {
         }
     }
 
+    @ViewBuilder
+    private func inlineTagChip(_ tag: String) -> some View {
+        let label = Text("#\(tag)")
+            .font(.system(size: 10, weight: .medium))
+            .foregroundColor(palette.primary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+
+        if palette.isLiquidGlass {
+            label.yubraeGlassWithin(palette: palette, cornerRadius: 4, active: false, tint: palette.primary)
+        } else {
+            label.background(
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(palette.primary.opacity(palette.isDark ? 0.16 : 0.09))
+            )
+        }
+    }
+
+    @ViewBuilder
     private func microBadgeView(_ badge: RowMicroBadge) -> some View {
-        Text(badge.text)
+        let label = Text(badge.text)
             .font(.system(size: 10, weight: .medium).monospacedDigit())
             .foregroundColor(badge.color)
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 5)
             .padding(.vertical, 1.5)
-            .background(
+
+        if palette.isLiquidGlass {
+            label.yubraeGlassWithin(palette: palette, cornerRadius: 4, active: false, tint: badge.color)
+        } else {
+            label.background(
                 RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(
-                        badge.color.opacity(
-                            palette.isDark
-                                ? (palette.isLiquidGlass ? 0.22 : 0.18)
-                                : (palette.isLiquidGlass ? 0.13 : 0.11)
-                        )
-                    )
+                    .fill(badge.color.opacity(palette.isDark ? 0.18 : 0.11))
             )
-            .overlay(
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .strokeBorder(
-                        palette.isLiquidGlass
-                            ? badge.color.opacity(palette.isDark ? 0.36 : 0.24)
-                            : Color.clear,
-                        lineWidth: 0.5
-                    )
-            )
+        }
     }
 }

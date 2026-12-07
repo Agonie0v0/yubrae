@@ -129,7 +129,9 @@ import com.yubrae.app.data.db.TransactionType
 import com.yubrae.app.domain.RecordUsageRanker
 import com.yubrae.app.ui.theme.KairoTheme
 import com.yubrae.app.ui.theme.LiquidGlassAmbientBackground
-import com.yubrae.app.ui.theme.liquidGlassSurface
+import com.yubrae.app.ui.theme.LiquidGlassSegmentedControl
+import com.yubrae.app.ui.theme.liquidGlassPress
+import com.yubrae.app.ui.theme.liquidGlassWithin
 import com.yubrae.app.ui.theme.tabular
 import com.yubrae.app.ui.viewmodel.KairoMainViewModel
 import kotlinx.coroutines.flow.collectLatest
@@ -1141,7 +1143,9 @@ fun QuickRecordSheet(
                             fallbackColor = ledgerColor.copy(alpha = 0.12f),
                             fallbackBorder = BorderStroke(0.6.dp, ledgerColor.copy(alpha = 0.3f)),
                             onClick = { showLedgerPicker = true },
-                            modifier = Modifier.height(28.dp)
+                            modifier = Modifier
+                                .height(28.dp)
+                                .liquidGlassPress(maxScale = 1.045f)
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 8.dp),
@@ -1183,96 +1187,87 @@ fun QuickRecordSheet(
                         )
                     }
                 } else {
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .then(
-                                if (isGlass) {
-                                    Modifier.liquidGlassSurface(
-                                        shape = CircleShape,
-                                        elevated = false,
-                                        borderWidth = 0.75.dp
-                                    )
-                                } else {
-                                    Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                                }
-                            )
-                            .padding(2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        val modes = listOf(
+                    val modes = remember {
+                        listOf(
                             TransactionType.EXPENSE to "支出",
                             TransactionType.INCOME to "收入",
                             TransactionType.TRANSFER to "转账"
                         )
-                        modes.forEach { (mode, label) ->
-                            val selected = txType == mode
-                            val modeAccent = when (mode) {
-                                TransactionType.EXPENSE -> semantic.expense
-                                TransactionType.INCOME -> semantic.income
-                                else -> semantic.transfer
+                    }
+                    val onSelectMode: (String) -> Unit = { mode ->
+                        txType = mode
+                        if (mode == TransactionType.INCOME) {
+                            discountInput = ""
+                        }
+                        if (mode != TransactionType.EXPENSE) {
+                            expenseAmountIsActualPaid = false
+                        }
+                        if (mode != TransactionType.TRANSFER) {
+                            val matchingCat = categories.firstOrNull {
+                                it.id == selectedCategoryId && it.type == mode
                             }
-                            val pillColor = when {
-                                !selected -> Color.Transparent
-                                mode == TransactionType.EXPENSE -> semantic.expenseContainer
-                                mode == TransactionType.INCOME -> semantic.incomeContainer
-                                else -> semantic.transferContainer
+                            if (matchingCat == null && !isRefundMode) {
+                                selectedCategoryId = categories.firstOrNull {
+                                    it.type == mode && it.parentId == null
+                                }?.id
                             }
-                            val textColor = when {
-                                !selected -> MaterialTheme.colorScheme.onSurfaceVariant
-                                else -> modeAccent
-                            }
-                            val onSelectMode = {
-                                txType = mode
-                                if (mode == TransactionType.INCOME) {
-                                    discountInput = ""
+                        } else if (toAccountId == null || toAccountId == selectedAccountId) {
+                            toAccountId = accounts.firstOrNull { it.id != selectedAccountId }?.id
+                        }
+                        if (activePanel != RecordWorkspacePanel.CATEGORY) {
+                            focusManager.clearFocus()
+                            imeInputFocused = false
+                            activePanel = RecordWorkspacePanel.CATEGORY
+                        }
+                    }
+                    if (isGlass) {
+                        val selectedModeIndex = modes.indexOfFirst { it.first == txType }.coerceAtLeast(0)
+                        val activeModeAccent = when (txType) {
+                            TransactionType.EXPENSE -> semantic.expense
+                            TransactionType.INCOME -> semantic.income
+                            else -> semantic.transfer
+                        }
+                        LiquidGlassSegmentedControl(
+                            items = modes,
+                            selectedIndex = selectedModeIndex,
+                            onSelect = { idx -> onSelectMode(modes[idx].first) },
+                            itemLabel = { it.second },
+                            accentColor = activeModeAccent,
+                            modifier = Modifier
+                                .width(172.dp)
+                                .height(38.dp)
+                        )
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                .padding(2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            modes.forEach { (mode, label) ->
+                                val selected = txType == mode
+                                val modeAccent = when (mode) {
+                                    TransactionType.EXPENSE -> semantic.expense
+                                    TransactionType.INCOME -> semantic.income
+                                    else -> semantic.transfer
                                 }
-                                if (mode != TransactionType.EXPENSE) {
-                                    expenseAmountIsActualPaid = false
+                                val pillColor = when {
+                                    !selected -> Color.Transparent
+                                    mode == TransactionType.EXPENSE -> semantic.expenseContainer
+                                    mode == TransactionType.INCOME -> semantic.incomeContainer
+                                    else -> semantic.transferContainer
                                 }
-                                if (mode != TransactionType.TRANSFER) {
-                                    val matchingCat = categories.firstOrNull {
-                                        it.id == selectedCategoryId && it.type == mode
-                                    }
-                                    if (matchingCat == null && !isRefundMode) {
-                                        selectedCategoryId = categories.firstOrNull {
-                                            it.type == mode && it.parentId == null
-                                        }?.id
-                                    }
-                                } else if (toAccountId == null || toAccountId == selectedAccountId) {
-                                    toAccountId = accounts.firstOrNull { it.id != selectedAccountId }?.id
+                                val textColor = when {
+                                    !selected -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    else -> modeAccent
                                 }
-                                if (activePanel != RecordWorkspacePanel.CATEGORY) {
-                                    focusManager.clearFocus()
-                                    imeInputFocused = false
-                                    activePanel = RecordWorkspacePanel.CATEGORY
-                                }
-                            }
-                            if (isGlass && selected) {
-                                GlassAdaptivePill(
-                                    selected = true,
-                                    accentTint = modeAccent,
-                                    fallbackColor = pillColor,
-                                    contentColor = textColor,
-                                    onClick = onSelectMode
-                                ) {
-                                    Text(
-                                        text = label,
-                                        color = textColor,
-                                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                                    )
-                                }
-                            } else {
                                 Surface(
                                     shape = CircleShape,
-                                    color = if (isGlass) Color.Transparent else pillColor,
+                                    color = pillColor,
                                     modifier = Modifier
                                         .clip(CircleShape)
-                                        .clickable(onClick = onSelectMode)
+                                        .clickable { onSelectMode(mode) }
                                 ) {
                                     Text(
                                         text = label,
@@ -1470,13 +1465,7 @@ fun QuickRecordSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            GlassAdaptivePill(
-                                selected = false,
-                                fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                fallbackBorder = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-                                onClick = { showCurrencyPicker = true },
-                                modifier = Modifier.height(26.dp)
-                            ) {
+                            val currencyPillContent: @Composable () -> Unit = {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1497,6 +1486,29 @@ fun QuickRecordSheet(
                                         modifier = Modifier.size(12.dp)
                                     )
                                 }
+                            }
+                            if (isGlass) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color.Transparent,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier
+                                        .height(26.dp)
+                                        .liquidGlassPress(maxScale = 1.045f)
+                                        .clip(CircleShape)
+                                        .liquidGlassWithin(shape = CircleShape, active = false)
+                                        .clickable { showCurrencyPicker = true },
+                                    content = currencyPillContent
+                                )
+                            } else {
+                                GlassAdaptivePill(
+                                    selected = false,
+                                    fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    fallbackBorder = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                                    onClick = { showCurrencyPicker = true },
+                                    modifier = Modifier.height(26.dp),
+                                    content = currencyPillContent
+                                )
                             }
 
                             val amountDisplayText = "${currencyInfo.symbol}${amountExpr.ifEmpty { "0.00" }}"
@@ -1590,13 +1602,16 @@ fun QuickRecordSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(top = 6.dp)
+                                .then(if (canEditRate && isGlass) Modifier.liquidGlassPress(maxScale = 1.02f) else Modifier)
                                 .clip(RoundedCornerShape(8.dp))
                                 .then(
                                     if (isGlass) {
-                                        Modifier.liquidGlassSurface(
+                                        Modifier.liquidGlassWithin(
                                             shape = RoundedCornerShape(8.dp),
-                                            tintColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
-                                            borderWidth = 0.65.dp
+                                            active = canEditRate,
+                                            accentTint = MaterialTheme.colorScheme.primaryContainer.copy(
+                                                alpha = if (glass?.isDark == true) 0.28f else 0.36f
+                                            )
                                         )
                                     } else {
                                         Modifier.background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f))
@@ -2065,7 +2080,9 @@ fun QuickRecordSheet(
                                 accentTint = MaterialTheme.colorScheme.primary,
                                 fallbackColor = MaterialTheme.colorScheme.primaryContainer,
                                 onClick = if (!isAnalyzingReceipt) analyzeLastReceipt else null,
-                                modifier = Modifier.height(24.dp)
+                                modifier = Modifier
+                                    .height(24.dp)
+                                    .liquidGlassPress(enabled = !isAnalyzingReceipt, maxScale = 1.045f)
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 8.dp),
@@ -2184,7 +2201,9 @@ fun QuickRecordSheet(
                         MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f)
                     },
                     onClick = openImagePicker,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier
+                        .size(36.dp)
+                        .liquidGlassPress(maxScale = 1.05f)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
@@ -2514,16 +2533,11 @@ private fun DiscountFeeFormulaPreviewBar(
     modifier: Modifier = Modifier
 ) {
     val semantic = KairoTheme.semantic
+    val isGlass = semantic.isLiquidGlass
     val errorMsg = calc.validationError
     if (errorMsg != null) {
-        GlassAdaptiveSurface(
-            shape = RoundedCornerShape(9.dp),
-            tintColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.70f),
-            fallbackColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.78f),
-            fallbackBorder = BorderStroke(0.6.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
-            onClick = onClick,
-            modifier = modifier
-        ) {
+        val barShape = RoundedCornerShape(9.dp)
+        val errorContent: @Composable () -> Unit = {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2557,6 +2571,33 @@ private fun DiscountFeeFormulaPreviewBar(
                 )
             }
         }
+        if (isGlass) {
+            Surface(
+                shape = barShape,
+                color = Color.Transparent,
+                contentColor = MaterialTheme.colorScheme.error,
+                modifier = modifier
+                    .liquidGlassPress(maxScale = 1.02f)
+                    .clip(barShape)
+                    .liquidGlassWithin(
+                        shape = barShape,
+                        active = true,
+                        accentTint = MaterialTheme.colorScheme.error
+                    )
+                    .clickable(onClick = onClick),
+                content = errorContent
+            )
+        } else {
+            GlassAdaptiveSurface(
+                shape = barShape,
+                tintColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.70f),
+                fallbackColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.78f),
+                fallbackBorder = BorderStroke(0.6.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                onClick = onClick,
+                modifier = modifier,
+                content = errorContent
+            )
+        }
         return
     }
 
@@ -2583,13 +2624,8 @@ private fun DiscountFeeFormulaPreviewBar(
         }
     }
 
-    GlassAdaptiveSurface(
-        shape = RoundedCornerShape(9.dp),
-        fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
-        fallbackBorder = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-        onClick = onClick,
-        modifier = modifier
-    ) {
+    val previewShape = RoundedCornerShape(9.dp)
+    val previewRowContent: @Composable () -> Unit = {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2611,40 +2647,85 @@ private fun DiscountFeeFormulaPreviewBar(
                 softWrap = false
             )
             if (calc.discountMicros > 0L) {
-                GlassAdaptivePill(
-                    selected = true,
-                    accentTint = semantic.income,
-                    fallbackColor = semantic.incomeContainer
-                ) {
-                    Text(
-                        text = "惠 ${MoneyAmount.format(calc.discountMicros, origCurrency, showCurrencyCode = false)}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp).tabular(),
-                        color = semantic.income,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                }
+                DiscountFeeNestedBadge(
+                    text = "惠 ${MoneyAmount.format(calc.discountMicros, origCurrency, showCurrencyCode = false)}",
+                    accentColor = semantic.income,
+                    fallbackContainer = semantic.incomeContainer,
+                    isGlass = isGlass
+                )
             }
             if (calc.feeMicros > 0L) {
-                GlassAdaptivePill(
-                    selected = true,
-                    accentTint = semantic.warning,
-                    fallbackColor = semantic.warningContainer
-                ) {
-                    Text(
-                        text = "费 ${MoneyAmount.format(calc.feeMicros, origCurrency, showCurrencyCode = false)}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp).tabular(),
-                        color = semantic.warning,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                }
+                DiscountFeeNestedBadge(
+                    text = "费 ${MoneyAmount.format(calc.feeMicros, origCurrency, showCurrencyCode = false)}",
+                    accentColor = semantic.warning,
+                    fallbackContainer = semantic.warningContainer,
+                    isGlass = isGlass
+                )
             }
         }
+    }
+
+    if (isGlass) {
+        Surface(
+            shape = previewShape,
+            color = Color.Transparent,
+            modifier = modifier
+                .liquidGlassPress(maxScale = 1.02f)
+                .clip(previewShape)
+                .liquidGlassWithin(shape = previewShape, active = false)
+                .clickable(onClick = onClick)
+        ) {
+            previewRowContent()
+        }
+    } else {
+        GlassAdaptiveSurface(
+            shape = previewShape,
+            fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
+            fallbackBorder = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+            onClick = onClick,
+            modifier = modifier
+        ) {
+            previewRowContent()
+        }
+    }
+}
+
+@Composable
+private fun DiscountFeeNestedBadge(
+    text: String,
+    accentColor: Color,
+    fallbackContainer: Color,
+    isGlass: Boolean
+) {
+    val labelContent: @Composable () -> Unit = {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp).tabular(),
+            color = accentColor,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+        )
+    }
+    if (isGlass) {
+        Surface(
+            shape = CircleShape,
+            color = Color.Transparent,
+            modifier = Modifier.liquidGlassWithin(
+                shape = CircleShape,
+                active = true,
+                accentTint = accentColor
+            ),
+            content = labelContent
+        )
+    } else {
+        GlassAdaptivePill(
+            selected = true,
+            accentTint = accentColor,
+            fallbackColor = fallbackContainer,
+            content = labelContent
+        )
     }
 }
 
@@ -2913,28 +2994,11 @@ private fun DiscountFeePanel(
                                 Triple(false, "从金额减免/加收（默认）", 1.18f),
                                 Triple(true, "上方金额已是实付", 1f)
                             )
+                            val isGlass = KairoTheme.semantic.isLiquidGlass
                             options.forEach { (isActual, label, weight) ->
                                 val selected = expenseAmountIsActualPaid == isActual
-                                GlassAdaptiveSurface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    elevated = selected,
-                                    tintColor = if (selected) MaterialTheme.colorScheme.primaryContainer else null,
-                                    fallbackColor = if (selected) {
-                                        MaterialTheme.colorScheme.primaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f)
-                                    },
-                                    fallbackBorder = BorderStroke(
-                                        width = if (selected) 1.dp else 0.5.dp,
-                                        color = if (selected) {
-                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
-                                        } else {
-                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                                        }
-                                    ),
-                                    onClick = { onExpenseModeChange(isActual) },
-                                    modifier = Modifier.weight(weight)
-                                ) {
+                                val optionShape = RoundedCornerShape(10.dp)
+                                val optionContent: @Composable () -> Unit = {
                                     Box(
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 7.dp),
                                         contentAlignment = Alignment.Center
@@ -2953,6 +3017,45 @@ private fun DiscountFeePanel(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
+                                }
+                                if (isGlass) {
+                                    Surface(
+                                        shape = optionShape,
+                                        color = Color.Transparent,
+                                        modifier = Modifier
+                                            .weight(weight)
+                                            .liquidGlassPress(maxScale = 1.025f)
+                                            .clip(optionShape)
+                                            .liquidGlassWithin(
+                                                shape = optionShape,
+                                                active = selected,
+                                                accentTint = if (selected) MaterialTheme.colorScheme.primary else null
+                                            )
+                                            .clickable { onExpenseModeChange(isActual) },
+                                        content = optionContent
+                                    )
+                                } else {
+                                    GlassAdaptiveSurface(
+                                        shape = optionShape,
+                                        elevated = selected,
+                                        tintColor = if (selected) MaterialTheme.colorScheme.primaryContainer else null,
+                                        fallbackColor = if (selected) {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f)
+                                        },
+                                        fallbackBorder = BorderStroke(
+                                            width = if (selected) 1.dp else 0.5.dp,
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                                            } else {
+                                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                            }
+                                        ),
+                                        onClick = { onExpenseModeChange(isActual) },
+                                        modifier = Modifier.weight(weight),
+                                        content = optionContent
+                                    )
                                 }
                             }
                         }
@@ -3523,7 +3626,9 @@ private fun WorkbenchAttrChip(
         fallbackColor = bgColor,
         fallbackBorder = border,
         onClick = onClick,
-        modifier = modifier.height(30.dp)
+        modifier = modifier
+            .height(30.dp)
+            .liquidGlassPress(maxScale = 1.045f)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 8.dp),

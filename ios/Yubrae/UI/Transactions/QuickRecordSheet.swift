@@ -513,7 +513,7 @@ public struct QuickRecordSheet: View {
                             .frame(width: 32, height: 32)
                             .modifier(QuickCircleActionModifier(palette: palette))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(YubraeLiquidPressStyle(palette: palette, scale: 1.06, cornerRadius: 16))
                 } else if store.activeLedgers.count > 1 {
                     Menu {
                         ForEach(store.activeLedgers) { ledger in
@@ -536,13 +536,7 @@ public struct QuickRecordSheet: View {
                         .foregroundColor(palette.primary)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
-                        .background(Capsule().fill(palette.accentSoftFill))
-                        .overlay(
-                            Capsule().strokeBorder(
-                                palette.isLiquidGlass ? palette.primary.opacity(0.28) : Color.clear,
-                                lineWidth: 0.7
-                            )
-                        )
+                        .modifier(QuickWithinCapsuleModifier(palette: palette, tint: palette.primary, nonGlassFill: palette.accentSoftFill))
                     }
                     .frame(maxWidth: 86, alignment: .leading)
                 }
@@ -550,44 +544,51 @@ public struct QuickRecordSheet: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            HStack(spacing: 2) {
-                ForEach([
-                    (TransactionType.EXPENSE, "支出", palette.expenseColor),
-                    (TransactionType.INCOME, "收入", palette.incomeColor),
-                    (TransactionType.TRANSFER, "转账", palette.transferColor)
-                ], id: \.0) { code, label, tint in
-                    let isSelected = txType == code
-                    Button {
-                        txType = code
-                    } label: {
-                        Text(label)
-                            .font(.caption.weight(isSelected ? .bold : .medium))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                            .foregroundColor(isSelected ? tint : palette.textSecondary)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(
-                                Capsule().fill(
-                                    isSelected
-                                        ? tint.opacity(palette.isLiquidGlass ? (palette.isDark ? 0.26 : 0.18) : 0.15)
-                                        : Color.clear
-                                )
-                            )
-                            .overlay(
-                                Capsule().strokeBorder(
-                                    palette.isLiquidGlass && isSelected ? tint.opacity(0.45) : Color.clear,
-                                    lineWidth: 0.85
-                                )
-                            )
+            if palette.isLiquidGlass {
+                YubraeLiquidSegmentedControl(
+                    items: [TransactionType.EXPENSE, TransactionType.INCOME, TransactionType.TRANSFER],
+                    selection: $txType,
+                    palette: palette,
+                    accentColor: amountAccentColor
+                ) { code in
+                    switch code {
+                    case TransactionType.INCOME: return "收入"
+                    case TransactionType.TRANSFER: return "转账"
+                    default: return "支出"
                     }
-                    .buttonStyle(.plain)
                 }
+                .frame(width: 168)
+                .layoutPriority(1)
+            } else {
+                HStack(spacing: 2) {
+                    ForEach([
+                        (TransactionType.EXPENSE, "支出", palette.expenseColor),
+                        (TransactionType.INCOME, "收入", palette.incomeColor),
+                        (TransactionType.TRANSFER, "转账", palette.transferColor)
+                    ], id: \.0) { code, label, tint in
+                        let isSelected = txType == code
+                        Button {
+                            txType = code
+                        } label: {
+                            Text(label)
+                                .font(.caption.weight(isSelected ? .bold : .medium))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .foregroundColor(isSelected ? tint : palette.textSecondary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(
+                                    Capsule().fill(isSelected ? tint.opacity(0.15) : Color.clear)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(3)
+                .modifier(QuickCapsuleContainerModifier(palette: palette, selected: false))
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(1)
             }
-            .padding(3)
-            .modifier(QuickCapsuleContainerModifier(palette: palette, selected: false))
-            .fixedSize(horizontal: true, vertical: false)
-            .layoutPriority(1)
 
             HStack(spacing: 0) {
                 Spacer(minLength: 0)
@@ -600,7 +601,7 @@ public struct QuickRecordSheet: View {
                         .frame(width: 32, height: 32)
                         .modifier(QuickCircleActionModifier(palette: palette))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(YubraeLiquidPressStyle(palette: palette, scale: 1.06, cornerRadius: 16))
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
         }
@@ -681,7 +682,7 @@ public struct QuickRecordSheet: View {
                         .foregroundColor(palette.textPrimary)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
-                        .modifier(QuickCapsuleContainerModifier(palette: palette, selected: false))
+                        .modifier(QuickWithinCapsuleModifier(palette: palette, nonGlassFill: palette.surfaceSecondary))
                     }
                     .buttonStyle(.plain)
 
@@ -741,22 +742,14 @@ public struct QuickRecordSheet: View {
                     }
                     .padding(.horizontal, 9)
                     .padding(.vertical, 5)
-                    .background {
-                        if palette.isLiquidGlass {
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(.ultraThinMaterial)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .fill(palette.accentSoftFill.opacity(0.55))
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .strokeBorder(palette.primary.opacity(0.25), lineWidth: 0.7)
-                                )
-                        } else {
-                            RoundedRectangle(cornerRadius: 8).fill(palette.accentSoftFill.opacity(0.65))
-                        }
-                    }
+                    .modifier(
+                        QuickWithinRoundedModifier(
+                            palette: palette,
+                            cornerRadius: 8,
+                            tint: palette.primary,
+                            nonGlassFill: palette.accentSoftFill.opacity(0.65)
+                        )
+                    )
                 }
                 .buttonStyle(.plain)
             }
@@ -795,23 +788,15 @@ public struct QuickRecordSheet: View {
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 6)
-                .background {
-                    if palette.isLiquidGlass {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(.ultraThinMaterial)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(palette.dangerColor.opacity(0.14))
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .strokeBorder(palette.dangerColor.opacity(0.32), lineWidth: 0.8)
-                            )
-                    } else {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(palette.dangerColor.opacity(0.12))
-                    }
-                }
+                .modifier(
+                    QuickWithinRoundedModifier(
+                        palette: palette,
+                        cornerRadius: 8,
+                        active: true,
+                        tint: palette.dangerColor,
+                        nonGlassFill: palette.dangerColor.opacity(0.12)
+                    )
+                )
             } else {
                 let equationText: String = {
                     if trimmedAmount.isEmpty {
@@ -865,7 +850,7 @@ public struct QuickRecordSheet: View {
             .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(Capsule().fill(color.opacity(0.14)))
+            .modifier(QuickWithinCapsuleModifier(palette: palette, tint: color, nonGlassFill: color.opacity(0.14)))
     }
 
     // MARK: - 3. 中部大视野工作区
@@ -929,13 +914,7 @@ public struct QuickRecordSheet: View {
                             .foregroundColor(palette.primary)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 8)
-                            .background(Capsule().fill(palette.accentSoftFill))
-                            .overlay(
-                                Capsule().strokeBorder(
-                                    palette.isLiquidGlass ? palette.primary.opacity(0.28) : Color.clear,
-                                    lineWidth: 0.7
-                                )
-                            )
+                            .modifier(QuickWithinCapsuleModifier(palette: palette, tint: palette.primary, nonGlassFill: palette.accentSoftFill))
                     }
                     .buttonStyle(.plain)
                 }
@@ -1183,8 +1162,14 @@ public struct QuickRecordSheet: View {
                                                             .foregroundColor(palette.primary)
                                                             .padding(.horizontal, 10)
                                                             .padding(.vertical, 5)
-                                                            .background(
-                                                                Capsule().strokeBorder(palette.primary.opacity(0.45), lineWidth: 0.8)
+                                                            .modifier(
+                                                                QuickWithinCapsuleModifier(
+                                                                    palette: palette,
+                                                                    tint: palette.primary,
+                                                                    nonGlassFill: .clear,
+                                                                    nonGlassBorder: palette.primary.opacity(0.45),
+                                                                    nonGlassBorderWidth: 0.8
+                                                                )
                                                             )
                                                     }
                                                     .buttonStyle(.plain)
@@ -1364,7 +1349,7 @@ public struct QuickRecordSheet: View {
                         .foregroundColor(palette.primary)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
-                        .background(Capsule().fill(palette.accentSoftFill))
+                        .modifier(QuickWithinCapsuleModifier(palette: palette, tint: palette.primary, nonGlassFill: palette.accentSoftFill))
                 }
                 Spacer(minLength: 6)
                 if !selectedTags.isEmpty {
@@ -1548,8 +1533,16 @@ public struct QuickRecordSheet: View {
                                 .foregroundColor(Color(argbHex: colorHex))
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
-                                .background(Capsule().fill(Color(argbHex: colorHex).opacity(0.15)))
-                                .overlay(Capsule().strokeBorder(Color(argbHex: colorHex).opacity(0.7), lineWidth: 0.8))
+                                .modifier(
+                                    QuickWithinCapsuleModifier(
+                                        palette: palette,
+                                        active: true,
+                                        tint: Color(argbHex: colorHex),
+                                        nonGlassFill: Color(argbHex: colorHex).opacity(0.15),
+                                        nonGlassBorder: Color(argbHex: colorHex).opacity(0.7),
+                                        nonGlassBorderWidth: 0.8
+                                    )
+                                )
                             }
                             .buttonStyle(.plain)
                         }
@@ -2111,12 +2104,26 @@ public struct QuickRecordSheet: View {
                         Text("报销状态")
                             .font(.caption2.weight(.semibold))
                             .foregroundColor(palette.textSecondary)
-                        Picker("报销状态", selection: $reimburseStatus) {
-                            Text("无需报销").tag(ReimburseStatus.NONE)
-                            Text("待报销").tag(ReimburseStatus.PENDING)
-                            Text("已报销").tag(ReimburseStatus.REIMBURSED)
+                        if palette.isLiquidGlass {
+                            YubraeLiquidSegmentedControl(
+                                items: [ReimburseStatus.NONE, ReimburseStatus.PENDING, ReimburseStatus.REIMBURSED],
+                                selection: $reimburseStatus,
+                                palette: palette
+                            ) { status in
+                                switch status {
+                                case ReimburseStatus.PENDING: return "待报销"
+                                case ReimburseStatus.REIMBURSED: return "已报销"
+                                default: return "无需报销"
+                                }
+                            }
+                        } else {
+                            Picker("报销状态", selection: $reimburseStatus) {
+                                Text("无需报销").tag(ReimburseStatus.NONE)
+                                Text("待报销").tag(ReimburseStatus.PENDING)
+                                Text("已报销").tag(ReimburseStatus.REIMBURSED)
+                            }
+                            .pickerStyle(.segmented)
                         }
-                        .pickerStyle(.segmented)
                     }
                 }
 
@@ -2254,26 +2261,13 @@ public struct QuickRecordSheet: View {
             .foregroundColor(fgColor)
             .padding(.vertical, 7)
             .padding(.horizontal, 10)
-            .background {
-                if palette.isLiquidGlass {
-                    Capsule(style: .continuous)
-                        .fill(.ultraThinMaterial)
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .fill(selected ? (accentTint.map { $0.opacity(0.20) } ?? palette.accentSoftFill.opacity(0.72)) : palette.glassTint)
-                        )
-                } else {
-                    Capsule().fill(bgColor)
-                }
-            }
-            .overlay(
-                Capsule(style: .continuous)
-                    .strokeBorder(
-                        palette.isLiquidGlass
-                            ? (selected ? (accentTint ?? palette.primary).opacity(0.45) : palette.glassBorderTop.opacity(0.72))
-                            : Color.clear,
-                        lineWidth: 0.8
-                    )
+            .modifier(
+                QuickWithinCapsuleModifier(
+                    palette: palette,
+                    active: selected,
+                    tint: selected ? (accentTint ?? palette.primary) : nil,
+                    nonGlassFill: bgColor
+                )
             )
         }
         .buttonStyle(.plain)
@@ -2293,7 +2287,7 @@ public struct QuickRecordSheet: View {
                             .foregroundColor(Color(argbHex: hex))
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
-                            .background(Capsule().fill(Color(argbHex: hex).opacity(0.14)))
+                            .modifier(QuickWithinCapsuleModifier(palette: palette, tint: Color(argbHex: hex), nonGlassFill: Color(argbHex: hex).opacity(0.14)))
                     }
                     .buttonStyle(.plain)
                 }
@@ -2389,7 +2383,7 @@ public struct QuickRecordSheet: View {
                                     .frame(height: 42)
                                     .modifier(QuickSecondaryConfirmKeyModifier(palette: palette, cornerRadius: 11))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(YubraeLiquidPressStyle(palette: palette, scale: 1.045, cornerRadius: 11))
                             Button {
                                 saveBill(continueNext: false)
                             } label: {
@@ -2401,7 +2395,7 @@ public struct QuickRecordSheet: View {
                                     .frame(height: 42)
                                     .modifier(QuickPrimaryFillModifier(palette: palette, cornerRadius: 11))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(YubraeLiquidPressStyle(palette: palette, scale: 1.045, cornerRadius: 11))
                         }
                         .frame(width: colWidth)
                     } else {
@@ -2416,7 +2410,7 @@ public struct QuickRecordSheet: View {
                                 .frame(height: 89)
                                 .modifier(QuickPrimaryFillModifier(palette: palette, cornerRadius: 11))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(YubraeLiquidPressStyle(palette: palette, scale: 1.04, cornerRadius: 11))
                         .frame(width: colWidth)
                     }
                 }
@@ -2439,7 +2433,7 @@ public struct QuickRecordSheet: View {
                 .frame(height: 42)
                 .modifier(QuickKeypadKeyModifier(palette: palette, isOp: isOp, secondary: secondary, cornerRadius: 11))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(YubraeLiquidPressStyle(palette: palette, scale: 1.045, cornerRadius: 11))
     }
 
     private func keypadIconButton(_ systemName: String, action: @escaping () -> Void) -> some View {
@@ -2451,7 +2445,7 @@ public struct QuickRecordSheet: View {
                 .frame(height: 42)
                 .modifier(QuickKeypadKeyModifier(palette: palette, isOp: false, secondary: true, cornerRadius: 11))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(YubraeLiquidPressStyle(palette: palette, scale: 1.045, cornerRadius: 11))
     }
 
     private func dismissSystemKeyboard() {
@@ -2474,7 +2468,7 @@ public struct QuickRecordSheet: View {
                         .padding(.vertical, 11)
                         .modifier(QuickSecondaryConfirmKeyModifier(palette: palette, cornerRadius: 11))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(YubraeLiquidPressStyle(palette: palette, scale: 1.04, cornerRadius: 11))
             }
             Button {
                 saveBill(continueNext: false)
@@ -2488,7 +2482,7 @@ public struct QuickRecordSheet: View {
                     .padding(.vertical, 11)
                     .modifier(QuickPrimaryFillModifier(palette: palette, cornerRadius: 11))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(YubraeLiquidPressStyle(palette: palette, scale: 1.03, cornerRadius: 11))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -2833,6 +2827,45 @@ private struct QuickCapsuleContainerModifier: ViewModifier {
     }
 }
 
+private struct QuickWithinCapsuleModifier: ViewModifier {
+    let palette: YubraePalette
+    var active: Bool = false
+    var tint: Color? = nil
+    let nonGlassFill: Color
+    var nonGlassBorder: Color = .clear
+    var nonGlassBorderWidth: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content.yubraeGlassWithin(palette: palette, cornerRadius: 999, active: active, tint: tint)
+        } else {
+            content
+                .background(Capsule().fill(nonGlassFill))
+                .overlay(
+                    Capsule().strokeBorder(nonGlassBorder, lineWidth: nonGlassBorderWidth)
+                )
+        }
+    }
+}
+
+private struct QuickWithinRoundedModifier: ViewModifier {
+    let palette: YubraePalette
+    let cornerRadius: CGFloat
+    var active: Bool = false
+    var tint: Color? = nil
+    let nonGlassFill: Color
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content.yubraeGlassWithin(palette: palette, cornerRadius: cornerRadius, active: active, tint: tint)
+        } else {
+            content.background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).fill(nonGlassFill)
+            )
+        }
+    }
+}
+
 private struct QuickSoftAccentPillModifier: ViewModifier {
     let palette: YubraePalette
     let isSelected: Bool
@@ -2840,22 +2873,12 @@ private struct QuickSoftAccentPillModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         if palette.isLiquidGlass {
-            content
-                .background {
-                    Capsule(style: .continuous)
-                        .fill(.ultraThinMaterial)
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .fill(isSelected ? palette.accentSoftFill.opacity(0.70) : palette.glassTint)
-                        )
-                }
-                .overlay(
-                    Capsule(style: .continuous)
-                        .strokeBorder(
-                            isSelected ? palette.primary.opacity(0.42) : palette.glassBorderTop.opacity(0.70),
-                            lineWidth: isSelected ? 0.95 : 0.75
-                        )
-                )
+            content.yubraeGlassWithin(
+                palette: palette,
+                cornerRadius: 999,
+                active: isSelected,
+                tint: isSelected ? palette.primary : nil
+            )
         } else {
             content
                 .background(
@@ -2913,7 +2936,7 @@ private struct QuickSecondaryFieldModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         if palette.isLiquidGlass {
-            content.yubraeGlassInputStyle(palette: palette, cornerRadius: cornerRadius)
+            content.yubraeGlassWithin(palette: palette, cornerRadius: cornerRadius)
         } else {
             content.background(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -3000,22 +3023,12 @@ private struct QuickTintedCapsuleModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         if palette.isLiquidGlass {
-            content
-                .background {
-                    Capsule(style: .continuous)
-                        .fill(.ultraThinMaterial)
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .fill(isSelected ? accentColor.opacity(palette.isDark ? 0.24 : 0.16) : palette.glassTint)
-                        )
-                }
-                .overlay(
-                    Capsule(style: .continuous)
-                        .strokeBorder(
-                            isSelected ? accentColor.opacity(0.80) : palette.glassBorderTop.opacity(0.72),
-                            lineWidth: isSelected ? 1.05 : 0.75
-                        )
-                )
+            content.yubraeGlassWithin(
+                palette: palette,
+                cornerRadius: 999,
+                active: isSelected,
+                tint: isSelected ? accentColor : nil
+            )
         } else {
             content
                 .background(Capsule().fill(isSelected ? accentColor.opacity(0.16) : palette.surface))
@@ -3032,22 +3045,12 @@ private struct QuickTintedRoundedModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         if palette.isLiquidGlass {
-            content
-                .background {
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .fill(.ultraThinMaterial)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                                .fill(isSelected ? accentColor.opacity(palette.isDark ? 0.24 : 0.16) : palette.glassTint)
-                        )
-                }
-                .overlay(
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .strokeBorder(
-                            isSelected ? accentColor.opacity(0.80) : palette.glassBorderTop.opacity(0.72),
-                            lineWidth: isSelected ? 1.05 : 0.75
-                        )
-                )
+            content.yubraeGlassWithin(
+                palette: palette,
+                cornerRadius: cornerRadius,
+                active: isSelected,
+                tint: isSelected ? accentColor : nil
+            )
         } else {
             content
                 .background(RoundedRectangle(cornerRadius: cornerRadius).fill(isSelected ? accentColor.opacity(0.16) : palette.surface))
@@ -3084,7 +3087,7 @@ private struct QuickSubcategoryChipModifier: ViewModifier {
                             .strokeBorder(Color.white.opacity(0.55), lineWidth: 0.8)
                     )
             } else {
-                content.yubraeGlassPill(palette: palette, selected: false)
+                content.yubraeGlassWithin(palette: palette, cornerRadius: 999)
             }
         } else {
             content.background(

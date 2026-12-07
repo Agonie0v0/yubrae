@@ -151,9 +151,12 @@ import com.yubrae.app.ui.components.YubraeSheetShape
 import com.yubrae.app.ui.components.formatPrivacyAmount
 import com.yubrae.app.ui.components.yubraeSheetContainerColor
 import com.yubrae.app.ui.theme.KairoTheme
+import com.yubrae.app.ui.theme.LiquidGlassSegmentedControl
 import com.yubrae.app.ui.theme.LiquidGlassTokens
 import com.yubrae.app.ui.theme.liquidGlassPill
+import com.yubrae.app.ui.theme.liquidGlassPress
 import com.yubrae.app.ui.theme.liquidGlassSurface
+import com.yubrae.app.ui.theme.liquidGlassWithin
 import com.yubrae.app.ui.theme.tabular
 import com.yubrae.app.ui.viewmodel.KairoMainViewModel
 import java.time.DayOfWeek
@@ -423,7 +426,9 @@ fun StatsScreen(
                                     onShiftPeriod(-1)
                                 }
                             },
-                            modifier = Modifier.size(30.dp)
+                            modifier = Modifier
+                                .size(30.dp)
+                                .liquidGlassPress(maxScale = 1.06f)
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
@@ -448,10 +453,17 @@ fun StatsScreen(
                             modifier = Modifier
                                 .weight(1f, fill = false)
                                 .padding(horizontal = 6.dp)
+                                .then(
+                                    if (isGlass && isPickerSupported) {
+                                        Modifier.liquidGlassPress(maxScale = 1.04f)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                                 .clip(CircleShape)
                                 .then(
                                     if (isGlass && isPickerSupported) {
-                                        Modifier.liquidGlassPill()
+                                        Modifier.liquidGlassWithin(shape = CircleShape, active = false)
                                     } else {
                                         Modifier
                                     }
@@ -518,7 +530,9 @@ fun StatsScreen(
                                     onShiftPeriod(1)
                                 }
                             },
-                            modifier = Modifier.size(30.dp)
+                            modifier = Modifier
+                                .size(30.dp)
+                                .liquidGlassPress(maxScale = 1.06f)
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
@@ -543,8 +557,9 @@ fun StatsScreen(
                                 onClick = { customPickTarget = CustomDatePickTarget.START },
                                 modifier = Modifier
                                     .weight(1f)
+                                    .liquidGlassPress(maxScale = 1.03f)
                                     .then(
-                                        if (isGlass) Modifier.liquidGlassSurface(shape = RoundedCornerShape(10.dp)) else Modifier
+                                        if (isGlass) Modifier.liquidGlassWithin(shape = RoundedCornerShape(10.dp)) else Modifier
                                     )
                             ) {
                                 Row(
@@ -574,8 +589,9 @@ fun StatsScreen(
                                 onClick = { customPickTarget = CustomDatePickTarget.END },
                                 modifier = Modifier
                                     .weight(1f)
+                                    .liquidGlassPress(maxScale = 1.03f)
                                     .then(
-                                        if (isGlass) Modifier.liquidGlassSurface(shape = RoundedCornerShape(10.dp)) else Modifier
+                                        if (isGlass) Modifier.liquidGlassWithin(shape = RoundedCornerShape(10.dp)) else Modifier
                                     )
                             ) {
                                 Row(
@@ -988,8 +1004,9 @@ private fun StatsTopControlBar(
                     shape = CircleShape,
                     color = if (isGlass) Color.Transparent else pillBgColor,
                     modifier = Modifier
+                        .liquidGlassPress(maxScale = 1.05f)
                         .clip(CircleShape)
-                        .then(if (isGlass) Modifier.liquidGlassPill() else Modifier)
+                        .then(if (isGlass) Modifier.liquidGlassWithin(shape = CircleShape) else Modifier)
                         .clickable(onClick = onOpenLedgerManager)
                 ) {
                     Row(
@@ -1024,40 +1041,48 @@ private fun StatsTopControlBar(
             }
 
             // 中间精巧 支出 / 收入 分段微胶囊
-            Surface(
-                shape = CircleShape,
-                color = if (isGlass) Color.Transparent else pillBgColor,
-                border = if (isGlass) null else BorderStroke(0.5.dp, semantic.heroBorder),
-                modifier = if (isGlass) Modifier.liquidGlassPill() else Modifier
-            ) {
-                Row(
-                    modifier = Modifier.padding(2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    verticalAlignment = Alignment.CenterVertically
+            if (isGlass) {
+                val selectedTypeIndex = StatsTypeOptions.indexOfFirst { it.first == selectedType }.coerceAtLeast(0)
+                LiquidGlassSegmentedControl(
+                    items = StatsTypeOptions,
+                    selectedIndex = selectedTypeIndex,
+                    onSelect = { idx -> onSelectType(StatsTypeOptions[idx].first) },
+                    itemLabel = { it.second },
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .width(116.dp)
+                        .height(38.dp)
+                )
+            } else {
+                Surface(
+                    shape = CircleShape,
+                    color = pillBgColor,
+                    border = BorderStroke(0.5.dp, semantic.heroBorder)
                 ) {
-                    StatsTypeOptions.forEach { (typeCode, label) ->
-                        val active = selectedType == typeCode
-                        Surface(
-                            shape = CircleShape,
-                            color = if (!isGlass && active) MaterialTheme.colorScheme.primary else Color.Transparent,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .then(if (isGlass && active) Modifier.liquidGlassPill(selected = true) else Modifier)
-                                .clickable { onSelectType(typeCode) }
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                color = when {
-                                    active && isGlass -> MaterialTheme.colorScheme.primary
-                                    active -> MaterialTheme.colorScheme.onPrimary
-                                    else -> titleColor.copy(alpha = 0.8f)
-                                },
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                            )
+                    Row(
+                        modifier = Modifier.padding(2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        StatsTypeOptions.forEach { (typeCode, label) ->
+                            val active = selectedType == typeCode
+                            Surface(
+                                shape = CircleShape,
+                                color = if (active) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { onSelectType(typeCode) }
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (active) MaterialTheme.colorScheme.onPrimary else titleColor.copy(alpha = 0.8f),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -1076,8 +1101,9 @@ private fun StatsTopControlBar(
                         color = if (isGlass) Color.Transparent else pillBgColor,
                         modifier = Modifier
                             .size(28.dp)
+                            .liquidGlassPress(maxScale = 1.05f)
                             .clip(CircleShape)
-                            .then(if (isGlass) Modifier.liquidGlassPill() else Modifier)
+                            .then(if (isGlass) Modifier.liquidGlassWithin(shape = CircleShape) else Modifier)
                             .clickable(onClick = onTogglePrivacy)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -1094,8 +1120,9 @@ private fun StatsTopControlBar(
                             shape = CircleShape,
                             color = if (isGlass) Color.Transparent else pillBgColor,
                             modifier = Modifier
+                                .liquidGlassPress(maxScale = 1.05f)
                                 .clip(CircleShape)
-                                .then(if (isGlass) Modifier.liquidGlassPill() else Modifier)
+                                .then(if (isGlass) Modifier.liquidGlassWithin(shape = CircleShape) else Modifier)
                                 .clickable { onToggleCurrencyMenu(true) }
                         ) {
                             Row(
@@ -1165,46 +1192,55 @@ private fun GranularitySegmentedCapsule(
             StatsGranularity.CUSTOM to "自定义"
         )
     }
-    Surface(
-        shape = CircleShape,
-        color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
-        border = if (isGlass) null else BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(if (isGlass) Modifier.liquidGlassPill() else Modifier)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(2.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
+    if (isGlass) {
+        val selectedIndex = options.indexOfFirst { it.first == selectedGranularity }.coerceAtLeast(0)
+        LiquidGlassSegmentedControl(
+            items = options,
+            selectedIndex = selectedIndex,
+            onSelect = { idx -> onSelect(options[idx].first) },
+            itemLabel = { it.second },
+            accentColor = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.fillMaxWidth()
+        )
+    } else {
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            options.forEach { (key, label) ->
-                val isSelected = selectedGranularity == key
-                Surface(
-                    shape = CircleShape,
-                    color = if (!isGlass && isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
-                    contentColor = when {
-                        isSelected && isGlass -> MaterialTheme.colorScheme.primary
-                        isSelected -> MaterialTheme.colorScheme.onPrimary
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(CircleShape)
-                        .then(if (isGlass && isSelected) Modifier.liquidGlassPill(selected = true) else Modifier)
-                        .clickable { onSelect(key) }
-                ) {
-                    Box(
-                        modifier = Modifier.padding(vertical = 5.dp),
-                        contentAlignment = Alignment.Center
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                options.forEach { (key, label) ->
+                    val isSelected = selectedGranularity == key
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                        contentColor = if (isSelected) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(CircleShape)
+                            .clickable { onSelect(key) }
                     ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1
-                        )
+                        Box(
+                            modifier = Modifier.padding(vertical = 5.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
@@ -1311,7 +1347,7 @@ private fun TrendBarChartCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .then(
-                            if (glass != null) Modifier.liquidGlassSurface(shape = RoundedCornerShape(10.dp)) else Modifier
+                            if (glass != null) Modifier.liquidGlassWithin(shape = RoundedCornerShape(10.dp)) else Modifier
                         )
                 ) {
                     Column(
@@ -1581,7 +1617,11 @@ private fun DiscountFeeMetricTile(
         border = if (glass != null) null else BorderStroke(0.5.dp, accentColor.copy(alpha = 0.24f)),
         modifier = modifier.then(
             if (glass != null) {
-                Modifier.liquidGlassSurface(shape = StatsDiscountTileShape, tintColor = containerColor)
+                Modifier.liquidGlassWithin(
+                    shape = StatsDiscountTileShape,
+                    active = true,
+                    accentTint = accentColor.copy(alpha = if (glass.isDark) 0.16f else 0.10f)
+                )
             } else {
                 Modifier
             }
@@ -1614,8 +1654,17 @@ private fun DiscountFeeMetricTile(
                     Spacer(modifier = Modifier.width(4.dp))
                     Surface(
                         shape = StatsBadgeShape,
-                        color = accentColor.copy(alpha = 0.14f),
-                        border = if (glass != null) BorderStroke(0.5.dp, accentColor.copy(alpha = 0.28f)) else null
+                        color = if (glass != null) Color.Transparent else accentColor.copy(alpha = 0.14f),
+                        border = null,
+                        modifier = if (glass != null) {
+                            Modifier.liquidGlassWithin(
+                                shape = StatsBadgeShape,
+                                active = true,
+                                accentTint = accentColor.copy(alpha = if (glass.isDark) 0.22f else 0.14f)
+                            )
+                        } else {
+                            Modifier
+                        }
                     ) {
                         Text(
                             text = "${count}笔",
@@ -1653,13 +1702,19 @@ private fun StatsTxDiscountFeeBadge(
     containerColor: Color,
     contentColor: Color
 ) {
+    val glass = KairoTheme.semantic.glass
     Surface(
         shape = StatsBadgeShape,
-        color = containerColor,
-        border = if (KairoTheme.semantic.isLiquidGlass) {
-            BorderStroke(0.5.dp, contentColor.copy(alpha = 0.26f))
+        color = if (glass != null) Color.Transparent else containerColor,
+        border = null,
+        modifier = if (glass != null) {
+            Modifier.liquidGlassWithin(
+                shape = StatsBadgeShape,
+                active = false,
+                accentTint = contentColor.copy(alpha = if (glass.isDark) 0.20f else 0.12f)
+            )
         } else {
-            null
+            Modifier
         }
     ) {
         Text(
@@ -1899,10 +1954,10 @@ private fun CategoryBreakdownCard(
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f, fill = false)
                                         )
-                                        Text(
-                                            text = "${stat.count}笔",
-                                            style = MaterialTheme.typography.labelSmall.tabular(),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        StatsRankingCountBadge(
+                                            count = stat.count,
+                                            highlighted = isHighlighted,
+                                            accentColor = catColor
                                         )
                                     }
                                     Spacer(modifier = Modifier.width(6.dp))
@@ -2214,7 +2269,11 @@ private fun NetWorthHistoryCard(
                         shape = CircleShape,
                         color = if (glass != null) Color.Transparent else deltaBg,
                         modifier = if (glass != null) {
-                            Modifier.liquidGlassPill(accentTint = deltaBg.copy(alpha = 0.8f))
+                            Modifier.liquidGlassWithin(
+                                shape = CircleShape,
+                                active = true,
+                                accentTint = deltaFg.copy(alpha = if (glass.isDark) 0.20f else 0.12f)
+                            )
                         } else {
                             Modifier
                         }
@@ -2247,7 +2306,7 @@ private fun NetWorthHistoryCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .then(
-                            if (glass != null) Modifier.liquidGlassSurface(shape = RoundedCornerShape(10.dp)) else Modifier
+                            if (glass != null) Modifier.liquidGlassWithin(shape = RoundedCornerShape(10.dp)) else Modifier
                         )
                 ) {
                     Row(
@@ -2644,9 +2703,10 @@ private fun BudgetManagementCard(
                         .padding(horizontal = 14.dp)
                         .then(
                             if (glass != null) {
-                                Modifier.liquidGlassSurface(
+                                Modifier.liquidGlassWithin(
                                     shape = StatsSummaryCardShape,
-                                    tintColor = glass.accentColor.copy(alpha = if (glass.isDark) 0.14f else 0.08f)
+                                    active = true,
+                                    accentTint = glass.accentColor.copy(alpha = if (glass.isDark) 0.14f else 0.08f)
                                 )
                             } else {
                                 Modifier
@@ -2762,9 +2822,13 @@ private fun BudgetManagementCard(
                                         )
                                         Surface(
                                             shape = StatsBadgeShape,
-                                            color = glass?.chipFill ?: MaterialTheme.colorScheme.surfaceContainerHigh,
-                                            border = if (glass != null) BorderStroke(0.5.dp, glass.hairline) else null,
-                                            modifier = Modifier.align(Alignment.CenterVertically)
+                                            color = if (glass != null) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            border = null,
+                                            modifier = Modifier
+                                                .align(Alignment.CenterVertically)
+                                                .then(
+                                                    if (glass != null) Modifier.liquidGlassWithin(shape = StatsBadgeShape) else Modifier
+                                                )
                                         ) {
                                             Text(
                                                 text = bp.categoryName,
@@ -2778,9 +2842,13 @@ private fun BudgetManagementCard(
                                             val ledgerName = ledgerMap[bp.budget.ledgerId]?.name ?: "默认账本"
                                             Surface(
                                                 shape = StatsBadgeShape,
-                                                color = glass?.chipFill ?: MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
-                                                border = if (glass != null) BorderStroke(0.5.dp, glass.hairline) else null,
-                                                modifier = Modifier.align(Alignment.CenterVertically)
+                                                color = if (glass != null) Color.Transparent else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                                                border = null,
+                                                modifier = Modifier
+                                                    .align(Alignment.CenterVertically)
+                                                    .then(
+                                                        if (glass != null) Modifier.liquidGlassWithin(shape = StatsBadgeShape) else Modifier
+                                                    )
                                             ) {
                                                 Text(
                                                     text = ledgerName,
@@ -2795,9 +2863,21 @@ private fun BudgetManagementCard(
                                         if (bp.overBudget) {
                                             Surface(
                                                 shape = StatsBadgeShape,
-                                                color = semantic.expenseContainer,
-                                                border = if (glass != null) BorderStroke(0.5.dp, semantic.expense.copy(alpha = 0.28f)) else null,
-                                                modifier = Modifier.align(Alignment.CenterVertically)
+                                                color = if (glass != null) Color.Transparent else semantic.expenseContainer,
+                                                border = null,
+                                                modifier = Modifier
+                                                    .align(Alignment.CenterVertically)
+                                                    .then(
+                                                        if (glass != null) {
+                                                            Modifier.liquidGlassWithin(
+                                                                shape = StatsBadgeShape,
+                                                                active = true,
+                                                                accentTint = semantic.expense
+                                                            )
+                                                        } else {
+                                                            Modifier
+                                                        }
+                                                    )
                                             ) {
                                                 Text(
                                                     text = "已超支",
@@ -2879,9 +2959,21 @@ private fun BudgetManagementCard(
                                     if (bp.rolloverMicros > 0L) {
                                         Surface(
                                             shape = StatsBadgeShape,
-                                            color = semantic.incomeContainer,
-                                            border = if (glass != null) BorderStroke(0.5.dp, semantic.income.copy(alpha = 0.26f)) else null,
-                                            modifier = Modifier.align(Alignment.CenterVertically)
+                                            color = if (glass != null) Color.Transparent else semantic.incomeContainer,
+                                            border = null,
+                                            modifier = Modifier
+                                                .align(Alignment.CenterVertically)
+                                                .then(
+                                                    if (glass != null) {
+                                                        Modifier.liquidGlassWithin(
+                                                            shape = StatsBadgeShape,
+                                                            active = true,
+                                                            accentTint = semantic.income
+                                                        )
+                                                    } else {
+                                                        Modifier
+                                                    }
+                                                )
                                         ) {
                                             Text(
                                                 text = "结转 +${
@@ -3466,10 +3558,10 @@ private fun TagBreakdownCard(
                                             iconKey = iconKey,
                                             modifier = Modifier.weight(1f, fill = false)
                                         )
-                                        Text(
-                                            text = "${stat.count}笔",
-                                            style = MaterialTheme.typography.labelSmall.tabular(),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        StatsRankingCountBadge(
+                                            count = stat.count,
+                                            highlighted = isHighlighted,
+                                            accentColor = tagColor
                                         )
                                     }
                                     Spacer(modifier = Modifier.width(6.dp))
@@ -3957,6 +4049,43 @@ private fun StatsDrillDownTransactionRow(
 }
 
 @Composable
+private fun StatsRankingCountBadge(
+    count: Int,
+    highlighted: Boolean,
+    accentColor: Color
+) {
+    if (KairoTheme.semantic.isLiquidGlass) {
+        Surface(
+            shape = StatsBadgeShape,
+            color = Color.Transparent,
+            modifier = Modifier.liquidGlassWithin(
+                shape = StatsBadgeShape,
+                active = highlighted,
+                accentTint = if (highlighted) accentColor else null
+            )
+        ) {
+            Text(
+                text = "${count}笔",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 10.sp,
+                    lineHeight = 13.sp
+                ).tabular(),
+                color = if (highlighted) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+            )
+        }
+    } else {
+        Text(
+            text = "${count}笔",
+            style = MaterialTheme.typography.labelSmall.tabular(),
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
 private fun StatsInlineTagPill(
     name: String,
     colorHex: Long
@@ -3965,8 +4094,17 @@ private fun StatsInlineTagPill(
     val tagColor = Color(colorHex)
     Surface(
         shape = StatsInlineTagShape,
-        color = tagColor.copy(alpha = if (glass?.isDark == true) 0.16f else 0.10f),
-        border = if (glass != null) BorderStroke(0.5.dp, tagColor.copy(alpha = 0.26f)) else null
+        color = if (glass != null) Color.Transparent else tagColor.copy(alpha = 0.10f),
+        border = null,
+        modifier = if (glass != null) {
+            Modifier.liquidGlassWithin(
+                shape = StatsInlineTagShape,
+                active = false,
+                accentTint = tagColor.copy(alpha = if (glass.isDark) 0.18f else 0.11f)
+            )
+        } else {
+            Modifier
+        }
     ) {
         Text(
             text = name,

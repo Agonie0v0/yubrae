@@ -61,11 +61,18 @@ public struct RootTabView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var selectedTab: YubraeTab = .transactions
     @State private var quickRecordContext: QuickRecordContext?
     @State private var smartInputLaunch: SmartInputLaunchRequest?
     @State private var isCenterButtonPressed = false
+    @State private var dockWidth: CGFloat = 0
+    @State private var isDockDragging = false
+    @State private var dockDragSlot: CGFloat?
+    @State private var lastDockHapticTab: YubraeTab?
+    @State private var didTriggerCenterLongPress = false
+    @GestureState private var isCenterLongPressTracking = false
 
     // Global Update Check State
     @State private var availableUpdate: AppUpdateInfo?
@@ -267,9 +274,42 @@ public struct RootTabView: View {
 
     // MARK: - Bottom Tab Bar & Floating AI Button
 
+    private func dockSlotIndex(for tab: YubraeTab) -> CGFloat {
+        switch tab {
+        case .transactions: return 0
+        case .assets: return 1
+        case .stats: return 3
+        case .mine: return 4
+        }
+    }
+
+    private func dockTab(forNearestSlot slot: CGFloat) -> YubraeTab {
+        if slot < 0.5 { return .transactions }
+        if slot < 2.0 { return .assets }
+        if slot < 3.5 { return .stats }
+        return .mine
+    }
+
+    private var displayedDockTab: YubraeTab {
+        if isDockDragging, let dockDragSlot {
+            return dockTab(forNearestSlot: dockDragSlot)
+        }
+        return selectedTab
+    }
+
+    private func triggerSelectionHaptic() {
+        let generator = UISelectionFeedbackGenerator()
+        generator.prepare()
+        generator.selectionChanged()
+    }
+
     @ViewBuilder
     private var yubraeBottomTabBar: some View {
         if palette.isLiquidGlass {
+            let activeLensSlot = isDockDragging
+                ? (dockDragSlot ?? dockSlotIndex(for: selectedTab))
+                : dockSlotIndex(for: selectedTab)
+
             HStack(spacing: 4) {
                 bottomTabItem(.transactions)
                 bottomTabItem(.assets)
@@ -302,7 +342,36 @@ public struct RootTabView: View {
                                 endPoint: .center
                             )
                         )
+
+                    GeometryReader { geo in
+                        ZStack(alignment: .topLeading) {
+                            if geo.size.width > 32 {
+                                YubraeDockSlidingLens(
+                                    slotProgress: activeLensSlot,
+                                    palette: palette,
+                                    dockSize: geo.size,
+                                    isDragging: isDockDragging,
+                                    reduceMotion: reduceMotion
+                                )
+                                .transaction { tx in
+                                    if isDockDragging {
+                                        tx.animation = nil
+                                    } else {
+                                        tx.animation = reduceMotion
+                                            ? .easeOut(duration: 0.14)
+                                            : .spring(response: 0.36, dampingFraction: 0.78)
+                                    }
+                                }
+                            }
+                        }
+                        .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+                        .preference(key: YubraeDockWidthPreferenceKey.self, value: geo.size.width)
+                    }
+                    .allowsHitTesting(false)
                 }
+            }
+            .onPreferenceChange(YubraeDockWidthPreferenceKey.self) { newWidth in
+                dockWidth = newWidth
             }
             .overlay(
                 Capsule(style: .continuous)
@@ -320,10 +389,84 @@ public struct RootTabView: View {
                     )
                     .allowsHitTesting(false)
             )
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(palette.outerHairline, lineWidth: 0.5)
+                    .padding(-0.5)
+                    .allowsHitTesting(false)
+            )
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 8, coordinateSpace: .local)
+                    .onChanged { value in
+                        let horizontalInset: CGFloat = 8
+                        let slotSpacing: CGFloat = 4
+                        let innerWidth = dockWidth - horizontalInset * 2
+                        guard innerWidth > 40 else { return }
+                        let slotWidth = (innerWidth - slotSpacing * 4) / 5
+                        let step = slotWidth + slotSpacing
+
+                        if !isDockDragging {
+                            // 保护中央 '+' 槽位 [2]：在 '+' 区域内起手的点击与长按绝不转为底栏滑动
+                            let startSlot = (value.startLocation.x - horizontalInset) / step
+                            if startSlot >= 1.92 && startSlot <= 3.08 {
+                                return
+                            }
+                            if abs(value.translation.height) > abs(value.translation.width) * 1.15
+                                && abs(value.translation.height) > 8 {
+                                return
+                            }
+                            guard abs(value.translation.width) >= 8 else { return }
+                            lastDockHapticTab = selectedTab
+                            withAnimation(
+                                reduceMotion
+                                    ? .easeOut(duration: 0.12)
+                                    : .spring(response: 0.22, dampingFraction: 0.72)
+                            ) {
+                                isDockDragging = true
+                            }
+                        }
+
+                        let rawSlot = (value.location.x - horizontalInset - slotWidth * 0.5) / step
+                        let clampedSlot = min(max(rawSlot, 0), 4)
+                        dockDragSlot = clampedSlot
+                        let hovered = dockTab(forNearestSlot: clampedSlot)
+                        if lastDockHapticTab != hovered {
+                            lastDockHapticTab = hovered
+                            triggerSelectionHaptic()
+                        }
+                    }
+                    .onEnded { value in
+                        guard isDockDragging else {
+                            dockDragSlot = nil
+                            lastDockHapticTab = nil
+                            return
+                        }
+                        let horizontalInset: CGFloat = 8
+                        let slotSpacing: CGFloat = 4
+                        let innerWidth = max(1, dockWidth - horizontalInset * 2)
+                        let slotWidth = max(1, (innerWidth - slotSpacing * 4) / 5)
+                        let step = slotWidth + slotSpacing
+                        let rawSlot = (value.location.x - horizontalInset - slotWidth * 0.5) / step
+                        let clampedSlot = min(max(rawSlot, 0), 4)
+                        let targetTab = dockTab(forNearestSlot: clampedSlot)
+                        if lastDockHapticTab != targetTab {
+                            triggerSelectionHaptic()
+                        }
+                        lastDockHapticTab = nil
+                        withAnimation(
+                            reduceMotion
+                                ? .easeOut(duration: 0.14)
+                                : .spring(response: 0.36, dampingFraction: 0.78)
+                        ) {
+                            isDockDragging = false
+                            dockDragSlot = nil
+                            selectedTab = targetTab
+                        }
+                    }
+            )
             .shadow(color: palette.glassShadowColor, radius: 18, x: 0, y: 8)
             .padding(.horizontal, 14)
             .padding(.bottom, 6)
-            .animation(.spring(response: 0.28, dampingFraction: 0.82), value: selectedTab)
         } else {
             VStack(spacing: 0) {
                 Rectangle()
@@ -374,10 +517,12 @@ public struct RootTabView: View {
 
     private func bottomTabItem(_ tab: YubraeTab) -> some View {
         let isSelected = selectedTab == tab
+        let isHighlighted = palette.isLiquidGlass ? (displayedDockTab == tab) : isSelected
         let pendingCount = tab == .transactions ? store.pendingCount : 0
         let showUpdateDot = tab == .mine && hasUpdateBadge
 
         return Button {
+            guard !isDockDragging else { return }
             if selectedTab != tab {
                 if abs(tab.rawValue - selectedTab.rawValue) == 1 {
                     withAnimation(.easeOut(duration: 0.2)) {
@@ -392,49 +537,22 @@ public struct RootTabView: View {
         } label: {
             if palette.isLiquidGlass {
                 VStack(spacing: 2.5) {
-                    Image(systemName: isSelected ? tab.selectedSystemImage : tab.systemImage)
-                        .font(.system(size: 17, weight: isSelected ? .semibold : .regular))
-                        .foregroundColor(isSelected ? palette.primary : palette.textSecondary)
-                        .scaleEffect(isSelected ? 1.05 : 1.0)
+                    Image(systemName: isHighlighted ? tab.selectedSystemImage : tab.systemImage)
+                        .font(.system(size: 17, weight: isHighlighted ? .semibold : .regular))
+                        .foregroundColor(isHighlighted ? palette.primary : palette.textSecondary)
+                        .scaleEffect(isHighlighted && !reduceMotion ? 1.05 : 1.0)
                         .overlay(alignment: .topTrailing) {
                             tabBadgeOverlay(pendingCount: pendingCount, showUpdateDot: showUpdateDot)
                         }
                         .frame(height: 22)
 
                     Text(tab.title)
-                        .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
-                        .foregroundColor(isSelected ? palette.primary : palette.textSecondary)
+                        .font(.system(size: 10.5, weight: isHighlighted ? .semibold : .medium))
+                        .foregroundColor(isHighlighted ? palette.primary : palette.textSecondary)
                         .lineLimit(1)
                 }
                 .frame(maxWidth: .infinity)
                 .frame(height: 50)
-                .background {
-                    if isSelected {
-                        ZStack {
-                            Capsule(style: .continuous)
-                                .fill(palette.dockActivePillFill)
-                            Capsule(style: .continuous)
-                                .fill(
-                                    LinearGradient(
-                                        colors: [
-                                            Color.white.opacity(palette.isDark ? 0.16 : 0.48),
-                                            Color.clear
-                                        ],
-                                        startPoint: .top,
-                                        endPoint: .bottom
-                                    )
-                                )
-                        }
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .strokeBorder(
-                                    Color.white.opacity(palette.isDark ? 0.24 : 0.65),
-                                    lineWidth: 0.8
-                                )
-                        )
-                        .shadow(color: palette.primary.opacity(palette.isDark ? 0.25 : 0.16), radius: 6, x: 0, y: 2)
-                    }
-                }
                 .contentShape(Rectangle())
             } else {
                 VStack(spacing: 3) {
@@ -469,49 +587,81 @@ public struct RootTabView: View {
         .accessibilityAddTraits(isSelected ? AccessibilityTraits.isSelected : AccessibilityTraits())
     }
 
+    @ViewBuilder
     private var centerQuickRecordButton: some View {
-        ZStack {
-            if palette.isLiquidGlass {
-                Capsule(style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                palette.isDark ? Color(argbHex: 0xFF56B2FF) : Color(argbHex: 0xFF3399FF),
-                                palette.primary,
-                                Color(argbHex: 0xFF0055CC)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
+        if palette.isLiquidGlass {
+            Button {
+                if didTriggerCenterLongPress {
+                    didTriggerCenterLongPress = false
+                    return
+                }
+                triggerImpactFeedback(.medium)
+                quickRecordContext = QuickRecordContext(editingTransaction: nil)
+            } label: {
+                ZStack {
+                    Capsule(style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    palette.isDark ? Color(argbHex: 0xFF56B2FF) : Color(argbHex: 0xFF3399FF),
+                                    palette.primary,
+                                    Color(argbHex: 0xFF0055CC)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
                         )
-                    )
-                    .overlay(
-                        Capsule(style: .continuous)
-                            .fill(
-                                LinearGradient(
-                                    colors: [Color.white.opacity(0.46), Color.clear],
-                                    startPoint: .topLeading,
-                                    endPoint: .center
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .fill(
+                                    LinearGradient(
+                                        colors: [Color.white.opacity(0.46), Color.clear],
+                                        startPoint: .topLeading,
+                                        endPoint: .center
+                                    )
                                 )
-                            )
-                    )
-                    .overlay(
-                        Capsule(style: .continuous)
-                            .strokeBorder(
-                                LinearGradient(
-                                    colors: [
-                                        Color.white.opacity(0.82),
-                                        Color.white.opacity(0.20),
-                                        Color(argbHex: 0xFF8FD0FF).opacity(0.45)
-                                    ],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                ),
-                                lineWidth: 1.0
-                            )
-                    )
-                    .frame(width: 50, height: 42)
-                    .shadow(color: palette.primary.opacity(palette.isDark ? 0.44 : 0.34), radius: 10, x: 0, y: 4)
-            } else {
+                        )
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .strokeBorder(palette.chromaticRimGradient, lineWidth: 1.05)
+                        )
+                        .shadow(color: palette.primary.opacity(palette.isDark ? 0.44 : 0.34), radius: 10, x: 0, y: 4)
+
+                    Image(systemName: "plus")
+                        .font(.system(size: 19, weight: .bold))
+                        .foregroundColor(palette.onPrimary)
+                }
+                .frame(width: 52, height: 44)
+            }
+            .buttonStyle(YubraeLiquidPressStyle(palette: palette, scale: 1.05, cornerRadius: 22))
+            .simultaneousGesture(
+                LongPressGesture(minimumDuration: 0.42, maximumDistance: 20)
+                    .updating($isCenterLongPressTracking) { current, state, _ in
+                        state = current
+                    }
+                    .onEnded { _ in
+                        didTriggerCenterLongPress = true
+                        triggerImpactFeedback(.heavy)
+                        smartInputLaunch = SmartInputLaunchRequest(initialMode: .text)
+                    }
+            )
+            .onChange(of: isCenterLongPressTracking) { pressing in
+                if pressing {
+                    didTriggerCenterLongPress = false
+                } else if didTriggerCenterLongPress {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                        didTriggerCenterLongPress = false
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 52)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("记一笔")
+            .accessibilityHint("轻点手动记一笔，长按触发 AI 智能记账")
+            .accessibilityAddTraits(.isButton)
+        } else {
+            ZStack {
                 Circle()
                     .fill(
                         LinearGradient(
@@ -522,31 +672,31 @@ public struct RootTabView: View {
                     )
                     .frame(width: 44, height: 44)
                     .shadow(color: palette.primary.opacity(0.28), radius: 8, x: 0, y: 4)
-            }
 
-            Image(systemName: "plus")
-                .font(.system(size: 19, weight: .bold))
-                .foregroundColor(palette.onPrimary)
+                Image(systemName: "plus")
+                    .font(.system(size: 19, weight: .bold))
+                    .foregroundColor(palette.onPrimary)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 52)
+            .scaleEffect(isCenterButtonPressed ? 0.91 : 1.0)
+            .animation(.spring(response: 0.22, dampingFraction: 0.72), value: isCenterButtonPressed)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                triggerImpactFeedback(.medium)
+                quickRecordContext = QuickRecordContext(editingTransaction: nil)
+            }
+            .onLongPressGesture(minimumDuration: 0.42, maximumDistance: 20, pressing: { pressing in
+                isCenterButtonPressed = pressing
+            }, perform: {
+                triggerImpactFeedback(.heavy)
+                smartInputLaunch = SmartInputLaunchRequest(initialMode: .text)
+            })
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("记一笔")
+            .accessibilityHint("轻点手动记一笔，长按触发 AI 智能记账")
+            .accessibilityAddTraits(.isButton)
         }
-        .frame(maxWidth: .infinity)
-        .frame(height: 52)
-        .scaleEffect(isCenterButtonPressed ? 0.91 : 1.0)
-        .animation(.spring(response: 0.22, dampingFraction: 0.72), value: isCenterButtonPressed)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            triggerImpactFeedback(.medium)
-            quickRecordContext = QuickRecordContext(editingTransaction: nil)
-        }
-        .onLongPressGesture(minimumDuration: 0.42, maximumDistance: 20, pressing: { pressing in
-            isCenterButtonPressed = pressing
-        }, perform: {
-            triggerImpactFeedback(.heavy)
-            smartInputLaunch = SmartInputLaunchRequest(initialMode: .text)
-        })
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("记一笔")
-        .accessibilityHint("轻点手动记一笔，长按触发 AI 智能记账")
-        .accessibilityAddTraits(.isButton)
     }
 
     private var floatingAiButton: some View {
@@ -584,14 +734,7 @@ public struct RootTabView: View {
                             )
                             .overlay(
                                 Circle()
-                                    .strokeBorder(
-                                        LinearGradient(
-                                            colors: [Color.white.opacity(0.80), Color.white.opacity(0.18)],
-                                            startPoint: .topLeading,
-                                            endPoint: .bottomTrailing
-                                        ),
-                                        lineWidth: 1.0
-                                    )
+                                    .strokeBorder(palette.chromaticRimGradient, lineWidth: 1.0)
                             )
                             .shadow(color: palette.primary.opacity(palette.isDark ? 0.42 : 0.34), radius: 12, x: 0, y: 5)
                     } else {
@@ -607,7 +750,7 @@ public struct RootTabView: View {
                     }
                 }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(YubraeLiquidPressStyle(palette: palette, scale: 1.05, cornerRadius: 24))
         .accessibilityLabel("AI 智能记账")
     }
 
@@ -1226,5 +1369,84 @@ private struct UpdateSecondaryButtonBackgroundModifier: ViewModifier {
                         .fill(palette.accentSoftFill)
                 )
         }
+    }
+}
+
+private struct YubraeDockWidthPreferenceKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        let next = nextValue()
+        if next > 0 {
+            value = next
+        }
+    }
+}
+
+private struct YubraeDockSlidingLens: View, Animatable {
+    var slotProgress: CGFloat
+    let palette: YubraePalette
+    let dockSize: CGSize
+    let isDragging: Bool
+    let reduceMotion: Bool
+
+    var animatableData: CGFloat {
+        get { slotProgress }
+        set { slotProgress = newValue }
+    }
+
+    var body: some View {
+        let horizontalInset: CGFloat = 8
+        let slotSpacing: CGFloat = 4
+        let innerWidth = max(1, dockSize.width - horizontalInset * 2)
+        let slotWidth = max(24, (innerWidth - slotSpacing * 4) / 5)
+        let centerX = horizontalInset + slotProgress * (slotWidth + slotSpacing) + slotWidth * 0.5
+        let centerY = dockSize.height * 0.5
+
+        // 经过中央 '+' 槽位 (slot=2) 时平滑压窄降透，丝滑掠过中央棱镜胶囊而不生硬碰撞
+        let centerProximity = max(0, 1.0 - abs(slotProgress - 2.0) / 0.72)
+        let dragScale: CGFloat = (isDragging && !reduceMotion) ? 1.07 : 1.0
+        let scaleX = dragScale * (1.0 - 0.16 * centerProximity)
+        let scaleY = dragScale * (1.0 - 0.06 * centerProximity)
+        let lensOpacity = 1.0 - 0.42 * centerProximity
+
+        ZStack {
+            Capsule(style: .continuous)
+                .fill(palette.dockActivePillFill)
+            Capsule(style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(
+                                palette.isDark
+                                    ? (isDragging ? 0.24 : 0.16)
+                                    : (isDragging ? 0.62 : 0.48)
+                            ),
+                            Color.clear
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+        }
+        .overlay(
+            Capsule(style: .continuous)
+                .strokeBorder(
+                    isDragging
+                        ? palette.chromaticRimGradient
+                        : LinearGradient(
+                            colors: [
+                                Color.white.opacity(palette.isDark ? 0.28 : 0.72),
+                                Color.white.opacity(palette.isDark ? 0.08 : 0.24)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                    lineWidth: isDragging ? 1.2 : 0.85
+                )
+        )
+        .frame(width: slotWidth, height: 50)
+        .scaleEffect(x: scaleX, y: scaleY)
+        .opacity(lensOpacity)
+        .position(x: centerX, y: centerY)
     }
 }
