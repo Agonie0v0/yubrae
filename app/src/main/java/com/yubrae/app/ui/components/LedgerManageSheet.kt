@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Unarchive
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -65,6 +66,7 @@ import com.yubrae.app.core.model.CurrencyCatalog
 import com.yubrae.app.data.db.BudgetEntity
 import com.yubrae.app.data.db.LedgerEntity
 import com.yubrae.app.data.db.TransactionEntity
+import com.yubrae.app.ui.theme.KairoTheme
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -84,6 +86,7 @@ fun LedgerManageSheet(
     var editingLedger by remember { mutableStateOf<LedgerEntity?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var deleteCandidate by remember { mutableStateOf<LedgerEntity?>(null) }
+    val isGlass = KairoTheme.semantic.isLiquidGlass
 
     val activeLedgers = remember(ledgers) {
         ledgers.filter { !it.archived }.sortedWith(compareBy({ it.sortOrder }, { it.id }))
@@ -103,7 +106,9 @@ fun LedgerManageSheet(
         sheetState = sheetState,
         dragHandle = null,
         shape = YubraeSheetShape,
-        containerColor = yubraeSheetContainerColor()
+        containerColor = KairoTheme.sheetContainerColor,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        tonalElevation = if (isGlass) 0.dp else BottomSheetDefaults.Elevation
     ) {
         Column(
             modifier = Modifier
@@ -266,9 +271,9 @@ fun LedgerManageSheet(
 
                 if (activeLedgers.size <= 1) {
                     item(key = "last_active_ledger_hint") {
-                        Surface(
+                        GlassAdaptiveSurface(
                             shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -577,14 +582,16 @@ private fun DeleteLedgerConfirmDialog(
             )
 
             if (canMigrate) {
-                Surface(
+                GlassAdaptiveSurface(
                     shape = RoundedCornerShape(12.dp),
-                    color = if (migrateMode) {
+                    elevated = migrateMode,
+                    tintColor = if (migrateMode) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f) else null,
+                    fallbackColor = if (migrateMode) {
                         MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
                     } else {
                         MaterialTheme.colorScheme.surfaceContainerLow
                     },
-                    border = BorderStroke(
+                    fallbackBorder = BorderStroke(
                         width = if (migrateMode) 1.5.dp else 0.5.dp,
                         color = if (migrateMode) {
                             MaterialTheme.colorScheme.primary
@@ -592,10 +599,8 @@ private fun DeleteLedgerConfirmDialog(
                             MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                         }
                     ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { migrateMode = true }
+                    onClick = { migrateMode = true },
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
                         modifier = Modifier.padding(12.dp),
@@ -635,6 +640,8 @@ private fun DeleteLedgerConfirmDialog(
                                     FilterChip(
                                         selected = isDestSelected,
                                         onClick = { targetLedgerId = dest.id },
+                                        colors = kairoFilterChipColors(),
+                                        border = kairoFilterChipBorder(selected = isDestSelected),
                                         leadingIcon = {
                                             Icon(
                                                 imageVector = KairoIcons.ledgerIcon(dest.icon),
@@ -652,14 +659,16 @@ private fun DeleteLedgerConfirmDialog(
                 }
             }
 
-            Surface(
+            GlassAdaptiveSurface(
                 shape = RoundedCornerShape(12.dp),
-                color = if (!migrateMode) {
+                elevated = !migrateMode,
+                tintColor = if (!migrateMode) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f) else null,
+                fallbackColor = if (!migrateMode) {
                     MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
                 } else {
                     MaterialTheme.colorScheme.surfaceContainerLow
                 },
-                border = BorderStroke(
+                fallbackBorder = BorderStroke(
                     width = if (!migrateMode) 1.5.dp else 0.5.dp,
                     color = if (!migrateMode) {
                         MaterialTheme.colorScheme.error
@@ -667,10 +676,8 @@ private fun DeleteLedgerConfirmDialog(
                         MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                     }
                 ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable { migrateMode = false }
+                onClick = { migrateMode = false },
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
                     modifier = Modifier.padding(12.dp),
@@ -707,9 +714,20 @@ private fun LedgerTagChip(
     containerColor: Color,
     contentColor: Color
 ) {
+    val glass = KairoTheme.semantic.glass
+    val isGlass = KairoTheme.semantic.isLiquidGlass && glass != null
     Surface(
         shape = RoundedCornerShape(6.dp),
-        color = containerColor
+        color = if (isGlass && containerColor == MaterialTheme.colorScheme.surfaceContainerHigh) {
+            glass!!.chipFill
+        } else {
+            containerColor
+        },
+        border = if (isGlass) {
+            BorderStroke(0.6.dp, glass!!.rimTopStart.copy(alpha = 0.55f))
+        } else {
+            null
+        }
     ) {
         Text(
             text = text,
@@ -800,6 +818,7 @@ private fun LedgerEditorDialog(
                     { Text("请输入账本名称") }
                 } else null,
                 singleLine = true,
+                colors = kairoOutlinedTextFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
 

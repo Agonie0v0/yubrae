@@ -41,12 +41,19 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yubrae.app.ui.components.CompactSwitchRow
+import com.yubrae.app.ui.components.GlassAdaptiveSurface
+import com.yubrae.app.ui.components.kairoFilterChipBorder
+import com.yubrae.app.ui.components.kairoFilterChipColors
+import com.yubrae.app.ui.components.kairoOutlinedTextFieldColors
+import com.yubrae.app.ui.components.rememberLiquidGlassTopAppBarScrollBehavior
 import com.yubrae.app.ui.theme.KairoTheme
+import com.yubrae.app.ui.theme.liquidGlassTopAppBarColors
 import com.yubrae.app.ui.viewmodel.KairoMainViewModel
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -66,7 +73,15 @@ fun LlmSettingsScreen(
     var model by remember(settings.llmModel) { mutableStateOf(settings.llmModel) }
     var showApiKey by remember { mutableStateOf(false) }
 
+    val topBarScrollBehavior = rememberLiquidGlassTopAppBarScrollBehavior()
+
     Scaffold(
+        modifier = if (topBarScrollBehavior != null) {
+            Modifier.nestedScroll(topBarScrollBehavior.nestedScrollConnection)
+        } else {
+            Modifier
+        },
+        containerColor = KairoTheme.screenContainerColor,
         topBar = {
             TopAppBar(
                 title = { Text("AI 大模型") },
@@ -74,7 +89,9 @@ fun LlmSettingsScreen(
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
                     }
-                }
+                },
+                colors = liquidGlassTopAppBarColors(),
+                scrollBehavior = topBarScrollBehavior
             )
         }
     ) { innerPadding ->
@@ -87,9 +104,9 @@ fun LlmSettingsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Surface(
+            GlassAdaptiveSurface(
                 shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 CompactSwitchRow(
@@ -103,29 +120,38 @@ fun LlmSettingsScreen(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("预设服务商", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val isDeepSeek = baseUrl.contains("deepseek", ignoreCase = true)
+                    val isOpenAi = baseUrl.contains("openai.com", ignoreCase = true)
+                    val isGemini = baseUrl.contains("generativelanguage.googleapis.com", ignoreCase = true)
                     FilterChip(
-                        selected = baseUrl.contains("deepseek", ignoreCase = true),
+                        selected = isDeepSeek,
                         onClick = {
                             baseUrl = "https://api.deepseek.com/v1"
                             model = "deepseek-chat"
                         },
-                        label = { Text("DeepSeek") }
+                        label = { Text("DeepSeek") },
+                        colors = kairoFilterChipColors(),
+                        border = kairoFilterChipBorder(selected = isDeepSeek)
                     )
                     FilterChip(
-                        selected = baseUrl.contains("openai.com", ignoreCase = true),
+                        selected = isOpenAi,
                         onClick = {
                             baseUrl = "https://api.openai.com/v1"
                             model = "gpt-4o-mini"
                         },
-                        label = { Text("OpenAI") }
+                        label = { Text("OpenAI") },
+                        colors = kairoFilterChipColors(),
+                        border = kairoFilterChipBorder(selected = isOpenAi)
                     )
                     FilterChip(
-                        selected = baseUrl.contains("generativelanguage.googleapis.com", ignoreCase = true),
+                        selected = isGemini,
                         onClick = {
                             baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai"
                             model = "gemini-2.0-flash"
                         },
-                        label = { Text("Gemini") }
+                        label = { Text("Gemini") },
+                        colors = kairoFilterChipColors(),
+                        border = kairoFilterChipBorder(selected = isGemini)
                     )
                 }
             }
@@ -136,6 +162,7 @@ fun LlmSettingsScreen(
                 label = { Text("API Base URL") },
                 placeholder = { Text("https://api.openai.com/v1") },
                 singleLine = true,
+                colors = kairoOutlinedTextFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -153,6 +180,7 @@ fun LlmSettingsScreen(
                         )
                     }
                 },
+                colors = kairoOutlinedTextFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -162,6 +190,7 @@ fun LlmSettingsScreen(
                 label = { Text("Model") },
                 placeholder = { Text("gpt-4o-mini / deepseek-chat / gemini-2.0-flash") },
                 singleLine = true,
+                colors = kairoOutlinedTextFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -221,10 +250,11 @@ fun LlmSettingsScreen(
 
             testResult?.let { result ->
                 val ok = result.isSuccess
-                Surface(
+                GlassAdaptiveSurface(
                     shape = RoundedCornerShape(14.dp),
-                    color = if (ok) semantic.incomeContainer.copy(alpha = 0.6f) else semantic.expenseContainer.copy(alpha = 0.6f),
-                    border = BorderStroke(1.dp, if (ok) semantic.income else semantic.expense),
+                    tintColor = (if (ok) semantic.incomeContainer else semantic.expenseContainer).copy(alpha = 0.48f),
+                    fallbackColor = if (ok) semantic.incomeContainer.copy(alpha = 0.6f) else semantic.expenseContainer.copy(alpha = 0.6f),
+                    fallbackBorder = BorderStroke(1.dp, if (ok) semantic.income else semantic.expense),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(

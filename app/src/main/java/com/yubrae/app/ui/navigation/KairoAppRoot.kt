@@ -54,6 +54,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -75,7 +76,14 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -124,6 +132,8 @@ import com.yubrae.app.ui.screens.stats.StatsScreen
 import com.yubrae.app.ui.screens.transactions.TransactionsScreen
 import com.yubrae.app.ui.security.AppLockOverlay
 import com.yubrae.app.ui.security.BiometricLockHelper
+import com.yubrae.app.ui.theme.KairoTheme
+import com.yubrae.app.ui.theme.LiquidGlassAmbientBackground
 import com.yubrae.app.ui.theme.YubraeTheme
 import com.yubrae.app.ui.viewmodel.KairoMainViewModel
 import com.yubrae.app.ui.viewmodel.KairoViewModelFactory
@@ -402,6 +412,7 @@ fun KairoAppRoot(
     ) {
         CompositionLocalProvider(LocalPrivacyMasked provides settings.privacyMaskEnabled) {
             Box(modifier = Modifier.fillMaxSize()) {
+                LiquidGlassAmbientBackground(modifier = Modifier.fillMaxSize())
                 AnimatedContent(
                     targetState = currentLayer,
                     transitionSpec = {
@@ -582,6 +593,7 @@ fun KairoAppRoot(
 
                         RootLayer.MainTabs -> {
                             Scaffold(
+                                containerColor = KairoTheme.screenContainerColor,
                                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                                 floatingActionButtonPosition = FabPosition.End,
                                 floatingActionButton = {
@@ -779,14 +791,16 @@ fun KairoAppRoot(
                 }
 
                 // 全局 SnackBar 宿主（覆盖主 Tab、设置二级页与全屏业务中心；Tab 0 显示右下角 FAB 时抬高并避让 FAB）
+                val isGlass = KairoTheme.semantic.isLiquidGlass
+                val glassTokens = KairoTheme.semantic.glass
                 val showHomeFab = !hasOverlayScreen &&
                     !isInsideSettingsSubScreen &&
                     pagerState.currentPage == 0 &&
                     !isTxMultiSelect
                 val snackbarBottomPadding = when {
                     hasOverlayScreen || isInsideSettingsSubScreen -> 16.dp
-                    showHomeFab -> 78.dp
-                    else -> 68.dp
+                    showHomeFab -> if (isGlass) 94.dp else 78.dp
+                    else -> if (isGlass) 84.dp else 68.dp
                 }
                 SnackbarHost(
                     hostState = snackbarHostState,
@@ -798,7 +812,19 @@ fun KairoAppRoot(
                             end = if (showHomeFab) 66.dp else 0.dp,
                             bottom = snackbarBottomPadding
                         )
-                )
+                ) { snackbarData ->
+                    if (isGlass && glassTokens != null) {
+                        Snackbar(
+                            snackbarData = snackbarData,
+                            shape = RoundedCornerShape(16.dp),
+                            containerColor = glassTokens.dialogFill,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            actionColor = MaterialTheme.colorScheme.primary
+                        )
+                    } else {
+                        Snackbar(snackbarData = snackbarData)
+                    }
+                }
 
                 val dismissQuickRecord = {
                     showQuickRecord = false
@@ -1123,6 +1149,70 @@ private fun TagManageHost(
 private fun HomeAiRecordFab(
     onSmartInput: () -> Unit
 ) {
+    val semantic = KairoTheme.semantic
+    val glass = semantic.glass
+    if (semantic.isLiquidGlass && glass != null) {
+        val glowColor = if (glass.isOledPureBlack) Color.Transparent else glass.accentColor.copy(alpha = 0.28f)
+        Box(
+            modifier = Modifier
+                .size(52.dp)
+                .drawWithCache {
+                    val glowRadius = size.maxDimension * 0.72f
+                    val glowBrush = if (!glass.isOledPureBlack) {
+                        Brush.radialGradient(
+                            colors = listOf(glowColor, Color.Transparent),
+                            radius = glowRadius.coerceAtLeast(1f)
+                        )
+                    } else {
+                        null
+                    }
+                    onDrawBehind {
+                        if (glowBrush != null) {
+                            drawCircle(brush = glowBrush, radius = glowRadius)
+                        }
+                    }
+                }
+                .clip(CircleShape)
+                .drawWithCache {
+                    val fabBgBrush = Brush.linearGradient(colors = glass.fabGradient)
+                    val topHighlightBrush = Brush.verticalGradient(
+                        0.0f to Color.White.copy(alpha = 0.32f),
+                        0.52f to Color.Transparent
+                    )
+                    val rimBrush = Brush.linearGradient(
+                        0.0f to Color.White.copy(alpha = 0.74f),
+                        0.52f to glass.rimMid,
+                        1.0f to Color.White.copy(alpha = 0.34f)
+                    )
+                    val strokeWidth = 1.dp.toPx()
+                    val halfStroke = strokeWidth * 0.5f
+                    val circleRadius = (size.minDimension * 0.5f - halfStroke).coerceAtLeast(0f)
+                    onDrawWithContent {
+                        drawRect(brush = fabBgBrush)
+                        drawContent()
+                        drawCircle(brush = topHighlightBrush)
+                        if (circleRadius > 0f) {
+                            drawCircle(
+                                brush = rimBrush,
+                                radius = circleRadius,
+                                style = Stroke(width = strokeWidth)
+                            )
+                        }
+                    }
+                }
+                .clickable(onClick = onSmartInput),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.AutoAwesome,
+                contentDescription = "AI 快速记账",
+                tint = Color.White,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+        return
+    }
+
     val primaryColor = MaterialTheme.colorScheme.primary
     Box(
         modifier = Modifier
@@ -1158,6 +1248,152 @@ private fun YubraeBottomBar(
     onSmartInput: () -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
+    val semantic = KairoTheme.semantic
+    val glass = semantic.glass
+    if (semantic.isLiquidGlass && glass != null) {
+        val dockShape = RoundedCornerShape(30.dp)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp)
+                .padding(bottom = 10.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(60.dp)
+                    .shadow(
+                        elevation = if (glass.isOledPureBlack) 0.dp else 10.dp,
+                        shape = dockShape,
+                        ambientColor = if (glass.isDark) Color.Black.copy(alpha = 0.40f) else Color(0xFF0A3A70).copy(alpha = 0.16f),
+                        spotColor = if (glass.isDark) Color.Black.copy(alpha = 0.40f) else Color(0xFF0A3A70).copy(alpha = 0.18f)
+                    )
+                    .clip(dockShape)
+                    .background(glass.dockFill)
+                    .drawWithCache {
+                        val topSpecularBrush = Brush.verticalGradient(
+                            0.0f to glass.cardSpecularTop.copy(alpha = if (glass.isDark) 0.18f else 0.55f),
+                            0.48f to Color.Transparent
+                        )
+                        val rimBrush = Brush.linearGradient(
+                            0.0f to glass.dockRim,
+                            0.5f to glass.rimMid,
+                            1.0f to glass.rimBottomEnd
+                        )
+                        val strokeWidth = 1.dp.toPx()
+                        val halfStroke = strokeWidth * 0.5f
+                        val innerRadius = CornerRadius((30.dp.toPx() - halfStroke).coerceAtLeast(0f))
+                        onDrawWithContent {
+                            drawRect(brush = topSpecularBrush)
+                            drawContent()
+                            if (size.width > strokeWidth && size.height > strokeWidth) {
+                                drawRoundRect(
+                                    brush = rimBrush,
+                                    topLeft = Offset(halfStroke, halfStroke),
+                                    size = Size(size.width - strokeWidth, size.height - strokeWidth),
+                                    cornerRadius = innerRadius,
+                                    style = Stroke(width = strokeWidth)
+                                )
+                            }
+                        }
+                    }
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    bottomTabs.take(2).forEach { tab ->
+                        YubraeNavTabItem(
+                            tab = tab,
+                            selected = selectedTab == tab.index,
+                            pendingCount = if (tab.index == 0) pendingCount else 0,
+                            showDotBadge = false,
+                            onClick = { onSelectTab(tab.index) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    // 中央棱镜 + 记账按钮（单击手动记账，长按直达 AI 速记）
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 50.dp, height = 42.dp)
+                                .clip(CircleShape)
+                                .drawWithCache {
+                                    val fabBgBrush = Brush.linearGradient(colors = glass.fabGradient)
+                                    val topHighlightBrush = Brush.verticalGradient(
+                                        0.0f to Color.White.copy(alpha = 0.34f),
+                                        0.52f to Color.Transparent
+                                    )
+                                    val rimBrush = Brush.linearGradient(
+                                        0.0f to Color.White.copy(alpha = 0.72f),
+                                        0.55f to glass.rimMid,
+                                        1.0f to Color.White.copy(alpha = 0.30f)
+                                    )
+                                    val strokeWidth = 0.9.dp.toPx()
+                                    val halfStroke = strokeWidth * 0.5f
+                                    val innerRadius = CornerRadius((size.minDimension * 0.5f - halfStroke).coerceAtLeast(0f))
+                                    onDrawWithContent {
+                                        drawRect(brush = fabBgBrush)
+                                        drawContent()
+                                        drawRoundRect(
+                                            brush = topHighlightBrush,
+                                            cornerRadius = CornerRadius(size.minDimension * 0.5f)
+                                        )
+                                        if (size.width > strokeWidth && size.height > strokeWidth) {
+                                            drawRoundRect(
+                                                brush = rimBrush,
+                                                topLeft = Offset(halfStroke, halfStroke),
+                                                size = Size(size.width - strokeWidth, size.height - strokeWidth),
+                                                cornerRadius = innerRadius,
+                                                style = Stroke(width = strokeWidth)
+                                            )
+                                        }
+                                    }
+                                }
+                                .combinedClickable(
+                                    onClick = onQuickRecord,
+                                    onClickLabel = "手动记一笔",
+                                    onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onSmartInput()
+                                    },
+                                    onLongClickLabel = "AI速记"
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = "记一笔",
+                                tint = Color.White,
+                                modifier = Modifier.size(23.dp)
+                            )
+                        }
+                    }
+
+                    bottomTabs.drop(2).forEach { tab ->
+                        YubraeNavTabItem(
+                            tab = tab,
+                            selected = selectedTab == tab.index,
+                            pendingCount = 0,
+                            showDotBadge = tab.index == 3 && hasUpdateBadge,
+                            onClick = { onSelectTab(tab.index) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
+
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surfaceContainerLowest
@@ -1243,6 +1479,8 @@ private fun YubraeNavTabItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val semantic = KairoTheme.semantic
+    val glass = semantic.glass
     val tint by animateColorAsState(
         targetValue = if (selected) {
             MaterialTheme.colorScheme.primary
@@ -1257,6 +1495,74 @@ private fun YubraeNavTabItem(
         animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
         label = "nav_tab_pill"
     )
+
+    if (semantic.isLiquidGlass && glass != null) {
+        Box(
+            modifier = modifier
+                .fillMaxHeight()
+                .padding(vertical = 5.dp, horizontal = 2.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .graphicsLayer {
+                        val progress = pillProgressState.value
+                        alpha = progress
+                        scaleX = 0.78f + 0.22f * progress
+                        scaleY = 0.85f + 0.15f * progress
+                    }
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(glass.dockPillActiveFill)
+                    .drawWithCache {
+                        val rimBrush = Brush.linearGradient(
+                            0.0f to glass.rimTopStart.copy(alpha = 0.75f),
+                            0.55f to glass.rimMid,
+                            1.0f to Color.Transparent
+                        )
+                        val strokeWidth = 0.8.dp.toPx()
+                        val halfStroke = strokeWidth * 0.5f
+                        val innerRadius = CornerRadius((22.dp.toPx() - halfStroke).coerceAtLeast(0f))
+                        onDrawWithContent {
+                            drawContent()
+                            if (size.width > strokeWidth && size.height > strokeWidth) {
+                                drawRoundRect(
+                                    brush = rimBrush,
+                                    topLeft = Offset(halfStroke, halfStroke),
+                                    size = Size(size.width - strokeWidth, size.height - strokeWidth),
+                                    cornerRadius = innerRadius,
+                                    style = Stroke(width = strokeWidth)
+                                )
+                            }
+                        }
+                    }
+            )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                YubraeNavTabIcon(
+                    tab = tab,
+                    tint = tint,
+                    pendingCount = pendingCount,
+                    showDotBadge = showDotBadge
+                )
+                Spacer(modifier = Modifier.height(1.dp))
+                Text(
+                    text = tab.label,
+                    color = tint,
+                    fontSize = 10.5.sp,
+                    lineHeight = 13.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1
+                )
+            }
+        }
+        return
+    }
+
     val primaryContainer = MaterialTheme.colorScheme.primaryContainer
     val pillColor = remember(primaryContainer) { primaryContainer.copy(alpha = 0.65f) }
 
@@ -1286,54 +1592,12 @@ private fun YubraeNavTabItem(
                     .clip(NavTabPillShape)
                     .background(pillColor)
             )
-            Box(
-                modifier = Modifier.size(24.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                if (tab.index == 0 && pendingCount > 0) {
-                    BadgedBox(
-                        badge = {
-                            Badge(
-                                containerColor = MaterialTheme.colorScheme.error,
-                                contentColor = MaterialTheme.colorScheme.onError
-                            ) {
-                                Text(
-                                    text = if (pendingCount > 99) "99+" else pendingCount.toString(),
-                                    fontSize = 9.sp,
-                                    lineHeight = 10.sp
-                                )
-                            }
-                        }
-                    ) {
-                        Icon(
-                            imageVector = tab.icon,
-                            contentDescription = tab.label,
-                            tint = tint,
-                            modifier = Modifier.size(21.dp)
-                        )
-                    }
-                } else if (showDotBadge) {
-                    BadgedBox(
-                        badge = {
-                            Badge(containerColor = MaterialTheme.colorScheme.error)
-                        }
-                    ) {
-                        Icon(
-                            imageVector = tab.icon,
-                            contentDescription = tab.label,
-                            tint = tint,
-                            modifier = Modifier.size(21.dp)
-                        )
-                    }
-                } else {
-                    Icon(
-                        imageVector = tab.icon,
-                        contentDescription = tab.label,
-                        tint = tint,
-                        modifier = Modifier.size(21.dp)
-                    )
-                }
-            }
+            YubraeNavTabIcon(
+                tab = tab,
+                tint = tint,
+                pendingCount = pendingCount,
+                showDotBadge = showDotBadge
+            )
         }
         Spacer(modifier = Modifier.height(2.dp))
         Text(
@@ -1344,5 +1608,62 @@ private fun YubraeNavTabItem(
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             maxLines = 1
         )
+    }
+}
+
+@Composable
+private fun YubraeNavTabIcon(
+    tab: BottomTabItem,
+    tint: Color,
+    pendingCount: Int,
+    showDotBadge: Boolean
+) {
+    Box(
+        modifier = Modifier.size(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        if (tab.index == 0 && pendingCount > 0) {
+            BadgedBox(
+                badge = {
+                    Badge(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ) {
+                        Text(
+                            text = if (pendingCount > 99) "99+" else pendingCount.toString(),
+                            fontSize = 9.sp,
+                            lineHeight = 10.sp
+                        )
+                    }
+                }
+            ) {
+                Icon(
+                    imageVector = tab.icon,
+                    contentDescription = tab.label,
+                    tint = tint,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+        } else if (showDotBadge) {
+            BadgedBox(
+                badge = {
+                    Badge(containerColor = MaterialTheme.colorScheme.error)
+                }
+            ) {
+                Icon(
+                    imageVector = tab.icon,
+                    contentDescription = tab.label,
+                    tint = tint,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+        } else {
+            Icon(
+                imageVector = tab.icon,
+                contentDescription = tab.label,
+                tint = tint,
+                modifier = Modifier.size(21.dp)
+            )
+        }
     }
 }

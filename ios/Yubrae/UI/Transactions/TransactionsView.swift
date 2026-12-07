@@ -26,6 +26,7 @@ public struct TransactionsView: View {
     public let onOpenSmartInput: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.yubraeFloatingTabBottomInset) private var floatingTabBottomInset
 
     @State private var selectedYear: Int
     @State private var selectedMonth: Int
@@ -212,10 +213,13 @@ public struct TransactionsView: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 12)
-                    .padding(.bottom, 108)
+                    .yubraeFloatingTabScrollBottomPadding(
+                        palette: palette,
+                        base: palette.isLiquidGlass ? (floatingTabBottomInset + 56) : 108
+                    )
                 }
             }
-            .background(palette.background.ignoresSafeArea())
+            .yubraeScreenBackground(palette: palette)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
@@ -369,48 +373,62 @@ public struct TransactionsView: View {
             : "\(String(selectedYear))年\(selectedMonth)月"
 
         return VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 10) {
+            let headerInner = VStack(alignment: .leading, spacing: 10) {
                 // 月份切换条：‹ 11月 ▾ ›
                 HStack(spacing: 6) {
-                    Button { shiftMonth(by: -1) } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(palette.textSecondary)
-                            .frame(width: 28, height: 28)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("上个月")
-
-                    Button {
-                        showMonthPickerSheet = true
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(monthTitle)
-                                .font(.subheadline.weight(.semibold).monospacedDigit())
-                                .foregroundColor(isCurrentMonth ? palette.textPrimary : palette.primary)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundColor(isCurrentMonth ? palette.textSecondary : palette.primary)
+                    HStack(spacing: 2) {
+                        Button { shiftMonth(by: -1) } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(palette.textSecondary)
+                                .frame(width: 28, height: 28)
+                                .contentShape(Rectangle())
                         }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("选择年月")
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("上个月")
 
-                    Button { shiftMonth(by: 1) } label: {
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(palette.textSecondary)
-                            .frame(width: 28, height: 28)
+                        Button {
+                            showMonthPickerSheet = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(monthTitle)
+                                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                                    .foregroundColor(isCurrentMonth ? palette.textPrimary : palette.primary)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundColor(isCurrentMonth ? palette.textSecondary : palette.primary)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
                             .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("选择年月")
+
+                        Button { shiftMonth(by: 1) } label: {
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(palette.textSecondary)
+                                .frame(width: 28, height: 28)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("下个月")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("下个月")
+                    .padding(.horizontal, palette.isLiquidGlass ? 4 : 0)
+                    .padding(.vertical, palette.isLiquidGlass ? 2 : 0)
+                    .background {
+                        if palette.isLiquidGlass {
+                            Capsule(style: .continuous)
+                                .fill(palette.isDark ? Color.white.opacity(0.08) : Color.white.opacity(0.56))
+                                .overlay(
+                                    Capsule(style: .continuous)
+                                        .strokeBorder(palette.glassRimGradient, lineWidth: 0.7)
+                                )
+                        }
+                    }
 
                     Spacer(minLength: 6)
 
@@ -429,6 +447,12 @@ public struct TransactionsView: View {
                                 .background(
                                     Capsule().fill(palette.primary.opacity(palette.isDark ? 0.18 : 0.10))
                                 )
+                                .overlay(
+                                    Capsule().strokeBorder(
+                                        palette.isLiquidGlass ? palette.primary.opacity(0.32) : Color.clear,
+                                        lineWidth: 0.7
+                                    )
+                                )
                         }
                         .buttonStyle(.plain)
                     }
@@ -438,7 +462,7 @@ public struct TransactionsView: View {
                 Button {
                     showMonthSummarySheet = true
                 } label: {
-                    HStack(spacing: 12) {
+                    HStack(spacing: palette.isLiquidGlass ? 8 : 12) {
                         summaryMetricColumn(
                             label: baseCur == CurrencyCatalog.defaultBaseCurrency ? "支出" : "支出 (\(baseCur))",
                             value: expText,
@@ -502,16 +526,71 @@ public struct TransactionsView: View {
                         }
                         Spacer(minLength: 0)
                     }
+                    .padding(.horizontal, palette.isLiquidGlass ? 8 : 0)
+                    .padding(.vertical, palette.isLiquidGlass ? 4 : 0)
+                    .background {
+                        if palette.isLiquidGlass {
+                            Capsule(style: .continuous)
+                                .fill(palette.isDark ? Color.white.opacity(0.06) : Color.white.opacity(0.42))
+                        }
+                    }
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 6)
-            .padding(.bottom, 12)
-            .background(palette.surface)
 
-            Rectangle()
-                .fill(palette.outline)
-                .frame(height: 0.5)
+            if palette.isLiquidGlass {
+                headerInner
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .background {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                .fill(.ultraThinMaterial)
+                            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                .fill(
+                                    LinearGradient(
+                                        colors: [
+                                            palette.glassElevatedTint,
+                                            palette.primary.opacity(palette.isDark ? 0.14 : 0.08),
+                                            palette.glassTint
+                                        ],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                .fill(
+                                    LinearGradient(
+                                        colors: [
+                                            palette.glassHighlight.opacity(palette.isDark ? 0.24 : 0.45),
+                                            palette.glassHighlight.opacity(0.04),
+                                            Color.clear
+                                        ],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                        }
+                    }
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .strokeBorder(palette.glassRimGradient, lineWidth: 1.05)
+                            .allowsHitTesting(false)
+                    )
+                    .shadow(color: palette.glassShadowColor, radius: 14, x: 0, y: 6)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 6)
+                    .padding(.bottom, 4)
+            } else {
+                headerInner
+                    .padding(.horizontal, 16)
+                    .padding(.top, 6)
+                    .padding(.bottom, 12)
+                    .background(palette.surface)
+
+                Rectangle()
+                    .fill(palette.outline)
+                    .frame(height: 0.5)
+            }
         }
     }
 
@@ -529,6 +608,18 @@ public struct TransactionsView: View {
                 .minimumScaleFactor(0.6)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, palette.isLiquidGlass ? 10 : 0)
+        .padding(.vertical, palette.isLiquidGlass ? 8 : 0)
+        .background {
+            if palette.isLiquidGlass {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(palette.isDark ? Color.white.opacity(0.07) : Color.white.opacity(0.48))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(palette.glassRimGradient, lineWidth: 0.65)
+                    )
+            }
+        }
     }
 
     private var pendingBannerCard: some View {
@@ -555,14 +646,36 @@ public struct TransactionsView: View {
                     .background(
                         Capsule().fill(palette.warningColor.opacity(palette.isDark ? 0.22 : 0.14))
                     )
+                    .overlay(
+                        Capsule().strokeBorder(
+                            palette.isLiquidGlass ? palette.warningColor.opacity(0.35) : Color.clear,
+                            lineWidth: 0.7
+                        )
+                    )
             }
             .buttonStyle(.plain)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(palette.warningColor.opacity(palette.isDark ? 0.12 : 0.08))
+        .background {
+            if palette.isLiquidGlass {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(.ultraThinMaterial)
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(palette.warningColor.opacity(palette.isDark ? 0.16 : 0.10))
+                }
+            } else {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(palette.warningColor.opacity(palette.isDark ? 0.12 : 0.08))
+            }
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(
+                    palette.isLiquidGlass ? palette.warningColor.opacity(0.34) : Color.clear,
+                    lineWidth: 0.85
+                )
         )
     }
 
@@ -637,14 +750,7 @@ public struct TransactionsView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(palette.surface)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .strokeBorder(palette.outline, lineWidth: 0.5)
-                    )
-            )
+            .modifier(SearchBoxContainerModifier(palette: palette))
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 7) {
@@ -660,12 +766,7 @@ public struct TransactionsView: View {
                                 .foregroundColor(selected ? palette.onPrimary : palette.textSecondary)
                                 .padding(.horizontal, 11)
                                 .padding(.vertical, 5)
-                                .background(
-                                    Capsule().fill(selected ? palette.primary : palette.surface)
-                                )
-                                .overlay(
-                                    Capsule().strokeBorder(selected ? Color.clear : palette.outline, lineWidth: 0.5)
-                                )
+                                .modifier(FilterPillContainerModifier(palette: palette, selected: selected))
                         }
                         .buttonStyle(.plain)
                     }
@@ -682,6 +783,14 @@ public struct TransactionsView: View {
                                 .foregroundColor(palette.primary)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 5)
+                                .background {
+                                    if palette.isLiquidGlass {
+                                        Capsule(style: .continuous)
+                                            .fill(.ultraThinMaterial)
+                                            .overlay(Capsule().fill(palette.accentSoftFill.opacity(0.5)))
+                                            .overlay(Capsule().strokeBorder(palette.primary.opacity(0.28), lineWidth: 0.7))
+                                    }
+                                }
                         }
                         .buttonStyle(.plain)
                     }
@@ -692,9 +801,19 @@ public struct TransactionsView: View {
 
     private var minimalEmptyState: some View {
         VStack(spacing: 12) {
-            Image(systemName: "tray")
-                .font(.system(size: 26, weight: .regular))
-                .foregroundColor(palette.textTertiary)
+            ZStack {
+                if palette.isLiquidGlass {
+                    Circle()
+                        .fill(.ultraThinMaterial)
+                        .overlay(Circle().fill(palette.accentSoftFill.opacity(0.52)))
+                        .overlay(Circle().strokeBorder(palette.glassRimGradient, lineWidth: 0.95))
+                        .frame(width: 58, height: 58)
+                        .shadow(color: palette.glassShadowColor, radius: 10, x: 0, y: 4)
+                }
+                Image(systemName: "tray")
+                    .font(.system(size: palette.isLiquidGlass ? 22 : 26, weight: palette.isLiquidGlass ? .semibold : .regular))
+                    .foregroundColor(palette.isLiquidGlass ? palette.primary : palette.textTertiary)
+            }
             Text(hasActiveFilter ? "无匹配账单" : "暂无账单")
                 .font(.subheadline.weight(.medium))
                 .foregroundColor(palette.textSecondary)
@@ -714,7 +833,7 @@ public struct TransactionsView: View {
                     .foregroundColor(palette.onPrimary)
                     .padding(.horizontal, 18)
                     .padding(.vertical, 8)
-                    .background(Capsule().fill(palette.primary))
+                    .yubraeGlassPill(palette: palette, selected: true)
             }
             .buttonStyle(.plain)
             .padding(.top, 2)
@@ -884,5 +1003,43 @@ public struct TransactionsView: View {
         if txBase == target { return frozenBase }
         let rate = store.getRate(from: txBase, to: target).rateMicros
         return MoneyAmount.convert(amountMicros: frozenBase, rateMicros: rate)
+    }
+}
+
+private struct SearchBoxContainerModifier: ViewModifier {
+    let palette: YubraePalette
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content.yubraeGlassInputStyle(palette: palette, cornerRadius: 12)
+        } else {
+            content.background(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(palette.surface)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .strokeBorder(palette.outline, lineWidth: 0.5)
+                    )
+            )
+        }
+    }
+}
+
+private struct FilterPillContainerModifier: ViewModifier {
+    let palette: YubraePalette
+    let selected: Bool
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content.yubraeGlassPill(palette: palette, selected: selected)
+        } else {
+            content
+                .background(
+                    Capsule().fill(selected ? palette.primary : palette.surface)
+                )
+                .overlay(
+                    Capsule().strokeBorder(selected ? Color.clear : palette.outline, lineWidth: 0.5)
+                )
+        }
     }
 }

@@ -40,6 +40,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -170,6 +171,7 @@ internal fun CollapsibleSearchFilterBar(
             },
             singleLine = true,
             shape = SearchFieldShape,
+            colors = txGlassOutlinedTextFieldColors(),
             modifier = Modifier.fillMaxWidth()
         )
 
@@ -178,9 +180,12 @@ internal fun CollapsibleSearchFilterBar(
             verticalAlignment = Alignment.CenterVertically
         ) {
             item(key = "advanced_filter_toggle", contentType = "filter_chip") {
+                val advancedSelected = showAdvancedFilters || advancedFilterCount > 0
                 FilterChip(
-                    selected = showAdvancedFilters || advancedFilterCount > 0,
+                    selected = advancedSelected,
                     onClick = onToggleAdvancedFilters,
+                    colors = txGlassFilterChipColors(),
+                    border = txGlassFilterChipBorder(advancedSelected),
                     leadingIcon = {
                         Icon(Icons.Rounded.FilterList, null, modifier = Modifier.size(16.dp))
                     },
@@ -202,6 +207,8 @@ internal fun CollapsibleSearchFilterBar(
                     FilterChip(
                         selected = false,
                         onClick = onClearAllFilters,
+                        colors = txGlassFilterChipColors(),
+                        border = txGlassFilterChipBorder(false),
                         leadingIcon = {
                             Icon(Icons.Rounded.Close, null, modifier = Modifier.size(15.dp))
                         },
@@ -212,9 +219,12 @@ internal fun CollapsibleSearchFilterBar(
 
             item(key = "currency_filter", contentType = "dropdown_filter_chip") {
                 Box {
+                    val currencySelected = filters.currencyFilter != "ALL"
                     FilterChip(
-                        selected = filters.currencyFilter != "ALL",
+                        selected = currencySelected,
                         onClick = { showCurrencyFilterMenu = true },
+                        colors = txGlassFilterChipColors(),
+                        border = txGlassFilterChipBorder(currencySelected),
                         leadingIcon = {
                             Icon(Icons.Rounded.CurrencyExchange, null, modifier = Modifier.size(16.dp))
                         },
@@ -231,7 +241,9 @@ internal fun CollapsibleSearchFilterBar(
                     )
                     DropdownMenu(
                         expanded = showCurrencyFilterMenu,
-                        onDismissRequest = { showCurrencyFilterMenu = false }
+                        onDismissRequest = { showCurrencyFilterMenu = false },
+                        containerColor = txGlassDropdownContainerColor(),
+                        border = txGlassDropdownBorder()
                     ) {
                         DropdownMenuItem(
                             text = { Text("全部币种") },
@@ -257,9 +269,12 @@ internal fun CollapsibleSearchFilterBar(
             item(key = "account_filter", contentType = "dropdown_filter_chip") {
                 Box {
                     val selectedAcctName = accountMap[filters.accountIdFilter]?.name ?: "全部账户"
+                    val accountSelected = filters.accountIdFilter != null
                     FilterChip(
-                        selected = filters.accountIdFilter != null,
+                        selected = accountSelected,
                         onClick = { showAccountFilterMenu = true },
+                        colors = txGlassFilterChipColors(),
+                        border = txGlassFilterChipBorder(accountSelected),
                         leadingIcon = {
                             Icon(Icons.Rounded.AccountBalanceWallet, null, modifier = Modifier.size(16.dp))
                         },
@@ -270,7 +285,9 @@ internal fun CollapsibleSearchFilterBar(
                     )
                     DropdownMenu(
                         expanded = showAccountFilterMenu,
-                        onDismissRequest = { showAccountFilterMenu = false }
+                        onDismissRequest = { showAccountFilterMenu = false },
+                        containerColor = txGlassDropdownContainerColor(),
+                        border = txGlassDropdownBorder()
                     ) {
                         DropdownMenuItem(
                             text = { Text("全部账户") },
@@ -299,9 +316,12 @@ internal fun CollapsibleSearchFilterBar(
                     } else {
                         KairoFormats.channelLabel(filters.channelFilter)
                     }
+                    val channelSelected = filters.channelFilter != "ALL"
                     FilterChip(
-                        selected = filters.channelFilter != "ALL",
+                        selected = channelSelected,
                         onClick = { showChannelFilterMenu = true },
+                        colors = txGlassFilterChipColors(),
+                        border = txGlassFilterChipBorder(channelSelected),
                         leadingIcon = {
                             Icon(Icons.Rounded.Tune, null, modifier = Modifier.size(16.dp))
                         },
@@ -312,7 +332,9 @@ internal fun CollapsibleSearchFilterBar(
                     )
                     DropdownMenu(
                         expanded = showChannelFilterMenu,
-                        onDismissRequest = { showChannelFilterMenu = false }
+                        onDismissRequest = { showChannelFilterMenu = false },
+                        containerColor = txGlassDropdownContainerColor(),
+                        border = txGlassDropdownBorder()
                     ) {
                         DropdownMenuItem(
                             text = { Text("全部来源") },
@@ -365,6 +387,8 @@ internal fun MonthlyCalendarCard(
     modifier: Modifier = Modifier
 ) {
     val semantic = KairoTheme.semantic
+    val glass = semantic.glass
+    val isGlass = semantic.isLiquidGlass && glass != null
     val today = remember { LocalDate.now() }
     val dayGroupMap = remember(monthDays) { monthDays.associateBy { it.date } }
     val maxDayExpense = remember(monthDays) {
@@ -434,14 +458,18 @@ internal fun MonthlyCalendarCard(
                                 0f
                             }
                             val cellBg = when {
-                                isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+                                isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(
+                                    alpha = if (isGlass && glass!!.isDark) 0.64f else 0.74f
+                                )
                                 exp > 0L -> semantic.expense.copy(alpha = heatAlpha)
-                                inc > 0L -> semantic.income.copy(alpha = 0.08f)
+                                inc > 0L -> semantic.income.copy(alpha = if (isGlass) 0.11f else 0.08f)
+                                isGlass -> glass!!.chipFill.copy(alpha = if (glass.isDark) 0.45f else 0.55f)
                                 else -> MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.55f)
                             }
                             val cellBorder = when {
                                 isSelected -> BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
                                 isToday -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
+                                isGlass -> BorderStroke(0.5.dp, glass!!.hairline)
                                 else -> null
                             }
 
@@ -551,6 +579,10 @@ internal fun AdvancedFilterPanel(
         if (activeParentId != null) categories.filter { it.parentId == activeParentId } else emptyList()
     }
 
+    val semantic = KairoTheme.semantic
+    val glass = semantic.glass
+    val isGlass = semantic.isLiquidGlass && glass != null
+
     YimuCard(
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         cornerRadius = 14.dp
@@ -580,18 +612,24 @@ internal fun AdvancedFilterPanel(
 
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 item(key = "cat_all", contentType = "cat_chip") {
+                    val allCatSelected = selectedCategoryId == null
                     FilterChip(
-                        selected = selectedCategoryId == null,
+                        selected = allCatSelected,
                         onClick = { onSelectCategory(null) },
+                        colors = txGlassFilterChipColors(),
+                        border = txGlassFilterChipBorder(allCatSelected),
                         label = { Text("全部") }
                     )
                 }
                 items(parentCategories, key = { it.id }, contentType = { "cat_chip" }) { cat ->
+                    val parentSelected = activeParentId == cat.id
                     FilterChip(
-                        selected = activeParentId == cat.id,
+                        selected = parentSelected,
                         onClick = {
                             onSelectCategory(if (selectedCategoryId == cat.id) null else cat.id)
                         },
+                        colors = txGlassFilterChipColors(),
+                        border = txGlassFilterChipBorder(parentSelected),
                         leadingIcon = {
                             Icon(
                                 imageVector = KairoIcons.iconFor(cat.icon),
@@ -611,11 +649,14 @@ internal fun AdvancedFilterPanel(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     subCategories.forEach { sub ->
+                        val subSelected = selectedCategoryId == sub.id
                         FilterChip(
-                            selected = selectedCategoryId == sub.id,
+                            selected = subSelected,
                             onClick = {
                                 onSelectCategory(if (selectedCategoryId == sub.id) activeParentId else sub.id)
                             },
+                            colors = txGlassFilterChipColors(),
+                            border = txGlassFilterChipBorder(subSelected),
                             label = { Text(sub.name, style = MaterialTheme.typography.labelSmall) }
                         )
                     }
@@ -648,13 +689,17 @@ internal fun AdvancedFilterPanel(
                             .clip(TagAllPillShape)
                             .clickable { onSelectTag(null) },
                         shape = TagAllPillShape,
-                        color = if (allSelected) {
-                            primaryColor.copy(alpha = 0.16f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
+                        color = when {
+                            allSelected -> primaryColor.copy(alpha = if (isGlass) 0.20f else 0.16f)
+                            isGlass -> glass!!.chipFill
+                            else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
                         },
                         contentColor = if (allSelected) primaryColor else MaterialTheme.colorScheme.onSurface,
-                        border = if (allSelected) BorderStroke(1.dp, primaryColor.copy(alpha = 0.85f)) else null
+                        border = when {
+                            allSelected -> BorderStroke(1.dp, primaryColor.copy(alpha = 0.85f))
+                            isGlass -> BorderStroke(0.6.dp, glass!!.rimMid)
+                            else -> null
+                        }
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -700,9 +745,12 @@ internal fun AdvancedFilterPanel(
             )
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(ReimburseFilterOptions, key = { it.first }, contentType = { "reimburse_chip" }) { (code, label) ->
+                    val reimburseSelected = selectedReimburseStatus == code
                     FilterChip(
-                        selected = selectedReimburseStatus == code,
+                        selected = reimburseSelected,
                         onClick = { onSelectReimburseStatus(code) },
+                        colors = txGlassFilterChipColors(),
+                        border = txGlassFilterChipBorder(reimburseSelected),
                         label = { Text(label) }
                     )
                 }
@@ -723,6 +771,8 @@ internal fun AdvancedFilterPanel(
                     onValueChange = { onAmountRangeChange(it, maxAmountText) },
                     placeholder = { Text("最低") },
                     singleLine = true,
+                    shape = if (isGlass) SearchFieldShape else OutlinedTextFieldDefaults.shape,
+                    colors = txGlassOutlinedTextFieldColors(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     textStyle = MaterialTheme.typography.bodyMedium.tabular(),
                     modifier = Modifier.weight(1f)
@@ -733,6 +783,8 @@ internal fun AdvancedFilterPanel(
                     onValueChange = { onAmountRangeChange(minAmountText, it) },
                     placeholder = { Text("最高") },
                     singleLine = true,
+                    shape = if (isGlass) SearchFieldShape else OutlinedTextFieldDefaults.shape,
+                    colors = txGlassOutlinedTextFieldColors(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     textStyle = MaterialTheme.typography.bodyMedium.tabular(),
                     modifier = Modifier.weight(1f)

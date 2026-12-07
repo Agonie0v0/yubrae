@@ -44,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
@@ -56,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yubrae.app.core.model.MoneyAmount
 import com.yubrae.app.ui.theme.KairoTheme
+import com.yubrae.app.ui.theme.liquidGlassPill
 import com.yubrae.app.ui.theme.tabular
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -521,10 +523,11 @@ fun WeekPickerDialog(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Surface(
+            GlassAdaptiveSurface(
                 shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                tintColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                fallbackColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                fallbackBorder = BorderStroke(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -585,21 +588,34 @@ fun WeekPickerDialog(
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                val isGlass = KairoTheme.semantic.isLiquidGlass
+                val glass = KairoTheme.semantic.glass
                 weeksInGrid.forEach { weekDates ->
                     val isSelectedWeek = weekDates.first() == selectedWeekBounds.first
                     Surface(
                         shape = CircleShape,
-                        color = if (isSelectedWeek) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            Color.Transparent
+                        color = when {
+                            isGlass -> Color.Transparent
+                            isSelectedWeek -> MaterialTheme.colorScheme.primaryContainer
+                            else -> Color.Transparent
                         },
-                        border = if (isSelectedWeek) {
-                            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
-                        } else {
-                            null
+                        border = when {
+                            isGlass -> null
+                            isSelectedWeek -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+                            else -> null
                         },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (isGlass && isSelectedWeek) {
+                                    Modifier.liquidGlassPill(
+                                        selected = true,
+                                        accentTint = MaterialTheme.colorScheme.primary
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
                     ) {
                         Row(
                             modifier = Modifier
@@ -612,6 +628,7 @@ fun WeekPickerDialog(
                                 val isSelectedDay = date == selectedDate
                                 val isToday = date == today
                                 val textColor = when {
+                                    isSelectedDay && isGlass -> Color.White
                                     isSelectedDay -> MaterialTheme.colorScheme.onPrimary
                                     isSelectedWeek && isInDisplayMonth -> MaterialTheme.colorScheme.onPrimaryContainer
                                     isSelectedWeek -> MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.55f)
@@ -628,6 +645,9 @@ fun WeekPickerDialog(
                                         .clip(CircleShape)
                                         .then(
                                             when {
+                                                isSelectedDay && isGlass && glass != null -> Modifier
+                                                    .background(Brush.linearGradient(glass.fabGradient))
+                                                    .border(0.85.dp, glass.rimTopStart, CircleShape)
                                                 isSelectedDay -> Modifier.background(MaterialTheme.colorScheme.primary)
                                                 isToday && !isSelectedWeek -> Modifier.border(
                                                     width = 1.dp,
@@ -735,10 +755,11 @@ fun YubraeCalendarDatePickerDialog(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Surface(
+            GlassAdaptiveSurface(
                 shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                tintColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                fallbackColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                fallbackBorder = BorderStroke(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -801,6 +822,8 @@ fun YubraeCalendarDatePickerDialog(
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                val isGlass = KairoTheme.semantic.isLiquidGlass
+                val glass = KairoTheme.semantic.glass
                 weeksInGrid.forEach { weekDates ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -811,6 +834,7 @@ fun YubraeCalendarDatePickerDialog(
                             val isSelected = date == selectedDate
                             val isToday = date == today
                             val textColor = when {
+                                isSelected && isGlass -> Color.White
                                 isSelected -> MaterialTheme.colorScheme.onPrimary
                                 isToday -> MaterialTheme.colorScheme.primary.copy(
                                     alpha = if (isInDisplayMonth) 1f else 0.6f
@@ -831,6 +855,9 @@ fun YubraeCalendarDatePickerDialog(
                                         .clip(CircleShape)
                                         .then(
                                             when {
+                                                isSelected && isGlass && glass != null -> Modifier
+                                                    .background(Brush.linearGradient(glass.fabGradient))
+                                                    .border(0.85.dp, glass.rimTopStart, CircleShape)
                                                 isSelected -> Modifier.background(MaterialTheme.colorScheme.primary)
                                                 isToday -> Modifier.border(
                                                     width = 1.dp,
@@ -976,10 +1003,10 @@ fun MonthSummaryDetailDialog(
             )
 
             if (foreignCurrencySummaries.isNotEmpty()) {
-                Surface(
+                GlassAdaptiveSurface(
                     shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                    fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    fallbackBorder = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -1054,10 +1081,11 @@ private fun SummaryDetailMetricCard(
     amountText: String,
     valueColor: Color
 ) {
-    Surface(
+    GlassAdaptiveSurface(
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+        elevated = true,
+        fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        fallbackBorder = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -1113,19 +1141,11 @@ private fun PeriodHeaderNavBar(
             )
         }
 
-        Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-            modifier = Modifier
-                .clip(CircleShape)
-                .then(
-                    if (onTitleClick != null) {
-                        Modifier.clickable(onClick = onTitleClick)
-                    } else {
-                        Modifier
-                    }
-                )
+        GlassAdaptivePill(
+            selected = false,
+            fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            fallbackBorder = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+            onClick = onTitleClick
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -1170,12 +1190,16 @@ private fun PeriodGridCell(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val semantic = KairoTheme.semantic
+    val isGlass = semantic.isLiquidGlass
+    val glass = semantic.glass
     val containerColor = when {
         selected -> MaterialTheme.colorScheme.primary
         highlighted -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
         else -> MaterialTheme.colorScheme.surfaceContainerLow
     }
     val contentColor = when {
+        selected && isGlass -> Color.White
         selected -> MaterialTheme.colorScheme.onPrimary
         highlighted -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.onSurface
@@ -1186,14 +1210,64 @@ private fun PeriodGridCell(
         else -> BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
     }
 
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = containerColor,
-        border = border,
-        modifier = modifier
-            .height(50.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
+    val cellShape = RoundedCornerShape(14.dp)
+    if (isGlass && selected && glass != null) {
+        val rimBrush = Brush.linearGradient(
+            listOf(
+                Color.White.copy(alpha = if (glass.isDark) 0.50f else 0.85f),
+                glass.rimMid,
+                Color.White.copy(alpha = 0.30f)
+            )
+        )
+        Box(
+            modifier = modifier
+                .height(50.dp)
+                .clip(cellShape)
+                .background(Brush.linearGradient(glass.fabGradient))
+                .border(BorderStroke(0.95.dp, rimBrush), cellShape)
+                .clickable(onClick = onClick)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.Center)
+                    .padding(horizontal = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = primaryLabel,
+                    style = MaterialTheme.typography.titleSmall.tabular(),
+                    fontWeight = FontWeight.Bold,
+                    color = contentColor,
+                    maxLines = 1
+                )
+                if (secondaryLabel != null) {
+                    Text(
+                        text = secondaryLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 9.5.sp,
+                            lineHeight = 12.sp
+                        ),
+                        fontWeight = FontWeight.SemiBold,
+                        color = contentColor.copy(alpha = 0.88f),
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    GlassAdaptiveSurface(
+        shape = cellShape,
+        elevated = highlighted,
+        tintColor = if (highlighted) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f) else null,
+        fallbackColor = containerColor,
+        fallbackBorder = border,
+        contentColor = contentColor,
+        onClick = onClick,
+        modifier = modifier.height(50.dp)
     ) {
         Column(
             modifier = Modifier

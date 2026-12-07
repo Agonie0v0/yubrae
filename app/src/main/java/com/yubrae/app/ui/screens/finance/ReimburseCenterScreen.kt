@@ -2,6 +2,7 @@ package com.yubrae.app.ui.screens.finance
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -63,6 +64,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -76,12 +78,19 @@ import com.yubrae.app.data.db.TransactionEntity
 import com.yubrae.app.ui.components.CategoryIconBadge
 import com.yubrae.app.ui.components.CompactHairlineDivider
 import com.yubrae.app.ui.components.EmptyStateCard
+import com.yubrae.app.ui.components.GlassAdaptivePill
+import com.yubrae.app.ui.components.GlassAdaptiveSurface
 import com.yubrae.app.ui.components.KairoFormats
 import com.yubrae.app.ui.components.LocalPrivacyMasked
 import com.yubrae.app.ui.components.YimuCard
 import com.yubrae.app.ui.components.YubraeDialog
 import com.yubrae.app.ui.components.formatPrivacyAmount
+import com.yubrae.app.ui.components.kairoFilterChipBorder
+import com.yubrae.app.ui.components.kairoFilterChipColors
+import com.yubrae.app.ui.components.kairoOutlinedTextFieldColors
+import com.yubrae.app.ui.components.rememberLiquidGlassTopAppBarScrollBehavior
 import com.yubrae.app.ui.theme.KairoTheme
+import com.yubrae.app.ui.theme.liquidGlassTopAppBarColors
 import com.yubrae.app.ui.theme.tabular
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -137,8 +146,16 @@ fun ReimburseCenterScreen(
     }
 
     val allSelected = pendingList.isNotEmpty() && validSelectedIds.size == pendingList.size
+    val glass = KairoTheme.semantic.glass
+    val topBarScrollBehavior = rememberLiquidGlassTopAppBarScrollBehavior()
 
     Scaffold(
+        modifier = if (topBarScrollBehavior != null) {
+            Modifier.nestedScroll(topBarScrollBehavior.nestedScrollConnection)
+        } else {
+            Modifier
+        },
+        containerColor = KairoTheme.screenContainerColor,
         topBar = {
             TopAppBar(
                 title = { Text("报销中心") },
@@ -161,19 +178,38 @@ fun ReimburseCenterScreen(
                             Text(if (allSelected) "取消全选" else "全选")
                         }
                     }
-                }
+                },
+                colors = liquidGlassTopAppBarColors(),
+                scrollBehavior = topBarScrollBehavior
             )
         },
         bottomBar = {
             if (selectedTab == 0 && pendingList.isNotEmpty()) {
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                    tonalElevation = 2.dp,
-                    shadowElevation = 4.dp,
+                    color = if (glass != null) glass.dockFill else MaterialTheme.colorScheme.surfaceContainerLowest,
+                    tonalElevation = if (glass != null) 0.dp else 2.dp,
+                    shadowElevation = if (glass != null) 0.dp else 4.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.navigationBarsPadding()) {
-                        CompactHairlineDivider(startIndent = 0.dp)
+                        if (glass != null) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(0.85.dp)
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            listOf(
+                                                glass.dockRim.copy(alpha = 0.35f),
+                                                glass.dockRim,
+                                                glass.dockRim.copy(alpha = 0.35f)
+                                            )
+                                        )
+                                    )
+                            )
+                        } else {
+                            CompactHairlineDivider(startIndent = 0.dp)
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -423,19 +459,50 @@ private fun ReimburseSummaryHeroCard(
 ) {
     val semantic = KairoTheme.semantic
     val gradientColors = semantic.heroGradient
+    val glass = semantic.glass
     val titleColor = semantic.heroOnSurface
     val borderColor = semantic.heroBorder
     val pillBg = semantic.heroPillBg
+    val heroBorder = if (glass != null) {
+        BorderStroke(
+            0.85.dp,
+            Brush.linearGradient(
+                listOf(
+                    glass.rimTopStart.copy(alpha = 0.72f),
+                    glass.rimMid.copy(alpha = 0.45f),
+                    glass.rimBottomEnd.copy(alpha = 0.85f)
+                )
+            )
+        )
+    } else {
+        BorderStroke(0.5.dp, borderColor)
+    }
+    val heroSheenModifier = if (glass != null) {
+        Modifier.background(
+            Brush.linearGradient(
+                colors = listOf(
+                    glass.cardSpecularTop.copy(alpha = if (glass.isDark) 0.14f else 0.28f),
+                    Color.Transparent,
+                    glass.cardSpecularBottom.copy(alpha = if (glass.isDark) 0.10f else 0.22f)
+                ),
+                start = Offset.Zero,
+                end = Offset(900f, 520f)
+            )
+        )
+    } else {
+        Modifier
+    }
 
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = Color.Transparent,
-        border = BorderStroke(0.5.dp, borderColor),
+        border = heroBorder,
         modifier = Modifier.fillMaxWidth()
     ) {
         Box(
             modifier = Modifier
                 .background(Brush.linearGradient(gradientColors))
+                .then(heroSheenModifier)
                 .padding(horizontal = 14.dp, vertical = 12.dp)
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -481,7 +548,7 @@ private fun ReimburseSummaryHeroCard(
                             .padding(horizontal = 10.dp)
                             .width(0.5.dp)
                             .height(26.dp)
-                            .background(borderColor)
+                            .background(glass?.hairline ?: borderColor)
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -510,17 +577,47 @@ private fun ReimburseSummaryHeroCard(
                         .fillMaxWidth()
                         .clip(CircleShape)
                         .background(pillBg)
+                        .then(
+                            if (glass != null) {
+                                Modifier.border(0.75.dp, glass.rimMid.copy(alpha = 0.6f), CircleShape)
+                            } else {
+                                Modifier
+                            }
+                        )
                         .padding(2.5.dp),
                     horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     val tabs = listOf("待报销 ($pendingCount)", "已报销 ($reimbursedCount)")
                     tabs.forEachIndexed { idx, label ->
                         val active = selectedTab == idx
+                        val activeGlassBrush = if (active && glass != null) {
+                            Brush.linearGradient(glass.fabGradient)
+                        } else {
+                            null
+                        }
                         Surface(
                             shape = CircleShape,
-                            color = if (active) MaterialTheme.colorScheme.primary else Color.Transparent,
+                            color = when {
+                                activeGlassBrush != null -> Color.Transparent
+                                active -> MaterialTheme.colorScheme.primary
+                                else -> Color.Transparent
+                            },
                             modifier = Modifier
                                 .weight(1f)
+                                .clip(CircleShape)
+                                .then(
+                                    if (activeGlassBrush != null && glass != null) {
+                                        Modifier
+                                            .background(activeGlassBrush, CircleShape)
+                                            .border(
+                                                0.85.dp,
+                                                glass.rimTopStart.copy(alpha = 0.78f),
+                                                CircleShape
+                                            )
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                                 .clickable { onSelectTab(idx) }
                         ) {
                             Box(
@@ -554,19 +651,45 @@ private fun GroupedListRowContainer(
         return
     }
 
+    val semantic = KairoTheme.semantic
+    val glass = semantic.glass
     val shape = when {
         isFirst -> RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)
         isLast -> RoundedCornerShape(bottomStart = 14.dp, bottomEnd = 14.dp)
         else -> RectangleShape
     }
-    val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.32f)
+    val borderColor = if (glass != null) {
+        glass.rimMid
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.32f)
+    }
+    val rowBgModifier = if (glass != null) {
+        Modifier
+            .background(glass.cardFill)
+            .then(
+                if (isFirst) {
+                    Modifier.background(
+                        Brush.verticalGradient(
+                            listOf(
+                                glass.cardSpecularTop.copy(alpha = if (glass.isDark) 0.14f else 0.24f),
+                                Color.Transparent
+                            )
+                        )
+                    )
+                } else {
+                    Modifier
+                }
+            )
+    } else {
+        Modifier.background(MaterialTheme.colorScheme.surfaceContainerLowest)
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+            .then(rowBgModifier)
             .drawBehind {
-                val strokeW = 0.5.dp.toPx()
+                val strokeW = (if (glass != null) 0.85.dp else 0.5.dp).toPx()
                 val half = strokeW / 2f
                 val r = 14.dp.toPx() - half
                 val w = size.width
@@ -697,12 +820,9 @@ private fun PendingReimburseRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .clickable(onClick = onMarkStatusNone)
+            GlassAdaptivePill(
+                fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                onClick = onMarkStatusNone
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
@@ -813,9 +933,9 @@ private fun ReimbursedRow(
         }
 
         if (transaction.reimbursedTxId != null) {
-            Surface(
+            GlassAdaptiveSurface(
                 shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 44.dp)
@@ -958,16 +1078,19 @@ private fun SettleReimburseDialog(
                             onClick = { targetAccountId = acc.id },
                             label = {
                                 Text("${acc.name} (${acc.currencyCode})")
-                            }
+                            },
+                            colors = kairoFilterChipColors(),
+                            border = kairoFilterChipBorder(selected = selected)
                         )
                     }
                 }
             }
 
             if (selectedAccount != null) {
-                Surface(
+                GlassAdaptiveSurface(
                     shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                    fallbackColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -1002,6 +1125,7 @@ private fun SettleReimburseDialog(
                 label = { Text("备注") },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
+                colors = kairoOutlinedTextFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
 

@@ -44,6 +44,8 @@ public extension Color {
 public struct YubraePalette {
     public let style: ThemeStyle
     public let isDark: Bool
+    public let isOledPureBlack: Bool
+    public let isLiquidGlass: Bool
     public let primary: Color
     public let onPrimary: Color
     public let primaryContainer: Color
@@ -61,6 +63,18 @@ public struct YubraePalette {
     public let warningColor: Color
     public let dangerColor: Color
     public let heroGradient: LinearGradient
+    public let ambientColors: [Color]
+    public let glassTint: Color
+    public let glassElevatedTint: Color
+    public let glassHighlight: Color
+    public let glassBorderTop: Color
+    public let glassBorderBottom: Color
+    public let glassRimGradient: LinearGradient
+    public let glassShadowColor: Color
+    public let dockGradientColors: [Color]
+    public let dockActivePillFill: Color
+    public let heroBorder: Color
+    public let heroPillFill: Color
 
     public var accentSoftFill: Color {
         isDark ? primary.opacity(0.22) : primaryContainer
@@ -79,11 +93,15 @@ public enum YubraeTheme {
     public static func palette(for settings: AppSettings, colorScheme: ColorScheme) -> YubraePalette {
         let style = ThemeStyle.from(settings.themeStyle)
         let isDark = colorScheme == .dark
+        let isOledPureBlack = isDark && settings.oledPureBlack
+        let isLiquidGlass = style == .liquidGlass
         let basePrimary = Color(argbHex: style.primaryColorHex)
         let baseContainer = Color(argbHex: style.containerColorHex)
 
         let primary: Color
-        if isDark && style == .obsidianMono {
+        if isLiquidGlass {
+            primary = isDark ? Color(argbHex: 0xFF3FA0FF) : basePrimary
+        } else if isDark && style == .obsidianMono {
             primary = Color(argbHex: 0xFFE5E7EB)
         } else if isDark {
             primary = lightenedColor(fromARGBHex: style.primaryColorHex, factor: 0.20)
@@ -99,14 +117,33 @@ public enum YubraeTheme {
 
         let onPrimaryContainer: Color = isDark
             ? Color.white.opacity(0.95)
-            : Color(argbHex: style.primaryColorHex)
+            : (isLiquidGlass ? Color(argbHex: 0xFF0552B5) : Color(argbHex: style.primaryColorHex))
 
         let background: Color
         let surface: Color
         let surfaceSecondary: Color
         let outline: Color
 
-        if isDark {
+        if isLiquidGlass {
+            if isDark {
+                if isOledPureBlack {
+                    background = .black
+                    surface = Color(argbHex: 0xFF0B111A).opacity(0.84)
+                    surfaceSecondary = Color(argbHex: 0xFF131B26).opacity(0.82)
+                    outline = Color(argbHex: 0xFF82C4FF).opacity(0.20)
+                } else {
+                    background = Color(argbHex: 0xFF071324)
+                    surface = Color(argbHex: 0xFF10223A).opacity(0.70)
+                    surfaceSecondary = Color(argbHex: 0xFF19304E).opacity(0.64)
+                    outline = Color(argbHex: 0xFF82C4FF).opacity(0.24)
+                }
+            } else {
+                background = lightBackground(for: style)
+                surface = Color.white.opacity(0.74)
+                surfaceSecondary = Color(argbHex: 0xFFE6F1FC).opacity(0.76)
+                outline = Color(argbHex: 0xFFC5DFF8).opacity(0.82)
+            }
+        } else if isDark {
             if settings.oledPureBlack {
                 background = .black
                 surface = Color(argbHex: 0xFF101316)
@@ -125,9 +162,18 @@ public enum YubraeTheme {
             outline = Color(argbHex: 0xFFE3EAE7)
         }
 
-        let textPrimary = isDark ? Color(argbHex: 0xFFF2F6F4) : Color(argbHex: 0xFF17211D)
-        let textSecondary = isDark ? Color(argbHex: 0xFF9EB0A8) : Color(argbHex: 0xFF5D6F67)
-        let textTertiary = isDark ? Color(argbHex: 0xFF6E8078) : Color(argbHex: 0xFF8EA098)
+        let textPrimary: Color
+        let textSecondary: Color
+        let textTertiary: Color
+        if isLiquidGlass {
+            textPrimary = isDark ? Color(argbHex: 0xFFF1F7FF) : Color(argbHex: 0xFF0F1B2D)
+            textSecondary = isDark ? Color(argbHex: 0xFF9EB7D4) : Color(argbHex: 0xFF4A5F7A)
+            textTertiary = isDark ? Color(argbHex: 0xFF6883A3) : Color(argbHex: 0xFF7B90AA)
+        } else {
+            textPrimary = isDark ? Color(argbHex: 0xFFF2F6F4) : Color(argbHex: 0xFF17211D)
+            textSecondary = isDark ? Color(argbHex: 0xFF9EB0A8) : Color(argbHex: 0xFF5D6F67)
+            textTertiary = isDark ? Color(argbHex: 0xFF6E8078) : Color(argbHex: 0xFF8EA098)
+        }
 
         let redTone = isDark ? Color(argbHex: 0xFFF87171) : Color(argbHex: 0xFFD9383A)
         let greenTone = isDark ? Color(argbHex: 0xFF34D399) : Color(argbHex: 0xFF1E9E6B)
@@ -138,7 +184,18 @@ public enum YubraeTheme {
         let dangerColor = redTone
 
         let gradientColors: [Color]
-        if isDark {
+        if isLiquidGlass {
+            if isDark {
+                gradientColors = isOledPureBlack
+                    ? [Color(argbHex: 0xFF0D3259).opacity(0.92), Color(argbHex: 0xFF071526).opacity(0.96)]
+                    : [Color(argbHex: 0xFF11528C).opacity(0.90), Color(argbHex: 0xFF092D55).opacity(0.94)]
+            } else {
+                gradientColors = [
+                    Color(argbHex: 0xFF1882FF).opacity(0.92),
+                    Color(argbHex: 0xFF0B5CD6).opacity(0.94)
+                ]
+            }
+        } else if isDark {
             gradientColors = [
                 Color(argbHex: style.primaryColorHex).opacity(0.82),
                 Color(argbHex: 0xFF12231D)
@@ -150,9 +207,96 @@ public enum YubraeTheme {
             ]
         }
 
+        let ambientColors: [Color]
+        let glassTint: Color
+        let glassElevatedTint: Color
+        let glassHighlight: Color
+        let glassBorderTop: Color
+        let glassBorderMid: Color
+        let glassBorderBottom: Color
+        let glassShadowColor: Color
+        let dockGradientColors: [Color]
+        let dockActivePillFill: Color
+        let heroBorder: Color
+        let heroPillFill: Color
+
+        if isLiquidGlass {
+            if isDark {
+                if isOledPureBlack {
+                    ambientColors = [Color.black, Color(argbHex: 0xFF040911), Color.black]
+                    glassTint = Color(argbHex: 0xFF090E16).opacity(0.64)
+                    glassElevatedTint = Color(argbHex: 0xFF101824).opacity(0.76)
+                    glassHighlight = Color(argbHex: 0xFF9AD4FF).opacity(0.24)
+                    glassBorderTop = Color(argbHex: 0xFFB0E2FF).opacity(0.28)
+                    glassBorderMid = Color(argbHex: 0xFF5FA8F5).opacity(0.13)
+                    glassBorderBottom = Color(argbHex: 0xFF28486B).opacity(0.10)
+                    glassShadowColor = Color(argbHex: 0xFF0A7AFF).opacity(0.12)
+                    dockGradientColors = [Color(argbHex: 0xFF0F1620).opacity(0.78), Color(argbHex: 0xFF06090E).opacity(0.74)]
+                    dockActivePillFill = Color(argbHex: 0xFF4CA8FF).opacity(0.22)
+                } else {
+                    ambientColors = [
+                        Color(argbHex: 0xFF06111F),
+                        Color(argbHex: 0xFF0C223D),
+                        Color(argbHex: 0xFF0A2C42),
+                        Color(argbHex: 0xFF111936)
+                    ]
+                    glassTint = Color(argbHex: 0xFF10243E).opacity(0.42)
+                    glassElevatedTint = Color(argbHex: 0xFF163152).opacity(0.54)
+                    glassHighlight = Color(argbHex: 0xFFBCE4FF).opacity(0.32)
+                    glassBorderTop = Color(argbHex: 0xFFD6EEFF).opacity(0.40)
+                    glassBorderMid = Color(argbHex: 0xFF6BB5FF).opacity(0.20)
+                    glassBorderBottom = Color(argbHex: 0xFF3B82D6).opacity(0.14)
+                    glassShadowColor = Color.black.opacity(0.44)
+                    dockGradientColors = [Color(argbHex: 0xFF142D4C).opacity(0.62), Color(argbHex: 0xFF0B1C32).opacity(0.50)]
+                    dockActivePillFill = Color(argbHex: 0xFF4CA8FF).opacity(0.24)
+                }
+                heroBorder = Color(argbHex: 0xFF9AD4FF).opacity(0.32)
+                heroPillFill = Color.white.opacity(0.14)
+            } else {
+                ambientColors = [
+                    Color(argbHex: 0xFFEAF3FF),
+                    Color(argbHex: 0xFFD9ECFF),
+                    Color(argbHex: 0xFFE5F6FB),
+                    Color(argbHex: 0xFFECE9FF)
+                ]
+                glassTint = Color.white.opacity(0.46)
+                glassElevatedTint = Color.white.opacity(0.62)
+                glassHighlight = Color.white.opacity(0.88)
+                glassBorderTop = Color.white.opacity(0.92)
+                glassBorderMid = Color(argbHex: 0xFFC4E4FF).opacity(0.54)
+                glassBorderBottom = Color(argbHex: 0xFF7CBFFF).opacity(0.34)
+                glassShadowColor = Color(argbHex: 0xFF1B4F8C).opacity(0.10)
+                dockGradientColors = [Color.white.opacity(0.64), Color(argbHex: 0xFFE6F3FF).opacity(0.44)]
+                dockActivePillFill = Color(argbHex: 0xFF0A7AFF).opacity(0.15)
+                heroBorder = Color.white.opacity(0.58)
+                heroPillFill = Color.white.opacity(0.22)
+            }
+        } else {
+            ambientColors = [background, background]
+            glassTint = surface
+            glassElevatedTint = surface
+            glassHighlight = Color.white.opacity(isDark ? 0.12 : 0.45)
+            glassBorderTop = outline
+            glassBorderMid = outline
+            glassBorderBottom = outline
+            glassShadowColor = Color.black.opacity(isDark ? 0.28 : 0.08)
+            dockGradientColors = [surface.opacity(isDark ? 0.78 : 0.84), surface.opacity(isDark ? 0.78 : 0.84)]
+            dockActivePillFill = isDark ? primary.opacity(0.22) : primaryContainer
+            heroBorder = Color.white.opacity(0.18)
+            heroPillFill = Color.white.opacity(0.16)
+        }
+
+        let glassRimGradient = LinearGradient(
+            colors: [glassBorderTop, glassBorderMid, glassBorderBottom],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+
         return YubraePalette(
             style: style,
             isDark: isDark,
+            isOledPureBlack: isOledPureBlack,
+            isLiquidGlass: isLiquidGlass,
             primary: primary,
             onPrimary: onPrimary,
             primaryContainer: primaryContainer,
@@ -173,7 +317,19 @@ public enum YubraeTheme {
                 colors: gradientColors,
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
-            )
+            ),
+            ambientColors: ambientColors,
+            glassTint: glassTint,
+            glassElevatedTint: glassElevatedTint,
+            glassHighlight: glassHighlight,
+            glassBorderTop: glassBorderTop,
+            glassBorderBottom: glassBorderBottom,
+            glassRimGradient: glassRimGradient,
+            glassShadowColor: glassShadowColor,
+            dockGradientColors: dockGradientColors,
+            dockActivePillFill: dockActivePillFill,
+            heroBorder: heroBorder,
+            heroPillFill: heroPillFill
         )
     }
 
@@ -446,6 +602,7 @@ public enum YubraeTheme {
         case .coralSunset: return Color(argbHex: 0xFFFCF5F3)
         case .obsidianMono: return Color(argbHex: 0xFFF4F5F7)
         case .latteMocha: return Color(argbHex: 0xFFFAF6F2)
+        case .liquidGlass: return Color(argbHex: 0xFFEEF5FD)
         }
     }
 
@@ -472,7 +629,193 @@ public enum YubraeTheme {
     }
 }
 
-// MARK: - Brand Mark & Reusable UI Components
+// MARK: - Brand Mark, Liquid Glass Material System & Reusable UI Components
+
+private struct YubraeFloatingTabBottomInsetKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 0
+}
+
+public extension EnvironmentValues {
+    var yubraeFloatingTabBottomInset: CGFloat {
+        get { self[YubraeFloatingTabBottomInsetKey.self] }
+        set { self[YubraeFloatingTabBottomInsetKey.self] = newValue }
+    }
+}
+
+/// 液态玻璃主题全屏光学环境光晕底图；非 `LIQUID_GLASS` 主题直接返回纯色 `palette.background`。
+public struct YubraeAmbientBackground: View {
+    public let palette: YubraePalette
+
+    public init(palette: YubraePalette) {
+        self.palette = palette
+    }
+
+    public var body: some View {
+        if !palette.isLiquidGlass {
+            palette.background
+        } else if palette.isDark && palette.isOledPureBlack {
+            ZStack {
+                Color.black
+                RadialGradient(
+                    colors: [Color(argbHex: 0xFF0A7AFF).opacity(0.09), Color.clear],
+                    center: UnitPoint(x: 0.14, y: 0.10),
+                    startRadius: 16,
+                    endRadius: 340
+                )
+                RadialGradient(
+                    colors: [Color(argbHex: 0xFF38BDF8).opacity(0.06), Color.clear],
+                    center: UnitPoint(x: 0.88, y: 0.86),
+                    startRadius: 16,
+                    endRadius: 320
+                )
+            }
+            .drawingGroup()
+        } else {
+            ZStack {
+                LinearGradient(
+                    colors: palette.ambientColors,
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+
+                RadialGradient(
+                    colors: [
+                        (palette.isDark ? Color(argbHex: 0xFF0EA5E9) : Color(argbHex: 0xFF8CC8FF))
+                            .opacity(palette.isDark ? 0.24 : 0.42),
+                        Color.clear
+                    ],
+                    center: UnitPoint(x: 0.12, y: 0.08),
+                    startRadius: 18,
+                    endRadius: 360
+                )
+
+                RadialGradient(
+                    colors: [
+                        (palette.isDark ? Color(argbHex: 0xFF38BDF8) : Color(argbHex: 0xFFA5F3FC))
+                            .opacity(palette.isDark ? 0.16 : 0.34),
+                        Color.clear
+                    ],
+                    center: UnitPoint(x: 0.90, y: 0.20),
+                    startRadius: 14,
+                    endRadius: 300
+                )
+
+                RadialGradient(
+                    colors: [
+                        (palette.isDark ? Color(argbHex: 0xFF6366F1) : Color(argbHex: 0xFFC7B8FF))
+                            .opacity(palette.isDark ? 0.16 : 0.24),
+                        Color.clear
+                    ],
+                    center: UnitPoint(x: 0.18, y: 0.84),
+                    startRadius: 20,
+                    endRadius: 340
+                )
+
+                RadialGradient(
+                    colors: [
+                        (palette.isDark ? Color(argbHex: 0xFF0284C7) : Color(argbHex: 0xFFBAE6FD))
+                            .opacity(palette.isDark ? 0.18 : 0.36),
+                        Color.clear
+                    ],
+                    center: UnitPoint(x: 0.86, y: 0.88),
+                    startRadius: 16,
+                    endRadius: 350
+                )
+            }
+            .drawingGroup()
+        }
+    }
+}
+
+/// 供 `List` / `Form` 的 `.listRowBackground(...)` 复用的半透明玻璃行底层。
+public struct YubraeGlassListRowBackground: View {
+    public let palette: YubraePalette
+
+    public init(palette: YubraePalette) {
+        self.palette = palette
+    }
+
+    public var body: some View {
+        if palette.isLiquidGlass {
+            let rowFill = palette.isDark
+                ? Color(argbHex: 0xFF15243A).opacity(palette.isOledPureBlack ? 0.86 : 0.72)
+                : Color.white.opacity(0.76)
+            Rectangle()
+                .fill(rowFill)
+                .overlay(alignment: .top) {
+                    Rectangle()
+                        .fill(palette.glassHighlight.opacity(palette.isDark ? 0.16 : 0.38))
+                        .frame(height: 0.5)
+                }
+        } else {
+            palette.surface
+        }
+    }
+}
+
+/// 供 `List` / `Form` 尾部使用的透明安全区占位 Section，确保末行可滚动越过悬浮胶囊底栏。
+public struct YubraeFloatingTabBottomSpacerSection: View {
+    public let palette: YubraePalette
+    @Environment(\.yubraeFloatingTabBottomInset) private var bottomInset
+
+    public init(palette: YubraePalette) {
+        self.palette = palette
+    }
+
+    public var body: some View {
+        if palette.isLiquidGlass && bottomInset > 0 {
+            Section {
+                Color.clear
+                    .frame(height: max(0, bottomInset - 18))
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+            }
+        }
+    }
+}
+
+private struct YubraeGlassCardBackground: View {
+    let palette: YubraePalette
+    let cornerRadius: CGFloat
+    let elevated: Bool
+
+    var body: some View {
+        if palette.isLiquidGlass {
+            ZStack {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(elevated ? .thinMaterial : .ultraThinMaterial)
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(elevated ? palette.glassElevatedTint : palette.glassTint)
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                palette.glassHighlight.opacity(elevated ? 0.42 : 0.28),
+                                palette.glassHighlight.opacity(0.05),
+                                Color.clear
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+            }
+        } else {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(palette.surface)
+        }
+    }
+}
+
+private struct YubraeFloatingTabScrollBottomPaddingModifier: ViewModifier {
+    let palette: YubraePalette
+    let base: CGFloat
+    @Environment(\.yubraeFloatingTabBottomInset) private var bottomInset
+
+    func body(content: Content) -> some View {
+        content.padding(.bottom, palette.isLiquidGlass ? max(base, bottomInset) : base)
+    }
+}
 
 /// 「余白 YUBRAE」薄荷清风几何品牌徽标。
 public struct YubraeBrandMark: View {
@@ -534,31 +877,27 @@ public struct YubraeCard<Content: View>: View {
     public let palette: YubraePalette
     public var padding: CGFloat = 16
     public var cornerRadius: CGFloat = 18
+    public var elevated: Bool = false
     @ViewBuilder public let content: () -> Content
 
     public init(
         palette: YubraePalette,
         padding: CGFloat = 16,
         cornerRadius: CGFloat = 18,
+        elevated: Bool = false,
         @ViewBuilder content: @escaping () -> Content
     ) {
         self.palette = palette
         self.padding = padding
         self.cornerRadius = cornerRadius
+        self.elevated = elevated
         self.content = content
     }
 
     public var body: some View {
         content()
             .padding(padding)
-            .background(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(palette.surface)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(palette.outline, lineWidth: 0.8)
-            )
+            .yubraeGlassCard(palette: palette, cornerRadius: cornerRadius, elevated: elevated)
     }
 }
 
@@ -590,9 +929,18 @@ public struct YubraeEmptyStateView: View {
     public var body: some View {
         VStack(spacing: 12) {
             ZStack {
-                Circle()
-                    .fill(palette.accentSoftFill)
-                    .frame(width: 60, height: 60)
+                if palette.isLiquidGlass {
+                    Circle()
+                        .fill(.ultraThinMaterial)
+                        .overlay(Circle().fill(palette.accentSoftFill.opacity(0.62)))
+                        .overlay(Circle().strokeBorder(palette.glassRimGradient, lineWidth: 1.0))
+                        .frame(width: 62, height: 62)
+                        .shadow(color: palette.glassShadowColor, radius: 10, x: 0, y: 4)
+                } else {
+                    Circle()
+                        .fill(palette.accentSoftFill)
+                        .frame(width: 60, height: 60)
+                }
                 Image(systemName: icon)
                     .font(.system(size: 24, weight: .semibold))
                     .foregroundColor(palette.primary)
@@ -612,8 +960,9 @@ public struct YubraeEmptyStateView: View {
                         .foregroundColor(palette.onPrimary)
                         .padding(.horizontal, 18)
                         .padding(.vertical, 9)
-                        .background(Capsule().fill(palette.primary))
+                        .yubraeGlassPill(palette: palette, selected: true)
                 }
+                .buttonStyle(.plain)
                 .padding(.top, 4)
             }
         }
@@ -625,28 +974,61 @@ public struct YubraeEmptyStateView: View {
 public struct YubraeToastBanner: View {
     public let text: String
     public let isError: Bool
+    public var palette: YubraePalette?
 
-    public init(text: String, isError: Bool = false) {
+    public init(text: String, isError: Bool = false, palette: YubraePalette? = nil) {
         self.text = text
         self.isError = isError
+        self.palette = palette
     }
 
     public var body: some View {
+        let isGlass = palette?.isLiquidGlass == true
+        let iconColor: Color = {
+            if isGlass, let palette {
+                return isError ? palette.dangerColor : palette.incomeColor
+            }
+            return isError ? Color(argbHex: 0xFFFCA5A5) : Color(argbHex: 0xFF6EE7B7)
+        }()
+        let textColor: Color = (isGlass ? palette?.textPrimary : nil) ?? .white
+
         HStack(spacing: 8) {
             Image(systemName: isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                .foregroundColor(isError ? Color(argbHex: 0xFFFCA5A5) : Color(argbHex: 0xFF6EE7B7))
+                .foregroundColor(iconColor)
             Text(text)
                 .font(.subheadline.weight(.medium))
-                .foregroundColor(.white)
+                .foregroundColor(textColor)
                 .lineLimit(2)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 11)
-        .background(
-            Capsule(style: .continuous)
-                .fill(Color(argbHex: 0xFF15221D).opacity(0.94))
-                .shadow(color: Color.black.opacity(0.22), radius: 12, x: 0, y: 6)
-        )
+        .background {
+            if isGlass, let palette {
+                ZStack {
+                    Capsule(style: .continuous)
+                        .fill(.thinMaterial)
+                    Capsule(style: .continuous)
+                        .fill(palette.glassElevatedTint)
+                    Capsule(style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [palette.glassHighlight.opacity(0.32), Color.clear],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                }
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(palette.glassRimGradient, lineWidth: 1.0)
+                )
+                .shadow(color: palette.glassShadowColor, radius: 14, x: 0, y: 6)
+            } else {
+                Capsule(style: .continuous)
+                    .fill(Color(argbHex: 0xFF15221D).opacity(0.94))
+                    .shadow(color: Color.black.opacity(0.22), radius: 12, x: 0, y: 6)
+            }
+        }
         .padding(.horizontal, 20)
     }
 }
@@ -691,7 +1073,7 @@ public struct YubraeConfirmDialog: View {
     public var body: some View {
         ZStack {
             if isPresented {
-                Color.black.opacity(0.42)
+                Color.black.opacity(palette.isLiquidGlass ? 0.34 : 0.42)
                     .ignoresSafeArea()
                     .contentShape(Rectangle())
                     .onTapGesture {
@@ -762,9 +1144,17 @@ private struct YubraeConfirmDialogCard: View {
 
         VStack(spacing: 16) {
             ZStack {
-                Circle()
-                    .fill(accent.opacity(palette.isDark ? 0.22 : 0.14))
-                    .frame(width: 52, height: 52)
+                if palette.isLiquidGlass {
+                    Circle()
+                        .fill(.ultraThinMaterial)
+                        .overlay(Circle().fill(accent.opacity(palette.isDark ? 0.24 : 0.14)))
+                        .overlay(Circle().strokeBorder(palette.glassRimGradient, lineWidth: 0.9))
+                        .frame(width: 54, height: 54)
+                } else {
+                    Circle()
+                        .fill(accent.opacity(palette.isDark ? 0.22 : 0.14))
+                        .frame(width: 52, height: 52)
+                }
                 Image(systemName: icon)
                     .font(.system(size: 22, weight: .semibold))
                     .foregroundColor(accent)
@@ -793,14 +1183,7 @@ private struct YubraeConfirmDialogCard: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
                         .padding(.horizontal, 8)
-                        .background(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(palette.surfaceSecondary)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(palette.outline.opacity(0.65), lineWidth: 0.6)
-                        )
+                        .yubraeGlassInputStyle(palette: palette, cornerRadius: 12)
                 }
                 .buttonStyle(.plain)
 
@@ -817,6 +1200,15 @@ private struct YubraeConfirmDialogCard: View {
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
                                 .fill(confirmFill)
                         )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(
+                                    palette.isLiquidGlass
+                                        ? Color.white.opacity(palette.isDark ? 0.34 : 0.56)
+                                        : Color.clear,
+                                    lineWidth: 0.9
+                                )
+                        )
                 }
                 .buttonStyle(.plain)
             }
@@ -824,15 +1216,13 @@ private struct YubraeConfirmDialogCard: View {
         }
         .padding(22)
         .frame(maxWidth: 340)
-        .background(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .fill(palette.surface)
+        .yubraeGlassCard(palette: palette, cornerRadius: 24, elevated: true)
+        .shadow(
+            color: Color.black.opacity(palette.isDark ? 0.45 : (palette.isLiquidGlass ? 0.14 : 0.18)),
+            radius: 22,
+            x: 0,
+            y: 10
         )
-        .overlay(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .strokeBorder(palette.outline, lineWidth: 0.9)
-        )
-        .shadow(color: Color.black.opacity(palette.isDark ? 0.45 : 0.18), radius: 22, x: 0, y: 10)
     }
 }
 
@@ -917,7 +1307,7 @@ private struct YubraeConfirmDialogModifier: ViewModifier {
                 }
             }) {
                 ZStack {
-                    Color.black.opacity(backdropVisible ? 0.42 : 0.0)
+                    Color.black.opacity(backdropVisible ? (palette.isLiquidGlass ? 0.34 : 0.42) : 0.0)
                         .ignoresSafeArea()
                         .contentShape(Rectangle())
                         .onTapGesture {
@@ -993,16 +1383,255 @@ public extension View {
     }
 
     @ViewBuilder
+    func yubraeScreenBackground(palette: YubraePalette) -> some View {
+        self.background(
+            YubraeAmbientBackground(palette: palette)
+                .ignoresSafeArea()
+        )
+    }
+
+    @ViewBuilder
+    func yubraeGlassCard(
+        palette: YubraePalette,
+        cornerRadius: CGFloat = 18,
+        elevated: Bool = false
+    ) -> some View {
+        if palette.isLiquidGlass {
+            self
+                .background(
+                    YubraeGlassCardBackground(palette: palette, cornerRadius: cornerRadius, elevated: elevated)
+                        .shadow(
+                            color: elevated ? palette.glassShadowColor : Color.clear,
+                            radius: elevated ? 16 : 0,
+                            x: 0,
+                            y: elevated ? 8 : 0
+                        )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(palette.glassRimGradient, lineWidth: elevated ? 1.15 : 0.95)
+                        .allowsHitTesting(false)
+                )
+        } else {
+            self
+                .background(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(palette.surface)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(palette.outline, lineWidth: 0.8)
+                        .allowsHitTesting(false)
+                )
+        }
+    }
+
+    @ViewBuilder
+    func yubraeGlassHeroCard(
+        palette: YubraePalette,
+        cornerRadius: CGFloat = 22
+    ) -> some View {
+        if palette.isLiquidGlass {
+            self
+                .background(
+                    ZStack {
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(palette.heroGradient)
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        Color.white.opacity(palette.isDark ? 0.16 : 0.28),
+                                        Color.white.opacity(0.03),
+                                        Color.clear
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                    }
+                    .shadow(color: palette.primary.opacity(palette.isDark ? 0.30 : 0.24), radius: 16, x: 0, y: 8)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    palette.heroBorder,
+                                    Color.white.opacity(0.18),
+                                    palette.glassBorderBottom
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 1.1
+                        )
+                        .allowsHitTesting(false)
+                )
+        } else {
+            self
+                .background(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(palette.heroGradient)
+                        .shadow(color: palette.primary.opacity(0.22), radius: 14, x: 0, y: 8)
+                )
+        }
+    }
+
+    @ViewBuilder
+    func yubraeGlassPill(
+        palette: YubraePalette,
+        selected: Bool = false
+    ) -> some View {
+        if palette.isLiquidGlass {
+            if selected {
+                self
+                    .background(
+                        ZStack {
+                            Capsule(style: .continuous)
+                                .fill(
+                                    LinearGradient(
+                                        colors: [palette.primary, palette.primary.opacity(0.84)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                            Capsule(style: .continuous)
+                                .fill(
+                                    LinearGradient(
+                                        colors: [Color.white.opacity(0.28), Color.clear],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    )
+                                )
+                        }
+                    )
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [
+                                        Color.white.opacity(palette.isDark ? 0.44 : 0.68),
+                                        Color.white.opacity(0.12)
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 0.9
+                            )
+                            .allowsHitTesting(false)
+                    )
+                    .shadow(color: palette.primary.opacity(palette.isDark ? 0.34 : 0.22), radius: 7, x: 0, y: 3)
+            } else {
+                self
+                    .background(
+                        ZStack {
+                            Capsule(style: .continuous)
+                                .fill(.ultraThinMaterial)
+                            Capsule(style: .continuous)
+                                .fill(palette.glassTint)
+                            Capsule(style: .continuous)
+                                .fill(
+                                    LinearGradient(
+                                        colors: [palette.glassHighlight.opacity(0.26), Color.clear],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                        }
+                    )
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(palette.glassRimGradient, lineWidth: 0.85)
+                            .allowsHitTesting(false)
+                    )
+            }
+        } else {
+            self
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(selected ? palette.primary : palette.surfaceSecondary)
+                )
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(selected ? Color.clear : palette.outline.opacity(0.7), lineWidth: 0.7)
+                        .allowsHitTesting(false)
+                )
+        }
+    }
+
+    @ViewBuilder
+    func yubraeGlassInputStyle(
+        palette: YubraePalette,
+        cornerRadius: CGFloat = 12
+    ) -> some View {
+        if palette.isLiquidGlass {
+            self
+                .background(
+                    ZStack {
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(.ultraThinMaterial)
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(palette.isDark ? Color(argbHex: 0xFF0A1829).opacity(0.42) : Color.white.opacity(0.45))
+                    }
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(palette.glassRimGradient, lineWidth: 0.9)
+                        .allowsHitTesting(false)
+                )
+        } else {
+            self
+                .background(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(palette.surfaceSecondary)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(palette.outline, lineWidth: 0.8)
+                        .allowsHitTesting(false)
+                )
+        }
+    }
+
+    @ViewBuilder
+    func yubraeGlassListRowBackground(palette: YubraePalette) -> some View {
+        if palette.isLiquidGlass {
+            self.listRowBackground(YubraeGlassListRowBackground(palette: palette))
+        } else {
+            self
+        }
+    }
+
+    func yubraeFloatingTabScrollBottomPadding(
+        palette: YubraePalette,
+        base: CGFloat = 16
+    ) -> some View {
+        modifier(YubraeFloatingTabScrollBottomPaddingModifier(palette: palette, base: base))
+    }
+
+    @ViewBuilder
     func yubraeSheetStyle(palette: YubraePalette) -> some View {
         if #available(iOS 16.4, *) {
-            self
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(24)
-                .tint(palette.primary)
+            if palette.isLiquidGlass {
+                self
+                    .presentationDragIndicator(.visible)
+                    .presentationCornerRadius(28)
+                    .presentationBackground(.thinMaterial)
+                    .tint(palette.primary)
+                    .environment(\.yubraeFloatingTabBottomInset, 0)
+            } else {
+                self
+                    .presentationDragIndicator(.visible)
+                    .presentationCornerRadius(24)
+                    .tint(palette.primary)
+                    .environment(\.yubraeFloatingTabBottomInset, 0)
+            }
         } else {
             self
                 .presentationDragIndicator(.visible)
                 .tint(palette.primary)
+                .environment(\.yubraeFloatingTabBottomInset, 0)
         }
     }
 }

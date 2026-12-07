@@ -89,6 +89,7 @@ import com.yubrae.app.ui.components.formatPrivacyAmount
 import com.yubrae.app.ui.components.transactionAmountColor
 import com.yubrae.app.ui.components.yubraeSheetContainerColor
 import com.yubrae.app.ui.theme.KairoTheme
+import com.yubrae.app.ui.theme.liquidGlassSurface
 import com.yubrae.app.ui.theme.tabular
 import com.yubrae.app.ui.viewmodel.KairoMainViewModel
 import kotlin.math.abs
@@ -152,6 +153,7 @@ internal fun TransactionDetailSheet(
         containerColor = yubraeSheetContainerColor()
     ) {
         val semantic = KairoTheme.semantic
+        val isGlass = semantic.isLiquidGlass
         val isPendingStatus = transaction.status == TransactionStatus.PENDING
         val signedOrig = when (transaction.type) {
             TransactionType.EXPENSE -> -abs(transaction.origAmountMicros)
@@ -234,8 +236,16 @@ internal fun TransactionDetailSheet(
 
             Surface(
                 shape = DetailCardShape,
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                modifier = Modifier.fillMaxWidth()
+                color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (isGlass) {
+                            Modifier.liquidGlassSurface(shape = DetailCardShape, elevated = true)
+                        } else {
+                            Modifier
+                        }
+                    )
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -461,7 +471,16 @@ internal fun TransactionDetailSheet(
                     if (transaction.refundOfTxId != null) {
                         Surface(
                             shape = DetailBadgeShape,
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                            color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                            modifier = if (isGlass) {
+                                Modifier.liquidGlassSurface(
+                                    shape = DetailBadgeShape,
+                                    tintColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                                    borderWidth = 0.6.dp
+                                )
+                            } else {
+                                Modifier
+                            }
                         ) {
                             Text(
                                 text = "关联退款",
@@ -474,7 +493,15 @@ internal fun TransactionDetailSheet(
                     if (transaction.excludeFromStats) {
                         Surface(
                             shape = DetailBadgeShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh
+                            color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = if (isGlass) {
+                                Modifier.liquidGlassSurface(
+                                    shape = DetailBadgeShape,
+                                    borderWidth = 0.6.dp
+                                )
+                            } else {
+                                Modifier
+                            }
                         ) {
                             Text(
                                 text = "不计入收支统计",
@@ -487,7 +514,15 @@ internal fun TransactionDetailSheet(
                     if (transaction.excludeFromBudget) {
                         Surface(
                             shape = DetailBadgeShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh
+                            color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = if (isGlass) {
+                                Modifier.liquidGlassSurface(
+                                    shape = DetailBadgeShape,
+                                    borderWidth = 0.6.dp
+                                )
+                            } else {
+                                Modifier
+                            }
                         ) {
                             Text(
                                 text = "不计入预算",
@@ -578,10 +613,20 @@ internal fun TransactionDetailSheet(
             captureLog?.let { log ->
                 Surface(
                     shape = DetailLogCardShape,
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                    color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(DetailLogCardShape)
+                        .then(
+                            if (isGlass) {
+                                Modifier.liquidGlassSurface(
+                                    shape = DetailLogCardShape,
+                                    tintColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.36f)
+                                )
+                            } else {
+                                Modifier
+                            }
+                        )
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Row(
@@ -747,9 +792,12 @@ internal fun TransactionDetailSheet(
                 Text("目标账户：", style = MaterialTheme.typography.labelMedium)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(accounts, key = { it.id }, contentType = { "account_chip" }) { acc ->
+                        val accSelected = selectedAccountId == acc.id
                         FilterChip(
-                            selected = selectedAccountId == acc.id,
+                            selected = accSelected,
                             onClick = { selectedAccountId = acc.id },
+                            colors = txGlassFilterChipColors(),
+                            border = txGlassFilterChipBorder(accSelected),
                             label = { Text(acc.name) }
                         )
                     }
@@ -761,12 +809,15 @@ internal fun TransactionDetailSheet(
                         AliasMatchType.CARD_LAST4 to "尾号",
                         AliasMatchType.KEYWORD to "关键词"
                     ).forEach { (type, label) ->
+                        val typeSelected = matchType == type
                         FilterChip(
-                            selected = matchType == type,
+                            selected = typeSelected,
                             onClick = {
                                 matchType = type
                                 if (type == AliasMatchType.PACKAGE) pattern = log.sourcePackage
                             },
+                            colors = txGlassFilterChipColors(),
+                            border = txGlassFilterChipBorder(typeSelected),
                             label = { Text(label) }
                         )
                     }
@@ -776,6 +827,7 @@ internal fun TransactionDetailSheet(
                     onValueChange = { pattern = it },
                     label = { Text("匹配模式") },
                     singleLine = true,
+                    colors = txGlassOutlinedTextFieldColors(),
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -823,6 +875,7 @@ internal fun BatchCategoryPickerDialog(
         val orphans = typed.filter { it.parentId != null && it.parentId !in parentIds }
         treeList + orphans
     }
+    val isGlass = KairoTheme.semantic.isLiquidGlass
     YubraeDialog(
         onDismissRequest = onDismiss,
         title = "批量修改分类 ($selectedCount 笔)",
@@ -836,14 +889,20 @@ internal fun BatchCategoryPickerDialog(
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val isExpense = filterType == TransactionType.EXPENSE
+                val isIncome = filterType == TransactionType.INCOME
                 FilterChip(
-                    selected = filterType == TransactionType.EXPENSE,
+                    selected = isExpense,
                     onClick = { filterType = TransactionType.EXPENSE },
+                    colors = txGlassFilterChipColors(),
+                    border = txGlassFilterChipBorder(isExpense),
                     label = { Text("支出") }
                 )
                 FilterChip(
-                    selected = filterType == TransactionType.INCOME,
+                    selected = isIncome,
                     onClick = { filterType = TransactionType.INCOME },
+                    colors = txGlassFilterChipColors(),
+                    border = txGlassFilterChipBorder(isIncome),
                     label = { Text("收入") }
                 )
             }
@@ -857,9 +916,19 @@ internal fun BatchCategoryPickerDialog(
                     val isSub = cat.parentId != null
                     Surface(
                         shape = BatchCategoryRowShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .then(
+                                if (isGlass) {
+                                    Modifier.liquidGlassSurface(
+                                        shape = BatchCategoryRowShape,
+                                        borderWidth = 0.7.dp
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
                             .clickable { onPickCategory(cat.id) }
                     ) {
                         Row(

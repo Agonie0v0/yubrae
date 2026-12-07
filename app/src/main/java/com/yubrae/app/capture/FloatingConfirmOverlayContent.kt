@@ -71,9 +71,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.platform.LocalConfiguration
@@ -111,7 +117,10 @@ import com.yubrae.app.ui.components.QuickExprEval
 import com.yubrae.app.ui.components.TagBadgeChip
 import com.yubrae.app.ui.components.transactionAmountColor
 import com.yubrae.app.ui.theme.KairoTheme
+import com.yubrae.app.ui.theme.LiquidGlassTokens
 import com.yubrae.app.ui.theme.YubraeTheme
+import com.yubrae.app.ui.theme.liquidGlassPill
+import com.yubrae.app.ui.theme.liquidGlassSurface
 import com.yubrae.app.ui.theme.tabular
 
 internal enum class OverlaySubPage {
@@ -235,12 +244,76 @@ internal fun FloatingConfirmOverlayRoot(
                     false
                 }
         ) {
+            val semantic = KairoTheme.semantic
+            val glass = semantic.glass
+            val isGlass = semantic.isLiquidGlass && glass != null
+            val cardShape = RoundedCornerShape(24.dp)
+            val overlayGlassModifier = if (semantic.isLiquidGlass && glass != null) {
+                val overlayFill = when {
+                    glass.isOledPureBlack -> Color(0xFF080D14).copy(alpha = 0.94f)
+                    glass.isDark -> Color(0xFF0F2036).copy(alpha = 0.92f)
+                    else -> Color(0xFFF3F8FF).copy(alpha = 0.92f)
+                }
+                val overlaySpecular = glass.cardSpecularTop.copy(
+                    alpha = if (glass.isDark) 0.14f else 0.48f
+                )
+                Modifier
+                    .drawBehind {
+                        if (!glass.isOledPureBlack) {
+                            val shadowColor = if (glass.isDark) {
+                                Color.Black.copy(alpha = 0.34f)
+                            } else {
+                                Color(0xFF0B3669).copy(alpha = 0.14f)
+                            }
+                            drawRoundRect(
+                                color = shadowColor,
+                                topLeft = Offset(0f, 4.dp.toPx()),
+                                size = size,
+                                cornerRadius = CornerRadius(24.dp.toPx()),
+                                style = Stroke(width = 8.dp.toPx())
+                            )
+                        }
+                    }
+                    .clip(cardShape)
+                    .background(overlayFill)
+                    .drawWithContent {
+                        drawRect(
+                            brush = Brush.linearGradient(
+                                0.0f to overlaySpecular,
+                                0.45f to glass.cardSpecularBottom,
+                                1.0f to Color.Transparent,
+                                start = Offset.Zero,
+                                end = Offset(size.width * 0.85f, size.height * 0.72f)
+                            )
+                        )
+                        drawContent()
+                        drawRoundRect(
+                            brush = Brush.linearGradient(
+                                0.0f to glass.rimTopStart,
+                                0.5f to glass.rimMid,
+                                1.0f to glass.rimBottomEnd
+                            ),
+                            cornerRadius = CornerRadius(24.dp.toPx()),
+                            style = Stroke(width = 1.dp.toPx() * 2f)
+                        )
+                    }
+            } else {
+                Modifier
+            }
+
             Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-                shadowElevation = 12.dp,
-                modifier = Modifier.fillMaxWidth()
+                shape = cardShape,
+                color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLowest,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                border = if (isGlass) {
+                    null
+                } else {
+                    BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                },
+                shadowElevation = if (isGlass) 0.dp else 12.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(overlayGlassModifier)
             ) {
                 AnimatedContent(
                     targetState = state.isExpanded,
@@ -366,11 +439,13 @@ private fun FloatingHeaderBar(
         }
 
         if (showCollapseButton) {
+            val isGlass = semantic.isLiquidGlass
             Surface(
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
                 modifier = Modifier
                     .clip(CircleShape)
+                    .then(if (isGlass) Modifier.liquidGlassPill(selected = false) else Modifier)
                     .clickable(onClick = onCollapse)
             ) {
                 Text(
@@ -381,11 +456,13 @@ private fun FloatingHeaderBar(
                 )
             }
         } else {
+            val isGlass = semantic.isLiquidGlass
             Surface(
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
                 modifier = Modifier
                     .clip(CircleShape)
+                    .then(if (isGlass) Modifier.liquidGlassPill(selected = false) else Modifier)
                     .clickable(onClick = onExpand)
             ) {
                 Text(
@@ -445,12 +522,16 @@ private fun FloatingCompactCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            val semantic = KairoTheme.semantic
+            val isGlass = semantic.isLiquidGlass
+            val glass = semantic.glass
             Surface(
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
                 modifier = Modifier
                     .size(44.dp)
                     .clip(CircleShape)
+                    .then(if (isGlass) Modifier.liquidGlassSurface(shape = CircleShape, elevated = true) else Modifier)
                     .clickable {
                         onExpand(
                             if (state.type == TransactionType.TRANSFER) OverlaySubPage.ACCOUNT else OverlaySubPage.CATEGORY
@@ -532,13 +613,17 @@ private fun FloatingCompactCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val glass = KairoTheme.semantic.glass
+            val isGlass = KairoTheme.semantic.isLiquidGlass && glass != null
+            val actionShape = RoundedCornerShape(11.dp)
             Surface(
-                shape = RoundedCornerShape(11.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = actionShape,
+                color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
                 modifier = Modifier
                     .weight(0.85f)
                     .height(40.dp)
-                    .clip(RoundedCornerShape(11.dp))
+                    .clip(actionShape)
+                    .then(if (isGlass) Modifier.liquidGlassSurface(shape = actionShape) else Modifier)
                     .clickable(onClick = onDelete)
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -552,13 +637,18 @@ private fun FloatingCompactCard(
             }
 
             Surface(
-                shape = RoundedCornerShape(11.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                shape = actionShape,
+                color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+                border = if (isGlass) {
+                    null
+                } else {
+                    BorderStroke(0.7.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                },
                 modifier = Modifier
                     .weight(1f)
                     .height(40.dp)
-                    .clip(RoundedCornerShape(11.dp))
+                    .clip(actionShape)
+                    .then(if (isGlass) Modifier.liquidGlassSurface(shape = actionShape, elevated = true) else Modifier)
                     .clickable { onExpand(OverlaySubPage.MAIN) }
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -571,20 +661,15 @@ private fun FloatingCompactCard(
                 }
             }
 
-            Button(
+            OverlayPrimaryActionButton(
+                text = if (state.isPreviewMode) "模拟确认" else "确认入账",
                 onClick = onQuickConfirm,
-                shape = RoundedCornerShape(11.dp),
-                contentPadding = PaddingValues(0.dp),
+                glass = glass,
+                isGlass = isGlass,
                 modifier = Modifier
                     .weight(1.15f)
                     .height(40.dp)
-            ) {
-                Text(
-                    text = if (state.isPreviewMode) "模拟确认" else "确认入账",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold
-                )
-            }
+            )
         }
     }
 }
@@ -904,10 +989,20 @@ private fun FloatingRichEditorCard(
                             title = "修改金额 (${info.code})",
                             onBack = { state.subPage = OverlaySubPage.MAIN }
                         )
+                        val isGlass = semantic.isLiquidGlass
+                        val keypadAmountShape = RoundedCornerShape(12.dp)
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            modifier = Modifier.fillMaxWidth()
+                            shape = keypadAmountShape,
+                            color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(
+                                    if (isGlass) {
+                                        Modifier.liquidGlassSurface(shape = keypadAmountShape, elevated = true)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                         ) {
                             Row(
                                 modifier = Modifier
@@ -1059,11 +1154,20 @@ private fun FloatingMainEditorBody(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         // 1. 支出 / 收入 / 转账 分段切换
+        val isGlass = semantic.isLiquidGlass
+        val glass = semantic.glass
+        val segmentedShape = RoundedCornerShape(12.dp)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                .clip(segmentedShape)
+                .then(
+                    if (isGlass) {
+                        Modifier.liquidGlassSurface(shape = segmentedShape)
+                    } else {
+                        Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    }
+                )
                 .padding(3.dp),
             horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
@@ -1085,12 +1189,24 @@ private fun FloatingMainEditorBody(
                     typeKey == TransactionType.INCOME -> semantic.income
                     else -> semantic.transfer
                 }
+                val tabShape = RoundedCornerShape(9.dp)
                 Surface(
-                    shape = RoundedCornerShape(9.dp),
-                    color = bg,
+                    shape = tabShape,
+                    color = if (isGlass) Color.Transparent else bg,
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(9.dp))
+                        .clip(tabShape)
+                        .then(
+                            if (isGlass && selected) {
+                                Modifier.liquidGlassSurface(
+                                    shape = tabShape,
+                                    elevated = true,
+                                    tintColor = bg
+                                )
+                            } else {
+                                Modifier
+                            }
+                        )
                         .clickable { onTypeChanged(typeKey) }
                 ) {
                     Box(
@@ -1109,11 +1225,24 @@ private fun FloatingMainEditorBody(
         }
 
         // 2. 分类与大金额主摘要卡片
+        val summaryShape = RoundedCornerShape(14.dp)
         Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-            modifier = Modifier.fillMaxWidth()
+            shape = summaryShape,
+            color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+            border = if (isGlass) {
+                null
+            } else {
+                BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (isGlass) {
+                        Modifier.liquidGlassSurface(shape = summaryShape, elevated = true)
+                    } else {
+                        Modifier
+                    }
+                )
         ) {
             Row(
                 modifier = Modifier
@@ -1198,10 +1327,11 @@ private fun FloatingMainEditorBody(
                     ) {
                         Surface(
                             shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
                             modifier = Modifier
                                 .height(24.dp)
                                 .clip(CircleShape)
+                                .then(if (isGlass) Modifier.liquidGlassPill(selected = false) else Modifier)
                                 .clickable { onNavigate(OverlaySubPage.CURRENCY) }
                         ) {
                             Row(
@@ -1277,14 +1407,29 @@ private fun FloatingMainEditorBody(
                     val catColor = Color(cat.colorHex)
                     Surface(
                         shape = CircleShape,
-                        color = if (selected) catColor.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(
-                            width = if (selected) 1.dp else 0.5.dp,
-                            color = if (selected) catColor.copy(alpha = 0.8f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                        ),
+                        color = when {
+                            isGlass -> Color.Transparent
+                            selected -> catColor.copy(alpha = 0.16f)
+                            else -> MaterialTheme.colorScheme.surfaceContainerLow
+                        },
+                        border = if (isGlass) {
+                            null
+                        } else {
+                            BorderStroke(
+                                width = if (selected) 1.dp else 0.5.dp,
+                                color = if (selected) catColor.copy(alpha = 0.8f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                            )
+                        },
                         modifier = Modifier
                             .height(30.dp)
                             .clip(CircleShape)
+                            .then(
+                                if (isGlass) {
+                                    Modifier.liquidGlassPill(selected = selected, accentTint = catColor)
+                                } else {
+                                    Modifier
+                                }
+                            )
                             .clickable { onSelectCategoryDirect(cat.id) }
                     ) {
                         Row(
@@ -1310,10 +1455,20 @@ private fun FloatingMainEditorBody(
                 item(key = "ov_all_cats") {
                     Surface(
                         shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                        color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
                         modifier = Modifier
                             .height(30.dp)
                             .clip(CircleShape)
+                            .then(
+                                if (isGlass) {
+                                    Modifier.liquidGlassPill(
+                                        selected = true,
+                                        accentTint = MaterialTheme.colorScheme.primary
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
                             .clickable { onNavigate(OverlaySubPage.CATEGORY) }
                     ) {
                         Row(
@@ -1524,13 +1679,15 @@ private fun FloatingMainEditorBody(
             horizontalArrangement = Arrangement.spacedBy(7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val actionShape = RoundedCornerShape(11.dp)
             Surface(
-                shape = RoundedCornerShape(11.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = actionShape,
+                color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
                 modifier = Modifier
                     .weight(0.85f)
                     .height(40.dp)
-                    .clip(RoundedCornerShape(11.dp))
+                    .clip(actionShape)
+                    .then(if (isGlass) Modifier.liquidGlassSurface(shape = actionShape) else Modifier)
                     .clickable(onClick = onDelete)
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -1544,13 +1701,18 @@ private fun FloatingMainEditorBody(
             }
 
             Surface(
-                shape = RoundedCornerShape(11.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                shape = actionShape,
+                color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+                border = if (isGlass) {
+                    null
+                } else {
+                    BorderStroke(0.7.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                },
                 modifier = Modifier
                     .weight(0.95f)
                     .height(40.dp)
-                    .clip(RoundedCornerShape(11.dp))
+                    .clip(actionShape)
+                    .then(if (isGlass) Modifier.liquidGlassSurface(shape = actionShape, elevated = true) else Modifier)
                     .clickable(onClick = onDismissOnly)
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -1563,22 +1725,16 @@ private fun FloatingMainEditorBody(
                 }
             }
 
-            Button(
+            OverlayPrimaryActionButton(
+                text = if (state.isPreviewMode) "模拟保存" else "保存确认",
+                leadingIcon = Icons.Rounded.Check,
                 onClick = onSaveConfirm,
-                shape = RoundedCornerShape(11.dp),
-                contentPadding = PaddingValues(0.dp),
+                glass = glass,
+                isGlass = isGlass,
                 modifier = Modifier
                     .weight(1.25f)
                     .height(40.dp)
-            ) {
-                Icon(Icons.Rounded.Check, null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = if (state.isPreviewMode) "模拟保存" else "保存确认",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold
-                )
-            }
+            )
         }
     }
 }
@@ -1593,6 +1749,7 @@ private fun FloatingMoreSubPage(
     onBack: () -> Unit
 ) {
     val focusManager = LocalFocusManager.current
+    val isGlass = KairoTheme.semantic.isLiquidGlass
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1618,13 +1775,28 @@ private fun FloatingMoreSubPage(
                         val ledgerColor = Color(ledger.colorHex)
                         Surface(
                             shape = CircleShape,
-                            color = if (selected) ledgerColor.copy(alpha = 0.15f) else MaterialTheme.colorScheme.surfaceContainerLow,
-                            border = BorderStroke(
-                                width = if (selected) 1.dp else 0.5.dp,
-                                color = if (selected) ledgerColor else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                            ),
+                            color = when {
+                                isGlass -> Color.Transparent
+                                selected -> ledgerColor.copy(alpha = 0.15f)
+                                else -> MaterialTheme.colorScheme.surfaceContainerLow
+                            },
+                            border = if (isGlass) {
+                                null
+                            } else {
+                                BorderStroke(
+                                    width = if (selected) 1.dp else 0.5.dp,
+                                    color = if (selected) ledgerColor else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                                )
+                            },
                             modifier = Modifier
                                 .clip(CircleShape)
+                                .then(
+                                    if (isGlass) {
+                                        Modifier.liquidGlassPill(selected = selected, accentTint = ledgerColor)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                                 .clickable {
                                     onUserInteracted()
                                     state.ledgerId = ledger.id
@@ -1695,16 +1867,36 @@ private fun FloatingMoreSubPage(
                         ReimburseStatus.REIMBURSED to "已报销"
                     ).forEach { (code, label) ->
                         val selected = state.reimburseStatus == code
+                        val optionShape = RoundedCornerShape(10.dp)
                         Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
-                            border = BorderStroke(
-                                width = if (selected) 1.dp else 0.5.dp,
-                                color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                            ),
+                            shape = optionShape,
+                            color = when {
+                                isGlass -> Color.Transparent
+                                selected -> MaterialTheme.colorScheme.primaryContainer
+                                else -> MaterialTheme.colorScheme.surfaceContainerLow
+                            },
+                            border = if (isGlass) {
+                                null
+                            } else {
+                                BorderStroke(
+                                    width = if (selected) 1.dp else 0.5.dp,
+                                    color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                )
+                            },
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(optionShape)
+                                .then(
+                                    if (isGlass) {
+                                        Modifier.liquidGlassSurface(
+                                            shape = optionShape,
+                                            elevated = selected,
+                                            tintColor = if (selected) MaterialTheme.colorScheme.primaryContainer else null
+                                        )
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                                 .clickable {
                                     onUserInteracted()
                                     state.reimburseStatus = code
@@ -1727,11 +1919,18 @@ private fun FloatingMoreSubPage(
             }
         }
 
+        val switchCardShape = RoundedCornerShape(12.dp)
         Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-            modifier = Modifier.fillMaxWidth()
+            shape = switchCardShape,
+            color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+            border = if (isGlass) {
+                null
+            } else {
+                BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (isGlass) Modifier.liquidGlassSurface(shape = switchCardShape) else Modifier)
         ) {
             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
                 CompactSwitchRow(
@@ -1766,12 +1965,14 @@ private fun OverlaySubPageTopBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        val isGlass = KairoTheme.semantic.isLiquidGlass
         Surface(
             shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
             modifier = Modifier
                 .size(30.dp)
                 .clip(CircleShape)
+                .then(if (isGlass) Modifier.liquidGlassPill(selected = false) else Modifier)
                 .clickable(onClick = onBack)
         ) {
             Box(contentAlignment = Alignment.Center) {
@@ -1802,15 +2003,23 @@ private fun OverlayAttrPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isGlass = KairoTheme.semantic.isLiquidGlass
     val bgColor = if (selected) accentColor.copy(alpha = 0.13f) else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
     val borderColor = if (selected) accentColor.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
     Surface(
         shape = CircleShape,
-        color = bgColor,
-        border = BorderStroke(if (selected) 0.8.dp else 0.5.dp, borderColor),
+        color = if (isGlass) Color.Transparent else bgColor,
+        border = if (isGlass) null else BorderStroke(if (selected) 0.8.dp else 0.5.dp, borderColor),
         modifier = modifier
             .height(30.dp)
             .clip(CircleShape)
+            .then(
+                if (isGlass) {
+                    Modifier.liquidGlassPill(selected = selected, accentTint = accentColor)
+                } else {
+                    Modifier
+                }
+            )
             .clickable(onClick = onClick)
     ) {
         Row(
@@ -1849,10 +2058,16 @@ private fun OverlayCompactTextField(
     onDone: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val glass = KairoTheme.semantic.glass
+    val isGlass = KairoTheme.semantic.isLiquidGlass && glass != null
+    val fieldShape = RoundedCornerShape(10.dp)
     Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+        shape = fieldShape,
+        color = if (isGlass) glass!!.inputFill else MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(
+            width = if (isGlass) 0.7.dp else 0.5.dp,
+            color = if (isGlass) glass!!.rimMid else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+        ),
         modifier = modifier.height(34.dp)
     ) {
         Box(
@@ -1886,6 +2101,84 @@ private fun OverlayCompactTextField(
                     .onFocusChanged { focusState ->
                         if (focusState.isFocused) onFocusGained()
                     }
+            )
+        }
+    }
+}
+
+@Composable
+private fun OverlayPrimaryActionButton(
+    text: String,
+    onClick: () -> Unit,
+    glass: LiquidGlassTokens?,
+    isGlass: Boolean,
+    modifier: Modifier = Modifier,
+    leadingIcon: ImageVector? = null
+) {
+    if (isGlass && glass != null) {
+        val btnShape = RoundedCornerShape(11.dp)
+        Box(
+            modifier = modifier
+                .clip(btnShape)
+                .background(Brush.linearGradient(colors = glass.fabGradient))
+                .drawWithContent {
+                    drawContent()
+                    drawRoundRect(
+                        brush = Brush.verticalGradient(
+                            0.0f to Color.White.copy(alpha = 0.28f),
+                            0.55f to Color.Transparent
+                        ),
+                        cornerRadius = CornerRadius(11.dp.toPx())
+                    )
+                    drawRoundRect(
+                        brush = Brush.linearGradient(
+                            0.0f to Color.White.copy(alpha = 0.65f),
+                            0.55f to glass.rimMid,
+                            1.0f to Color.White.copy(alpha = 0.28f)
+                        ),
+                        cornerRadius = CornerRadius(11.dp.toPx()),
+                        style = Stroke(width = 0.85.dp.toPx() * 2f)
+                    )
+                }
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                if (leadingIcon != null) {
+                    Icon(
+                        imageVector = leadingIcon,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                }
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    } else {
+        Button(
+            onClick = onClick,
+            shape = RoundedCornerShape(11.dp),
+            contentPadding = PaddingValues(0.dp),
+            modifier = modifier
+        ) {
+            if (leadingIcon != null) {
+                Icon(leadingIcon, null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+            }
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold
             )
         }
     }

@@ -423,10 +423,10 @@ public struct QuickRecordSheet: View {
                     focusedField = nil
                 }
             }
-            .background(palette.background.ignoresSafeArea())
+            .yubraeScreenBackground(palette: palette)
 
             if let toastText = inSheetToast {
-                YubraeToastBanner(text: toastText, isError: false)
+                YubraeToastBanner(text: toastText, isError: false, palette: palette)
                     .padding(.top, 10)
                     .transition(.move(edge: .top).combined(with: .opacity))
                     .zIndex(50)
@@ -511,6 +511,7 @@ public struct QuickRecordSheet: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundColor(palette.dangerColor)
                             .frame(width: 32, height: 32)
+                            .modifier(QuickCircleActionModifier(palette: palette))
                     }
                     .buttonStyle(.plain)
                 } else if store.activeLedgers.count > 1 {
@@ -536,6 +537,12 @@ public struct QuickRecordSheet: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
                         .background(Capsule().fill(palette.accentSoftFill))
+                        .overlay(
+                            Capsule().strokeBorder(
+                                palette.isLiquidGlass ? palette.primary.opacity(0.28) : Color.clear,
+                                lineWidth: 0.7
+                            )
+                        )
                     }
                     .frame(maxWidth: 86, alignment: .leading)
                 }
@@ -561,14 +568,24 @@ public struct QuickRecordSheet: View {
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
                             .background(
-                                Capsule().fill(isSelected ? tint.opacity(0.15) : Color.clear)
+                                Capsule().fill(
+                                    isSelected
+                                        ? tint.opacity(palette.isLiquidGlass ? (palette.isDark ? 0.26 : 0.18) : 0.15)
+                                        : Color.clear
+                                )
+                            )
+                            .overlay(
+                                Capsule().strokeBorder(
+                                    palette.isLiquidGlass && isSelected ? tint.opacity(0.45) : Color.clear,
+                                    lineWidth: 0.85
+                                )
                             )
                     }
                     .buttonStyle(.plain)
                 }
             }
             .padding(3)
-            .background(Capsule().fill(palette.surfaceSecondary))
+            .modifier(QuickCapsuleContainerModifier(palette: palette, selected: false))
             .fixedSize(horizontal: true, vertical: false)
             .layoutPriority(1)
 
@@ -581,6 +598,7 @@ public struct QuickRecordSheet: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundColor(palette.textSecondary)
                         .frame(width: 32, height: 32)
+                        .modifier(QuickCircleActionModifier(palette: palette))
                 }
                 .buttonStyle(.plain)
             }
@@ -663,7 +681,7 @@ public struct QuickRecordSheet: View {
                         .foregroundColor(palette.textPrimary)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
-                        .background(Capsule().fill(palette.surfaceSecondary))
+                        .modifier(QuickCapsuleContainerModifier(palette: palette, selected: false))
                     }
                     .buttonStyle(.plain)
 
@@ -723,20 +741,28 @@ public struct QuickRecordSheet: View {
                     }
                     .padding(.horizontal, 9)
                     .padding(.vertical, 5)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(palette.accentSoftFill.opacity(0.65)))
+                    .background {
+                        if palette.isLiquidGlass {
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(.ultraThinMaterial)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(palette.accentSoftFill.opacity(0.55))
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .strokeBorder(palette.primary.opacity(0.25), lineWidth: 0.7)
+                                )
+                        } else {
+                            RoundedRectangle(cornerRadius: 8).fill(palette.accentSoftFill.opacity(0.65))
+                        }
+                    }
                 }
                 .buttonStyle(.plain)
             }
         }
         .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(palette.surface)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(palette.outline, lineWidth: 0.7)
-        )
+        .modifier(QuickBannerCardModifier(palette: palette))
         .padding(.horizontal, 12)
         .padding(.bottom, 6)
     }
@@ -769,10 +795,23 @@ public struct QuickRecordSheet: View {
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 6)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(palette.dangerColor.opacity(0.12))
-                )
+                .background {
+                    if palette.isLiquidGlass {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(.ultraThinMaterial)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(palette.dangerColor.opacity(0.14))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(palette.dangerColor.opacity(0.32), lineWidth: 0.8)
+                            )
+                    } else {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(palette.dangerColor.opacity(0.12))
+                    }
+                }
             } else {
                 let equationText: String = {
                     if trimmedAmount.isEmpty {
@@ -812,10 +851,7 @@ public struct QuickRecordSheet: View {
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 6)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(palette.surfaceSecondary)
-                )
+                .modifier(QuickSecondaryFieldModifier(palette: palette, cornerRadius: 8))
             }
         }
         .buttonStyle(.plain)
@@ -881,8 +917,7 @@ public struct QuickRecordSheet: View {
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 7)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(palette.surface))
-                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(palette.outline, lineWidth: 0.7))
+                    .modifier(QuickSurfaceFieldModifier(palette: palette, cornerRadius: 10, borderWidth: 0.7))
 
                     Button {
                         openInlineCategoryCreator(presetName: "", parentId: nil)
@@ -895,6 +930,12 @@ public struct QuickRecordSheet: View {
                             .padding(.horizontal, 10)
                             .padding(.vertical, 8)
                             .background(Capsule().fill(palette.accentSoftFill))
+                            .overlay(
+                                Capsule().strokeBorder(
+                                    palette.isLiquidGlass ? palette.primary.opacity(0.28) : Color.clear,
+                                    lineWidth: 0.7
+                                )
+                            )
                     }
                     .buttonStyle(.plain)
                 }
@@ -926,7 +967,22 @@ public struct QuickRecordSheet: View {
                                         Spacer()
                                     }
                                     .padding(10)
-                                    .background(RoundedRectangle(cornerRadius: 12).fill(palette.accentSoftFill))
+                                    .background {
+                                        if palette.isLiquidGlass {
+                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                .fill(.ultraThinMaterial)
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                        .fill(palette.accentSoftFill.opacity(0.60))
+                                                )
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                        .strokeBorder(palette.primary.opacity(0.30), lineWidth: 0.8)
+                                                )
+                                        } else {
+                                            RoundedRectangle(cornerRadius: 12).fill(palette.accentSoftFill)
+                                        }
+                                    }
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -956,10 +1012,7 @@ public struct QuickRecordSheet: View {
                                         }
                                     }
                                     .padding(10)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 12)
-                                            .fill(isSel ? catColor.opacity(0.12) : palette.surface)
-                                    )
+                                    .modifier(QuickSelectableRowModifier(palette: palette, isSelected: isSel, accentColor: catColor, cornerRadius: 12))
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -1005,12 +1058,7 @@ public struct QuickRecordSheet: View {
                                                     }
                                                     .padding(.horizontal, 10)
                                                     .padding(.vertical, 6)
-                                                    .background(
-                                                        Capsule().fill(isSel ? catColor.opacity(0.16) : palette.surface)
-                                                    )
-                                                    .overlay(
-                                                        Capsule().strokeBorder(isSel ? catColor : palette.outline, lineWidth: isSel ? 1 : 0.6)
-                                                    )
+                                                    .modifier(QuickTintedCapsuleModifier(palette: palette, isSelected: isSel, accentColor: catColor))
                                                 }
                                                 .buttonStyle(.plain)
                                             }
@@ -1046,7 +1094,14 @@ public struct QuickRecordSheet: View {
                                                                     Circle()
                                                                         .fill(catColor)
                                                                         .frame(width: 7, height: 7)
-                                                                        .overlay(Circle().stroke(palette.background, lineWidth: 1))
+                                                                        .overlay(
+                                                                            Circle().stroke(
+                                                                                palette.isLiquidGlass
+                                                                                    ? (palette.isDark ? Color.black.opacity(0.65) : Color.white.opacity(0.92))
+                                                                                    : palette.background,
+                                                                                lineWidth: 1
+                                                                            )
+                                                                        )
                                                                 }
                                                             }
                                                             Text(cat.name)
@@ -1116,9 +1171,7 @@ public struct QuickRecordSheet: View {
                                                             .foregroundColor(subSel ? .white : palette.textPrimary)
                                                             .padding(.horizontal, 10)
                                                             .padding(.vertical, 5)
-                                                            .background(
-                                                                Capsule().fill(subSel ? subColor : palette.surfaceSecondary)
-                                                            )
+                                                            .modifier(QuickSubcategoryChipModifier(palette: palette, isSelected: subSel, accentColor: subColor))
                                                         }
                                                         .buttonStyle(.plain)
                                                     }
@@ -1139,8 +1192,7 @@ public struct QuickRecordSheet: View {
                                             }
                                             .padding(10)
                                             .frame(maxWidth: .infinity, alignment: .leading)
-                                            .background(RoundedRectangle(cornerRadius: 12).fill(palette.surface))
-                                            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color(argbHex: activeParent.colorHex).opacity(0.3), lineWidth: 0.7))
+                                            .modifier(QuickSubcategoryBoxModifier(palette: palette, accentColor: Color(argbHex: activeParent.colorHex)))
                                         }
                                     }
                                 }
@@ -1165,7 +1217,7 @@ public struct QuickRecordSheet: View {
                             .font(.subheadline.weight(.bold))
                             .foregroundColor(palette.textPrimary)
                             .frame(width: 30, height: 30)
-                            .background(Circle().fill(palette.surfaceSecondary))
+                            .modifier(QuickCircleActionModifier(palette: palette, fallbackFill: palette.surfaceSecondary))
                     }
                     Text(newCatParentId == nil ? "新建分类" : "新建二级分类")
                         .font(.subheadline.weight(.bold))
@@ -1176,8 +1228,7 @@ public struct QuickRecordSheet: View {
                 TextField("输入分类名称（如 瑞幸咖啡 / 养车）", text: $newCatName)
                     .font(.subheadline)
                     .padding(10)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(palette.surface))
-                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(palette.outline, lineWidth: 0.7))
+                    .modifier(QuickSurfaceFieldModifier(palette: palette, cornerRadius: 10, borderWidth: 0.7))
                     .onChange(of: newCatName) { val in
                         newCatError = nil
                         let p = newCatParentId.flatMap { store.category(byId: $0) }
@@ -1205,7 +1256,7 @@ public struct QuickRecordSheet: View {
                                 .foregroundColor(newCatParentId == nil ? palette.onPrimary : palette.textPrimary)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
-                                .background(Capsule().fill(newCatParentId == nil ? palette.primary : palette.surfaceSecondary))
+                                .modifier(QuickCapsuleContainerModifier(palette: palette, selected: newCatParentId == nil))
                         }
                         ForEach(parentCategories) { p in
                             let sel = newCatParentId == p.id
@@ -1218,7 +1269,7 @@ public struct QuickRecordSheet: View {
                                     .foregroundColor(sel ? .white : palette.textPrimary)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 6)
-                                    .background(Capsule().fill(sel ? Color(argbHex: p.colorHex) : palette.surfaceSecondary))
+                                    .modifier(QuickSubcategoryChipModifier(palette: palette, isSelected: sel, accentColor: Color(argbHex: p.colorHex)))
                             }
                         }
                     }
@@ -1282,7 +1333,7 @@ public struct QuickRecordSheet: View {
                         .foregroundColor(palette.onPrimary)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
-                        .background(RoundedRectangle(cornerRadius: 12).fill(palette.primary))
+                        .modifier(QuickPrimaryFillModifier(palette: palette, cornerRadius: 12))
                 }
             }
             .padding(.horizontal, 12)
@@ -1336,7 +1387,7 @@ public struct QuickRecordSheet: View {
                         .foregroundColor(palette.onPrimary)
                         .padding(.horizontal, 11)
                         .padding(.vertical, 5)
-                        .background(Capsule().fill(palette.primary))
+                        .modifier(QuickCapsuleContainerModifier(palette: palette, selected: true))
                 }
                 .buttonStyle(.plain)
             }
@@ -1373,8 +1424,7 @@ public struct QuickRecordSheet: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
-            .background(RoundedRectangle(cornerRadius: 10).fill(palette.surface))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(palette.outline, lineWidth: 0.7))
+            .modifier(QuickSurfaceFieldModifier(palette: palette, cornerRadius: 10, borderWidth: 0.7))
             .padding(.horizontal, 12)
 
             if browser.canQuickCreate {
@@ -1413,12 +1463,27 @@ public struct QuickRecordSheet: View {
                                 .foregroundColor(palette.primary)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
-                                .background(Capsule().fill(palette.surface))
+                                .modifier(QuickCapsuleContainerModifier(palette: palette, selected: false, fallbackFill: palette.surface))
                         }
                         .buttonStyle(.plain)
                     }
                     .padding(9)
-                    .background(RoundedRectangle(cornerRadius: 11).fill(palette.accentSoftFill))
+                    .background {
+                        if palette.isLiquidGlass {
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .fill(.ultraThinMaterial)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                        .fill(palette.accentSoftFill.opacity(0.60))
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                        .strokeBorder(palette.primary.opacity(0.30), lineWidth: 0.8)
+                                )
+                        } else {
+                            RoundedRectangle(cornerRadius: 11).fill(palette.accentSoftFill)
+                        }
+                    }
 
                     if showTagCreateStyle {
                         VStack(alignment: .leading, spacing: 6) {
@@ -1433,7 +1498,7 @@ public struct QuickRecordSheet: View {
                                                 .foregroundColor(newTagGroup == grp ? palette.onPrimary : palette.textPrimary)
                                                 .padding(.horizontal, 9)
                                                 .padding(.vertical, 4)
-                                                .background(Capsule().fill(newTagGroup == grp ? palette.primary : palette.surfaceSecondary))
+                                                .modifier(QuickCapsuleContainerModifier(palette: palette, selected: newTagGroup == grp))
                                         }
                                     }
                                 }
@@ -1459,7 +1524,7 @@ public struct QuickRecordSheet: View {
                             }
                         }
                         .padding(8)
-                        .background(RoundedRectangle(cornerRadius: 10).fill(palette.surface))
+                        .modifier(QuickSurfaceFieldModifier(palette: palette, cornerRadius: 10, borderWidth: 0.7))
                     }
                 }
                 .padding(.horizontal, 12)
@@ -1505,7 +1570,7 @@ public struct QuickRecordSheet: View {
                                 .foregroundColor(sel ? palette.primary : palette.textSecondary)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 5)
-                                .background(Capsule().fill(sel ? palette.accentSoftFill : palette.surfaceSecondary))
+                                .modifier(QuickSoftAccentPillModifier(palette: palette, isSelected: sel))
                         }
                         .buttonStyle(.plain)
                     }
@@ -1553,14 +1618,7 @@ public struct QuickRecordSheet: View {
                                             .foregroundColor(isOn ? tagColor : palette.textPrimary)
                                             .padding(.horizontal, 10)
                                             .padding(.vertical, 6)
-                                            .background(
-                                                RoundedRectangle(cornerRadius: 8)
-                                                    .fill(isOn ? tagColor.opacity(0.16) : palette.surface)
-                                            )
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 8)
-                                                    .strokeBorder(isOn ? tagColor : palette.outline, lineWidth: isOn ? 1 : 0.6)
-                                            )
+                                            .modifier(QuickTintedRoundedModifier(palette: palette, isSelected: isOn, accentColor: tagColor, cornerRadius: 8))
                                         }
                                         .buttonStyle(.plain)
                                     }
@@ -1628,7 +1686,7 @@ public struct QuickRecordSheet: View {
                                         }
                                     }
                                     .padding(10)
-                                    .background(RoundedRectangle(cornerRadius: 12).fill(sel ? accColor.opacity(0.12) : palette.surface))
+                                    .modifier(QuickSelectableRowModifier(palette: palette, isSelected: sel, accentColor: accColor, cornerRadius: 12))
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -1677,7 +1735,7 @@ public struct QuickRecordSheet: View {
                             .foregroundColor(palette.onPrimary)
                             .padding(.horizontal, 11)
                             .padding(.vertical, 5)
-                            .background(Capsule().fill(palette.primary))
+                            .modifier(QuickCapsuleContainerModifier(palette: palette, selected: true))
                     }
                     .buttonStyle(.plain)
                 }
@@ -1741,14 +1799,7 @@ public struct QuickRecordSheet: View {
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 9)
-                        .background(RoundedRectangle(cornerRadius: 10).fill(palette.surface))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10)
-                                .strokeBorder(
-                                    focusedField == .discount ? palette.incomeColor : palette.outline,
-                                    lineWidth: focusedField == .discount ? 1.2 : 0.7
-                                )
-                        )
+                        .modifier(QuickFocusInputModifier(palette: palette, isFocused: focusedField == .discount, focusColor: palette.incomeColor))
                         Text(
                             isTransfer
                                 ? "例如充 ¥50 优惠 ¥2，目标账户到账 ¥50、转出实扣 ¥48（支持全额满减 0 元单）"
@@ -1791,14 +1842,7 @@ public struct QuickRecordSheet: View {
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 9)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(palette.surface))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10)
-                            .strokeBorder(
-                                focusedField == .fee ? palette.warningColor : palette.outline,
-                                lineWidth: focusedField == .fee ? 1.2 : 0.7
-                            )
-                    )
+                    .modifier(QuickFocusInputModifier(palette: palette, isFocused: focusedField == .fee, focusColor: palette.warningColor))
                     Text(
                         isTransfer
                             ? "例如提现 ¥100 手续费 ¥0.1，转出实扣 ¥100.1、目标到账 ¥100"
@@ -1849,8 +1893,7 @@ public struct QuickRecordSheet: View {
                         }
                     }
                     .padding(11)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.surface))
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.outline, lineWidth: 0.6))
+                    .modifier(QuickSurfaceFieldModifier(palette: palette, cornerRadius: 12, borderWidth: 0.6))
                 }
             }
             .padding(.horizontal, 12)
@@ -1868,12 +1911,7 @@ public struct QuickRecordSheet: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 7)
                 .padding(.horizontal, 8)
-                .background(
-                    Capsule().fill(selected ? palette.accentSoftFill : palette.surface)
-                )
-                .overlay(
-                    Capsule().strokeBorder(selected ? palette.primary : palette.outline, lineWidth: selected ? 1 : 0.7)
-                )
+                .modifier(QuickSoftAccentPillModifier(palette: palette, isSelected: selected, hasBorder: true))
         }
         .buttonStyle(.plain)
     }
@@ -1914,7 +1952,7 @@ public struct QuickRecordSheet: View {
                             .font(.subheadline.weight(.bold))
                             .foregroundColor(palette.primary)
                             .frame(width: 34, height: 34)
-                            .background(Circle().fill(palette.accentSoftFill))
+                            .modifier(QuickCircleActionModifier(palette: palette, fallbackFill: palette.accentSoftFill, useAccentSoft: true))
                     }
                     transferTile(title: "转入账户", account: selectedToAccount)
                 }
@@ -1962,7 +2000,7 @@ public struct QuickRecordSheet: View {
                             .multilineTextAlignment(.trailing)
                     }
                     .padding(10)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(palette.surface))
+                    .modifier(QuickSurfaceFieldModifier(palette: palette, cornerRadius: 10, borderWidth: 0.7))
                 }
             }
             .padding(.horizontal, 12)
@@ -1985,7 +2023,7 @@ public struct QuickRecordSheet: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 12).fill(palette.surface))
+        .modifier(QuickSurfaceFieldModifier(palette: palette, cornerRadius: 12, borderWidth: 0.7))
     }
 
     private func transferAccountPill(acc: AccountDto, selected: Bool, onTap: @escaping () -> Void) -> some View {
@@ -1999,8 +2037,7 @@ public struct QuickRecordSheet: View {
             .foregroundColor(selected ? color : palette.textPrimary)
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .background(Capsule().fill(selected ? color.opacity(0.14) : palette.surface))
-            .overlay(Capsule().strokeBorder(selected ? color : palette.outline, lineWidth: selected ? 1 : 0.6))
+            .modifier(QuickTintedCapsuleModifier(palette: palette, isSelected: selected, accentColor: color))
         }
         .buttonStyle(.plain)
     }
@@ -2031,7 +2068,7 @@ public struct QuickRecordSheet: View {
                                 .foregroundColor(palette.primary)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 6)
-                                .background(Capsule().fill(palette.accentSoftFill))
+                                .modifier(QuickSoftAccentPillModifier(palette: palette, isSelected: true))
                         }
                     }
                 }
@@ -2040,7 +2077,7 @@ public struct QuickRecordSheet: View {
                     .environment(\.calendar, YubraePeriodHelper.sundayCalendar())
                     .font(.subheadline)
                     .padding(12)
-                    .background(RoundedRectangle(cornerRadius: 12).fill(palette.surface))
+                    .modifier(QuickSurfaceFieldModifier(palette: palette, cornerRadius: 12, borderWidth: 0.7))
             }
             .padding(.horizontal, 12)
             .padding(.bottom, 10)
@@ -2066,7 +2103,7 @@ public struct QuickRecordSheet: View {
                     TextField("如：星巴克、京东超市", text: $merchant)
                         .font(.subheadline)
                         .padding(10)
-                        .background(RoundedRectangle(cornerRadius: 10).fill(palette.surface))
+                        .modifier(QuickSurfaceFieldModifier(palette: palette, cornerRadius: 10, borderWidth: 0.7))
                 }
 
                 if txType == TransactionType.EXPENSE {
@@ -2089,7 +2126,7 @@ public struct QuickRecordSheet: View {
                     Toggle("不计入预算消耗", isOn: $excludeFromBudget).font(.subheadline)
                 }
                 .padding(12)
-                .background(RoundedRectangle(cornerRadius: 12).fill(palette.surface))
+                .modifier(QuickSurfaceFieldModifier(palette: palette, cornerRadius: 12, borderWidth: 0.7))
 
                 if let preview = conversionPreview,
                    (preview.origCurrency != preview.accountCurrency || showForexOverride) {
@@ -2102,16 +2139,16 @@ public struct QuickRecordSheet: View {
                                 .keyboardType(.decimalPad)
                                 .font(.subheadline)
                                 .padding(8)
-                                .background(RoundedRectangle(cornerRadius: 8).fill(palette.surfaceSecondary))
+                                .modifier(QuickSecondaryFieldModifier(palette: palette, cornerRadius: 8))
                             TextField("自定义汇率", text: $manualRateText)
                                 .keyboardType(.decimalPad)
                                 .font(.subheadline)
                                 .padding(8)
-                                .background(RoundedRectangle(cornerRadius: 8).fill(palette.surfaceSecondary))
+                                .modifier(QuickSecondaryFieldModifier(palette: palette, cornerRadius: 8))
                         }
                     }
                     .padding(12)
-                    .background(RoundedRectangle(cornerRadius: 12).fill(palette.surface))
+                    .modifier(QuickSurfaceFieldModifier(palette: palette, cornerRadius: 12, borderWidth: 0.7))
                 }
             }
             .padding(.horizontal, 12)
@@ -2217,7 +2254,27 @@ public struct QuickRecordSheet: View {
             .foregroundColor(fgColor)
             .padding(.vertical, 7)
             .padding(.horizontal, 10)
-            .background(Capsule().fill(bgColor))
+            .background {
+                if palette.isLiquidGlass {
+                    Capsule(style: .continuous)
+                        .fill(.ultraThinMaterial)
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .fill(selected ? (accentTint.map { $0.opacity(0.20) } ?? palette.accentSoftFill.opacity(0.72)) : palette.glassTint)
+                        )
+                } else {
+                    Capsule().fill(bgColor)
+                }
+            }
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(
+                        palette.isLiquidGlass
+                            ? (selected ? (accentTint ?? palette.primary).opacity(0.45) : palette.glassBorderTop.opacity(0.72))
+                            : Color.clear,
+                        lineWidth: 0.8
+                    )
+            )
         }
         .buttonStyle(.plain)
     }
@@ -2267,8 +2324,7 @@ public struct QuickRecordSheet: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: 10).fill(palette.surface))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(palette.outline, lineWidth: 0.6))
+        .modifier(QuickSurfaceFieldModifier(palette: palette, cornerRadius: 10, borderWidth: 0.6))
         .padding(.horizontal, 12)
         .padding(.bottom, 6)
     }
@@ -2331,7 +2387,7 @@ public struct QuickRecordSheet: View {
                                     .foregroundColor(palette.primary)
                                     .frame(maxWidth: .infinity)
                                     .frame(height: 42)
-                                    .background(RoundedRectangle(cornerRadius: 11).fill(palette.accentSoftFill))
+                                    .modifier(QuickSecondaryConfirmKeyModifier(palette: palette, cornerRadius: 11))
                             }
                             .buttonStyle(.plain)
                             Button {
@@ -2343,7 +2399,7 @@ public struct QuickRecordSheet: View {
                                     .foregroundColor(palette.onPrimary)
                                     .frame(maxWidth: .infinity)
                                     .frame(height: 42)
-                                    .background(RoundedRectangle(cornerRadius: 11).fill(palette.primary))
+                                    .modifier(QuickPrimaryFillModifier(palette: palette, cornerRadius: 11))
                             }
                             .buttonStyle(.plain)
                         }
@@ -2358,7 +2414,7 @@ public struct QuickRecordSheet: View {
                                 .foregroundColor(palette.onPrimary)
                                 .frame(maxWidth: .infinity)
                                 .frame(height: 89)
-                                .background(RoundedRectangle(cornerRadius: 11).fill(palette.primary))
+                                .modifier(QuickPrimaryFillModifier(palette: palette, cornerRadius: 11))
                         }
                         .buttonStyle(.plain)
                         .frame(width: colWidth)
@@ -2369,7 +2425,7 @@ public struct QuickRecordSheet: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(palette.surface.ignoresSafeArea(edges: .bottom))
+        .modifier(QuickKeypadDeckBackgroundModifier(palette: palette))
     }
 
     private func keypadButton(_ title: String, isOp: Bool = false, secondary: Bool = false, action: @escaping () -> Void) -> some View {
@@ -2381,10 +2437,7 @@ public struct QuickRecordSheet: View {
                 .foregroundColor(isOp ? palette.primary : (secondary ? palette.textSecondary : palette.textPrimary))
                 .frame(maxWidth: .infinity)
                 .frame(height: 42)
-                .background(
-                    RoundedRectangle(cornerRadius: 11)
-                        .fill(isOp ? palette.accentSoftFill : palette.surfaceSecondary)
-                )
+                .modifier(QuickKeypadKeyModifier(palette: palette, isOp: isOp, secondary: secondary, cornerRadius: 11))
         }
         .buttonStyle(.plain)
     }
@@ -2396,7 +2449,7 @@ public struct QuickRecordSheet: View {
                 .foregroundColor(palette.textSecondary)
                 .frame(maxWidth: .infinity)
                 .frame(height: 42)
-                .background(RoundedRectangle(cornerRadius: 11).fill(palette.surfaceSecondary))
+                .modifier(QuickKeypadKeyModifier(palette: palette, isOp: false, secondary: true, cornerRadius: 11))
         }
         .buttonStyle(.plain)
     }
@@ -2419,7 +2472,7 @@ public struct QuickRecordSheet: View {
                         .foregroundColor(palette.primary)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 11)
-                        .background(RoundedRectangle(cornerRadius: 11).fill(palette.accentSoftFill))
+                        .modifier(QuickSecondaryConfirmKeyModifier(palette: palette, cornerRadius: 11))
                 }
                 .buttonStyle(.plain)
             }
@@ -2433,13 +2486,13 @@ public struct QuickRecordSheet: View {
                     .foregroundColor(palette.onPrimary)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 11)
-                    .background(RoundedRectangle(cornerRadius: 11).fill(palette.primary))
+                    .modifier(QuickPrimaryFillModifier(palette: palette, cornerRadius: 11))
             }
             .buttonStyle(.plain)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(palette.surface.ignoresSafeArea(edges: .bottom))
+        .modifier(QuickKeypadDeckBackgroundModifier(palette: palette))
     }
 
     // MARK: - Helpers & Actions
@@ -2716,8 +2769,10 @@ private struct CurrencyPickerSheetView: View {
                             }
                         }
                     }
+                    .yubraeGlassListRowBackground(palette: palette)
                 }
             }
+            .modifier(QuickLiquidGlassListModifier(palette: palette))
             .navigationTitle("选择币种")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -2725,6 +2780,505 @@ private struct CurrencyPickerSheetView: View {
                     Button("关闭") { dismiss() }
                 }
             }
+        }
+    }
+}
+
+// MARK: - QuickRecordSheet Liquid Glass Modifiers (Zero-Impact for Non-Glass Themes)
+
+private struct QuickCircleActionModifier: ViewModifier {
+    let palette: YubraePalette
+    var fallbackFill: Color? = nil
+    var useAccentSoft: Bool = false
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content
+                .background {
+                    Circle()
+                        .fill(.ultraThinMaterial)
+                        .overlay(
+                            Circle()
+                                .fill(useAccentSoft ? palette.accentSoftFill.opacity(0.68) : palette.glassTint)
+                        )
+                }
+                .overlay(
+                    Circle()
+                        .strokeBorder(
+                            useAccentSoft ? palette.primary.opacity(0.32) : palette.glassBorderTop.opacity(0.78),
+                            lineWidth: 0.75
+                        )
+                )
+        } else if let fallbackFill {
+            content.background(Circle().fill(fallbackFill))
+        } else {
+            content
+        }
+    }
+}
+
+private struct QuickCapsuleContainerModifier: ViewModifier {
+    let palette: YubraePalette
+    let selected: Bool
+    var fallbackFill: Color? = nil
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content.yubraeGlassPill(palette: palette, selected: selected)
+        } else {
+            content.background(
+                Capsule().fill(fallbackFill ?? (selected ? palette.primary : palette.surfaceSecondary))
+            )
+        }
+    }
+}
+
+private struct QuickSoftAccentPillModifier: ViewModifier {
+    let palette: YubraePalette
+    let isSelected: Bool
+    var hasBorder: Bool = false
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content
+                .background {
+                    Capsule(style: .continuous)
+                        .fill(.ultraThinMaterial)
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .fill(isSelected ? palette.accentSoftFill.opacity(0.70) : palette.glassTint)
+                        )
+                }
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(
+                            isSelected ? palette.primary.opacity(0.42) : palette.glassBorderTop.opacity(0.70),
+                            lineWidth: isSelected ? 0.95 : 0.75
+                        )
+                )
+        } else {
+            content
+                .background(
+                    Capsule().fill(isSelected ? palette.accentSoftFill : (hasBorder ? palette.surface : palette.surfaceSecondary))
+                )
+                .overlay(
+                    Capsule().strokeBorder(
+                        hasBorder ? (isSelected ? palette.primary : palette.outline) : Color.clear,
+                        lineWidth: isSelected ? 1 : 0.7
+                    )
+                )
+        }
+    }
+}
+
+private struct QuickBannerCardModifier: ViewModifier {
+    let palette: YubraePalette
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content.yubraeGlassCard(palette: palette, cornerRadius: 16, elevated: true)
+        } else {
+            content
+                .background(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(palette.surface)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(palette.outline, lineWidth: 0.7)
+                )
+        }
+    }
+}
+
+private struct QuickSurfaceFieldModifier: ViewModifier {
+    let palette: YubraePalette
+    let cornerRadius: CGFloat
+    let borderWidth: CGFloat
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content.yubraeGlassInputStyle(palette: palette, cornerRadius: cornerRadius)
+        } else {
+            content
+                .background(RoundedRectangle(cornerRadius: cornerRadius).fill(palette.surface))
+                .overlay(RoundedRectangle(cornerRadius: cornerRadius).strokeBorder(palette.outline, lineWidth: borderWidth))
+        }
+    }
+}
+
+private struct QuickSecondaryFieldModifier: ViewModifier {
+    let palette: YubraePalette
+    let cornerRadius: CGFloat
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content.yubraeGlassInputStyle(palette: palette, cornerRadius: cornerRadius)
+        } else {
+            content.background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(palette.surfaceSecondary)
+            )
+        }
+    }
+}
+
+private struct QuickFocusInputModifier: ViewModifier {
+    let palette: YubraePalette
+    let isFocused: Bool
+    let focusColor: Color
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content
+                .background {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(.ultraThinMaterial)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(palette.isDark ? Color(argbHex: 0xFF0A1829).opacity(0.44) : Color.white.opacity(0.50))
+                        )
+                }
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(
+                            isFocused ? focusColor : palette.glassBorderTop.opacity(0.75),
+                            lineWidth: isFocused ? 1.25 : 0.85
+                        )
+                )
+        } else {
+            content
+                .background(RoundedRectangle(cornerRadius: 10).fill(palette.surface))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10)
+                        .strokeBorder(
+                            isFocused ? focusColor : palette.outline,
+                            lineWidth: isFocused ? 1.2 : 0.7
+                        )
+                )
+        }
+    }
+}
+
+private struct QuickSelectableRowModifier: ViewModifier {
+    let palette: YubraePalette
+    let isSelected: Bool
+    let accentColor: Color
+    let cornerRadius: CGFloat
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content
+                .background {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(.ultraThinMaterial)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                                .fill(isSelected ? accentColor.opacity(palette.isDark ? 0.22 : 0.14) : palette.glassTint)
+                        )
+                }
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(
+                            isSelected ? accentColor.opacity(0.70) : palette.glassBorderTop.opacity(0.70),
+                            lineWidth: isSelected ? 1.1 : 0.75
+                        )
+                )
+        } else {
+            content.background(
+                RoundedRectangle(cornerRadius: cornerRadius)
+                    .fill(isSelected ? accentColor.opacity(0.12) : palette.surface)
+            )
+        }
+    }
+}
+
+private struct QuickTintedCapsuleModifier: ViewModifier {
+    let palette: YubraePalette
+    let isSelected: Bool
+    let accentColor: Color
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content
+                .background {
+                    Capsule(style: .continuous)
+                        .fill(.ultraThinMaterial)
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .fill(isSelected ? accentColor.opacity(palette.isDark ? 0.24 : 0.16) : palette.glassTint)
+                        )
+                }
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(
+                            isSelected ? accentColor.opacity(0.80) : palette.glassBorderTop.opacity(0.72),
+                            lineWidth: isSelected ? 1.05 : 0.75
+                        )
+                )
+        } else {
+            content
+                .background(Capsule().fill(isSelected ? accentColor.opacity(0.16) : palette.surface))
+                .overlay(Capsule().strokeBorder(isSelected ? accentColor : palette.outline, lineWidth: isSelected ? 1 : 0.6))
+        }
+    }
+}
+
+private struct QuickTintedRoundedModifier: ViewModifier {
+    let palette: YubraePalette
+    let isSelected: Bool
+    let accentColor: Color
+    let cornerRadius: CGFloat
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content
+                .background {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(.ultraThinMaterial)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                                .fill(isSelected ? accentColor.opacity(palette.isDark ? 0.24 : 0.16) : palette.glassTint)
+                        )
+                }
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(
+                            isSelected ? accentColor.opacity(0.80) : palette.glassBorderTop.opacity(0.72),
+                            lineWidth: isSelected ? 1.05 : 0.75
+                        )
+                )
+        } else {
+            content
+                .background(RoundedRectangle(cornerRadius: cornerRadius).fill(isSelected ? accentColor.opacity(0.16) : palette.surface))
+                .overlay(RoundedRectangle(cornerRadius: cornerRadius).strokeBorder(isSelected ? accentColor : palette.outline, lineWidth: isSelected ? 1 : 0.6))
+        }
+    }
+}
+
+private struct QuickSubcategoryChipModifier: ViewModifier {
+    let palette: YubraePalette
+    let isSelected: Bool
+    let accentColor: Color
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            if isSelected {
+                content
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(accentColor)
+                            .overlay(
+                                Capsule(style: .continuous)
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [Color.white.opacity(0.28), Color.clear],
+                                            startPoint: .top,
+                                            endPoint: .bottom
+                                        )
+                                    )
+                            )
+                    )
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.55), lineWidth: 0.8)
+                    )
+            } else {
+                content.yubraeGlassPill(palette: palette, selected: false)
+            }
+        } else {
+            content.background(
+                Capsule().fill(isSelected ? accentColor : palette.surfaceSecondary)
+            )
+        }
+    }
+}
+
+private struct QuickSubcategoryBoxModifier: ViewModifier {
+    let palette: YubraePalette
+    let accentColor: Color
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content
+                .yubraeGlassCard(palette: palette, cornerRadius: 12)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(accentColor.opacity(0.40), lineWidth: 0.9)
+                        .allowsHitTesting(false)
+                )
+        } else {
+            content
+                .background(RoundedRectangle(cornerRadius: 12).fill(palette.surface))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(accentColor.opacity(0.3), lineWidth: 0.7))
+        }
+    }
+}
+
+private struct QuickPrimaryFillModifier: ViewModifier {
+    let palette: YubraePalette
+    let cornerRadius: CGFloat
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content
+                .background(
+                    ZStack {
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [palette.primary, palette.primary.opacity(0.84)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.30), Color.clear],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+                    }
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    Color.white.opacity(palette.isDark ? 0.44 : 0.68),
+                                    Color.white.opacity(0.14)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 0.9
+                        )
+                )
+                .shadow(color: palette.primary.opacity(palette.isDark ? 0.34 : 0.24), radius: 8, x: 0, y: 4)
+        } else {
+            content.background(RoundedRectangle(cornerRadius: cornerRadius).fill(palette.primary))
+        }
+    }
+}
+
+private struct QuickSecondaryConfirmKeyModifier: ViewModifier {
+    let palette: YubraePalette
+    let cornerRadius: CGFloat
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content
+                .background(
+                    ZStack {
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(.ultraThinMaterial)
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(palette.accentSoftFill.opacity(0.75))
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [palette.glassHighlight.opacity(palette.isDark ? 0.24 : 0.48), Color.clear],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+                    }
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(palette.primary.opacity(0.42), lineWidth: 0.9)
+                )
+                .shadow(color: palette.glassShadowColor, radius: 4, x: 0, y: 2)
+        } else {
+            content.background(RoundedRectangle(cornerRadius: cornerRadius).fill(palette.accentSoftFill))
+        }
+    }
+}
+
+private struct QuickKeypadKeyModifier: ViewModifier {
+    let palette: YubraePalette
+    let isOp: Bool
+    let secondary: Bool
+    let cornerRadius: CGFloat
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            let tint: Color = isOp
+                ? palette.primary.opacity(palette.isDark ? 0.24 : 0.16)
+                : (secondary ? palette.glassTint : palette.glassElevatedTint)
+            let rimGradient = LinearGradient(
+                colors: isOp
+                    ? [palette.primary.opacity(0.55), palette.glassBorderBottom]
+                    : [palette.glassBorderTop, palette.glassBorderBottom],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            content
+                .background(
+                    ZStack {
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(.ultraThinMaterial)
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(tint)
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [palette.glassHighlight.opacity(palette.isDark ? 0.22 : 0.46), Color.clear],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+                    }
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(rimGradient, lineWidth: 0.85)
+                )
+                .shadow(color: palette.glassShadowColor, radius: 3, x: 0, y: 1.5)
+        } else {
+            content.background(
+                RoundedRectangle(cornerRadius: cornerRadius)
+                    .fill(isOp ? palette.accentSoftFill : palette.surfaceSecondary)
+            )
+        }
+    }
+}
+
+private struct QuickKeypadDeckBackgroundModifier: ViewModifier {
+    let palette: YubraePalette
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content
+                .background {
+                    Rectangle()
+                        .fill(.thinMaterial)
+                        .overlay(palette.glassTint)
+                        .overlay(alignment: .top) {
+                            Rectangle()
+                                .fill(palette.glassHighlight.opacity(palette.isDark ? 0.22 : 0.52))
+                                .frame(height: 0.7)
+                        }
+                        .ignoresSafeArea(edges: .bottom)
+                }
+        } else {
+            content.background(palette.surface.ignoresSafeArea(edges: .bottom))
+        }
+    }
+}
+
+private struct QuickLiquidGlassListModifier: ViewModifier {
+    let palette: YubraePalette
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content
+                .scrollContentBackground(.hidden)
+                .yubraeScreenBackground(palette: palette)
+        } else {
+            content
         }
     }
 }

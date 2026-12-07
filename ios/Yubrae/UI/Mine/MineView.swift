@@ -70,6 +70,7 @@ public struct MineView: View {
                             .padding(.vertical, 4)
                         }
                     }
+                    .yubraeGlassListRowBackground(palette: palette)
                 }
 
                 Section("账务目录") {
@@ -97,6 +98,7 @@ public struct MineView: View {
                         settingRow(icon: "calendar.badge.clock", color: 0xFF7C3AED, title: "预算与周期自动记账", subtitle: "\(store.budgets.count) 预算 · \(store.recurringRules.count) 周期规则")
                     }
                 }
+                .yubraeGlassListRowBackground(palette: palette)
 
                 Section("自动化与智能记账") {
                     Button {
@@ -119,6 +121,7 @@ public struct MineView: View {
                         settingRow(icon: "sparkles", color: 0xFF4F46E5, title: "AI 大模型与小票识图", subtitle: aiStatus)
                     }
                 }
+                .yubraeGlassListRowBackground(palette: palette)
 
                 Section("多币种与加密同步") {
                     NavigationLink {
@@ -136,6 +139,7 @@ public struct MineView: View {
                         settingRow(icon: "lock.icloud.fill", color: 0xFF0B57D0, title: "加密备份与 WebDAV 云同步", subtitle: syncText)
                     }
                 }
+                .yubraeGlassListRowBackground(palette: palette)
 
                 Section("外观、隐私与更新") {
                     NavigationLink {
@@ -170,10 +174,13 @@ public struct MineView: View {
                         }
                     }
                 }
+                .yubraeGlassListRowBackground(palette: palette)
+
+                YubraeFloatingTabBottomSpacerSection(palette: palette)
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
-            .background(palette.background.ignoresSafeArea())
+            .yubraeScreenBackground(palette: palette)
             .navigationTitle("我的")
             .navigationBarTitleDisplayMode(.inline)
         }
@@ -207,23 +214,16 @@ public struct MineView: View {
 
             HStack(spacing: 0) {
                 statPill(value: "\(store.transactions.count)", label: "总账单")
-                Divider().frame(height: 28)
+                Divider().frame(height: 28).overlay(palette.outline)
                 statPill(value: "\(store.activeAccounts.count)", label: "活跃账户")
-                Divider().frame(height: 28)
+                Divider().frame(height: 28).overlay(palette.outline)
                 statPill(value: "\(store.activeLedgers.count)", label: "账本")
             }
             .padding(.vertical, 10)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.surfaceSecondary))
+            .yubraeGlassInputStyle(palette: palette, cornerRadius: 14)
         }
         .padding(16)
-        .background(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(palette.surface)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .strokeBorder(palette.outline, lineWidth: 0.8)
-                )
-        )
+        .yubraeGlassCard(palette: palette, cornerRadius: 20, elevated: true)
     }
 
     private func statPill(value: String, label: String) -> some View {
@@ -244,7 +244,16 @@ public struct MineView: View {
         HStack(spacing: 12) {
             ZStack {
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(Color(argbHex: color).opacity(0.15))
+                    .fill(Color(argbHex: color).opacity(palette.isLiquidGlass ? (palette.isDark ? 0.24 : 0.16) : 0.15))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(
+                                palette.isLiquidGlass
+                                    ? Color(argbHex: color).opacity(palette.isDark ? 0.36 : 0.24)
+                                    : Color.clear,
+                                lineWidth: 0.7
+                            )
+                    )
                     .frame(width: 34, height: 34)
                 Image(systemName: icon)
                     .font(.system(size: 15, weight: .semibold))

@@ -96,6 +96,7 @@ public struct AccountDetailView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.yubraeFloatingTabBottomInset) private var floatingTabBottomInset
 
     // Trend chart state
     @State private var trendDays: Int = 30
@@ -276,7 +277,7 @@ public struct AccountDetailView: View {
                     )
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(palette.background.ignoresSafeArea())
+                .yubraeScreenBackground(palette: palette)
             }
         }
         .navigationTitle(account?.name ?? "账户详情")
@@ -362,9 +363,9 @@ public struct AccountDetailView: View {
             }
             .padding(.horizontal, 16)
             .padding(.top, 10)
-            .padding(.bottom, isSelectionMode ? 24 : 40)
+            .padding(.bottom, isSelectionMode ? 24 : (palette.isLiquidGlass ? max(40, floatingTabBottomInset) : 40))
         }
-        .background(palette.background.ignoresSafeArea())
+        .yubraeScreenBackground(palette: palette)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if isSelectionMode {
                 batchActionBottomBar(acc)
@@ -465,8 +466,14 @@ public struct AccountDetailView: View {
             HStack(spacing: 12) {
                 ZStack {
                     Circle()
-                        .fill(Color.white.opacity(0.22))
+                        .fill(palette.isLiquidGlass ? palette.heroPillFill : Color.white.opacity(0.22))
                         .frame(width: 44, height: 44)
+                        .overlay(
+                            Circle().strokeBorder(
+                                palette.isLiquidGlass ? palette.heroBorder.opacity(0.75) : Color.clear,
+                                lineWidth: 0.8
+                            )
+                        )
                     Image(systemName: DefaultSeedData.sfSymbol(for: acc.icon))
                         .font(.system(size: 19, weight: .semibold))
                         .foregroundColor(.white)
@@ -485,7 +492,13 @@ public struct AccountDetailView: View {
                             .fixedSize(horizontal: true, vertical: false)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
-                            .background(Capsule().fill(Color.white.opacity(0.20)))
+                            .background(Capsule().fill(palette.isLiquidGlass ? palette.heroPillFill : Color.white.opacity(0.20)))
+                            .overlay(
+                                Capsule().strokeBorder(
+                                    palette.isLiquidGlass ? palette.heroBorder.opacity(0.65) : Color.clear,
+                                    lineWidth: 0.65
+                                )
+                            )
                     }
                     HStack(spacing: 6) {
                         Text(AccountGroup.labelZh(for: acc.groupType))
@@ -557,7 +570,14 @@ public struct AccountDetailView: View {
                 .padding(.vertical, 8)
                 .background(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color.white.opacity(0.13))
+                        .fill(palette.isLiquidGlass ? palette.heroPillFill : Color.white.opacity(0.13))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(
+                            palette.isLiquidGlass ? palette.heroBorder.opacity(0.55) : Color.clear,
+                            lineWidth: 0.65
+                        )
                 )
             }
 
@@ -585,11 +605,7 @@ public struct AccountDetailView: View {
             .padding(.top, 2)
         }
         .padding(18)
-        .background(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .fill(palette.heroGradient)
-                .shadow(color: palette.primary.opacity(0.22), radius: 14, x: 0, y: 8)
-        )
+        .yubraeGlassHeroCard(palette: palette, cornerRadius: 22)
     }
 
     private func heroFlowMetric(title: String, value: String) -> some View {
@@ -672,14 +688,7 @@ public struct AccountDetailView: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 11)
             .padding(.horizontal, 4)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(palette.surface)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(palette.outline, lineWidth: 0.8)
-            )
+            .yubraeGlassCard(palette: palette, cornerRadius: 14)
         }
         .buttonStyle(.plain)
     }
@@ -730,7 +739,7 @@ public struct AccountDetailView: View {
                                     .foregroundColor(active ? palette.onPrimary : palette.textSecondary)
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 4)
-                                    .background(Capsule().fill(active ? palette.primary : palette.surfaceSecondary))
+                                    .modifier(AccountDetailPillModifier(palette: palette, selected: active))
                             }
                             .buttonStyle(.plain)
                         }
@@ -757,10 +766,23 @@ public struct AccountDetailView: View {
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 7)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(palette.accentSoftFill)
-                    )
+                    .background {
+                        if palette.isLiquidGlass {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(.ultraThinMaterial)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(palette.accentSoftFill.opacity(0.65))
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .strokeBorder(palette.primary.opacity(0.32), lineWidth: 0.8)
+                                )
+                        } else {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(palette.accentSoftFill)
+                        }
+                    }
                 } else {
                     HStack(spacing: 10) {
                         trendMetricPill(
@@ -920,10 +942,7 @@ public struct AccountDetailView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(palette.surfaceSecondary)
-        )
+        .modifier(AccountDetailSecondaryBoxModifier(palette: palette, cornerRadius: 10))
     }
 
     // MARK: - 3. Credit Card Exclusive Panel (Billing Cycle + Installments)
@@ -953,7 +972,7 @@ public struct AccountDetailView: View {
                         .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
-                        .background(Capsule().fill(palette.surfaceSecondary))
+                        .modifier(AccountDetailPillModifier(palette: palette, selected: false))
                 }
 
                 // Countdown badges
@@ -1059,10 +1078,7 @@ public struct AccountDetailView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(palette.surfaceSecondary)
-        )
+        .modifier(AccountDetailSecondaryBoxModifier(palette: palette, cornerRadius: 12))
     }
 
     private func installmentsCard(_ acc: AccountDto) -> some View {
@@ -1190,7 +1206,7 @@ public struct AccountDetailView: View {
                             .fixedSize(horizontal: true, vertical: false)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
-                            .background(Capsule().fill(palette.primary))
+                            .yubraeGlassPill(palette: palette, selected: true)
                     }
                     .buttonStyle(.plain)
                 }
@@ -1239,7 +1255,7 @@ public struct AccountDetailView: View {
                         .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 11)
                         .padding(.vertical, 5)
-                        .background(Capsule().fill(isSelectionMode ? palette.primary : palette.accentSoftFill))
+                        .modifier(AccountDetailSelectionModePillModifier(palette: palette, isSelectionMode: isSelectionMode))
                 }
                 .buttonStyle(.plain)
             }
@@ -1275,10 +1291,7 @@ public struct AccountDetailView: View {
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(palette.surfaceSecondary)
-                    )
+                    .modifier(AccountDetailSecondaryBoxModifier(palette: palette, cornerRadius: 10))
 
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 7) {
@@ -1294,7 +1307,7 @@ public struct AccountDetailView: View {
                                         .foregroundColor(selected ? palette.onPrimary : palette.textSecondary)
                                         .padding(.horizontal, 11)
                                         .padding(.vertical, 5)
-                                        .background(Capsule().fill(selected ? palette.primary : palette.surfaceSecondary))
+                                        .modifier(AccountDetailPillModifier(palette: palette, selected: selected))
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -1375,7 +1388,7 @@ public struct AccountDetailView: View {
                     .foregroundColor(palette.textPrimary)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 5)
-                    .background(Capsule().fill(palette.surfaceSecondary))
+                    .modifier(AccountDetailPillModifier(palette: palette, selected: false))
                 }
                 .buttonStyle(.plain)
 
@@ -1432,7 +1445,7 @@ public struct AccountDetailView: View {
                     .foregroundColor(palette.textPrimary)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 5)
-                    .background(Capsule().fill(palette.surfaceSecondary))
+                    .modifier(AccountDetailPillModifier(palette: palette, selected: false))
                 }
                 .buttonStyle(.plain)
 
@@ -1762,7 +1775,22 @@ public struct AccountDetailView: View {
                             .padding(.vertical, 1)
                             .background(
                                 RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .fill(palette.primary.opacity(palette.isDark ? 0.16 : 0.09))
+                                    .fill(
+                                        palette.primary.opacity(
+                                            palette.isDark
+                                                ? (palette.isLiquidGlass ? 0.20 : 0.16)
+                                                : (palette.isLiquidGlass ? 0.12 : 0.09)
+                                        )
+                                    )
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .strokeBorder(
+                                        palette.isLiquidGlass
+                                            ? palette.primary.opacity(palette.isDark ? 0.34 : 0.22)
+                                            : Color.clear,
+                                        lineWidth: 0.5
+                                    )
                             )
                     }
 
@@ -1855,8 +1883,10 @@ public struct AccountDetailView: View {
         let allSelected = !allFilteredIds.isEmpty && allFilteredIds.isSubset(of: selectedTxIds)
         let hasSelection = !selectedTxIds.isEmpty
 
-        return VStack(spacing: 10) {
-            Divider().overlay(palette.outline)
+        let barContent = VStack(spacing: 10) {
+            if !palette.isLiquidGlass {
+                Divider().overlay(palette.outline)
+            }
 
             HStack(spacing: 8) {
                 Text("已选 \(selectedTxIds.count) 笔")
@@ -1904,7 +1934,7 @@ public struct AccountDetailView: View {
                         .foregroundColor(hasSelection ? palette.textPrimary : palette.textTertiary)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
-                        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(palette.surfaceSecondary))
+                        .modifier(AccountDetailSecondaryBoxModifier(palette: palette, cornerRadius: 11))
                 }
                 .buttonStyle(.plain)
                 .disabled(!hasSelection)
@@ -1919,7 +1949,26 @@ public struct AccountDetailView: View {
                         .foregroundColor(hasSelection ? palette.primary : palette.textTertiary)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
-                        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(hasSelection ? palette.accentSoftFill : palette.surfaceSecondary))
+                        .background {
+                            if palette.isLiquidGlass {
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    .fill(.ultraThinMaterial)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                            .fill(hasSelection ? palette.accentSoftFill.opacity(0.70) : palette.glassTint)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                            .strokeBorder(
+                                                hasSelection ? palette.primary.opacity(0.40) : palette.glassBorderTop.opacity(0.65),
+                                                lineWidth: 0.8
+                                            )
+                                    )
+                            } else {
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    .fill(hasSelection ? palette.accentSoftFill : palette.surfaceSecondary)
+                            }
+                        }
                 }
                 .buttonStyle(.plain)
                 .disabled(!hasSelection)
@@ -1934,19 +1983,45 @@ public struct AccountDetailView: View {
                         .foregroundColor(hasSelection ? .white : palette.textTertiary)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
-                        .background(
-                            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                .fill(hasSelection ? palette.dangerColor : palette.surfaceSecondary)
-                        )
+                        .background {
+                            if palette.isLiquidGlass && !hasSelection {
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    .fill(.ultraThinMaterial)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                            .fill(palette.glassTint)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                            .strokeBorder(palette.glassBorderTop.opacity(0.65), lineWidth: 0.8)
+                                    )
+                            } else {
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    .fill(hasSelection ? palette.dangerColor : palette.surfaceSecondary)
+                            }
+                        }
                 }
                 .buttonStyle(.plain)
                 .disabled(!hasSelection)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 2)
-        .padding(.bottom, 12)
-        .background(palette.surface)
+
+        return Group {
+            if palette.isLiquidGlass {
+                barContent
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .yubraeGlassCard(palette: palette, cornerRadius: 20, elevated: true)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, floatingTabBottomInset > 0 ? floatingTabBottomInset : 12)
+            } else {
+                barContent
+                    .padding(.horizontal, 16)
+                    .padding(.top, 2)
+                    .padding(.bottom, 12)
+                    .background(palette.surface)
+            }
+        }
     }
 
     // MARK: - Helpers
@@ -1961,7 +2036,22 @@ public struct AccountDetailView: View {
             .padding(.vertical, 1.5)
             .background(
                 RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(color.opacity(palette.isDark ? 0.18 : 0.11))
+                    .fill(
+                        color.opacity(
+                            palette.isDark
+                                ? (palette.isLiquidGlass ? 0.22 : 0.18)
+                                : (palette.isLiquidGlass ? 0.13 : 0.11)
+                        )
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .strokeBorder(
+                        palette.isLiquidGlass
+                            ? color.opacity(palette.isDark ? 0.36 : 0.24)
+                            : Color.clear,
+                        lineWidth: 0.5
+                    )
             )
     }
 
@@ -2056,6 +2146,7 @@ private struct InstallmentEditorSheet: View {
     let account: AccountDto
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @State private var name: String = ""
     @State private var totalAmountText: String = ""
     @State private var feePerPeriodText: String = ""
@@ -2066,6 +2157,10 @@ private struct InstallmentEditorSheet: View {
     @State private var selectedCategoryId: Int64 = 0
 
     private let periodPresets = [3, 6, 12, 24]
+
+    private var palette: YubraePalette {
+        YubraeTheme.palette(for: store.settings, colorScheme: colorScheme)
+    }
 
     init(store: LedgerStore, account: AccountDto) {
         self.store = store
@@ -2124,6 +2219,7 @@ private struct InstallmentEditorSheet: View {
                         }
                     }
                 }
+                .yubraeGlassListRowBackground(palette: palette)
 
                 Section("期数与账单日") {
                     HStack(spacing: 6) {
@@ -2155,6 +2251,7 @@ private struct InstallmentEditorSheet: View {
                     DatePicker("下期入账日期", selection: $nextDueDate, displayedComponents: .date)
                         .environment(\.calendar, YubraePeriodHelper.sundayCalendar())
                 }
+                .yubraeGlassListRowBackground(palette: palette)
 
                 Section("记账分类（可选）") {
                     Picker("消费分类", selection: $selectedCategoryId) {
@@ -2164,7 +2261,9 @@ private struct InstallmentEditorSheet: View {
                         }
                     }
                 }
+                .yubraeGlassListRowBackground(palette: palette)
             }
+            .modifier(AccountDetailGlassListModifier(palette: palette))
             .navigationTitle("新建分期计划")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -2225,7 +2324,12 @@ private struct BatchCategoryPickerSheet: View {
     let onPick: (Int64?) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @State private var categoryType: String = TransactionType.EXPENSE
+
+    private var palette: YubraePalette {
+        YubraeTheme.palette(for: store.settings, colorScheme: colorScheme)
+    }
 
     var body: some View {
         NavigationStack {
@@ -2237,6 +2341,7 @@ private struct BatchCategoryPickerSheet: View {
                     }
                     .pickerStyle(.segmented)
                 }
+                .yubraeGlassListRowBackground(palette: palette)
 
                 Section {
                     Button {
@@ -2248,6 +2353,7 @@ private struct BatchCategoryPickerSheet: View {
                     }
                     .buttonStyle(.borderless)
                 }
+                .yubraeGlassListRowBackground(palette: palette)
 
                 ForEach(store.parentCategories(for: categoryType)) { parent in
                     Section {
@@ -2284,8 +2390,10 @@ private struct BatchCategoryPickerSheet: View {
                             .buttonStyle(.plain)
                         }
                     }
+                    .yubraeGlassListRowBackground(palette: palette)
                 }
             }
+            .modifier(AccountDetailGlassListModifier(palette: palette))
             .navigationTitle("批量改分类（\(selectedCount) 笔）")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -2306,6 +2414,11 @@ private struct BatchAccountPickerSheet: View {
     let onPick: (Int64) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var palette: YubraePalette {
+        YubraeTheme.palette(for: store.settings, colorScheme: colorScheme)
+    }
 
     private var candidateAccounts: [AccountDto] {
         store.activeAccounts.filter { $0.id != currentAccountId }
@@ -2349,7 +2462,9 @@ private struct BatchAccountPickerSheet: View {
                         }
                     }
                 }
+                .yubraeGlassListRowBackground(palette: palette)
             }
+            .modifier(AccountDetailGlassListModifier(palette: palette))
             .navigationTitle("批量改账户（\(selectedCount) 笔）")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -2359,5 +2474,76 @@ private struct BatchAccountPickerSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+}
+
+// MARK: - AccountDetailView Liquid Glass Modifiers (Zero-Impact for Non-Glass Themes)
+
+private struct AccountDetailPillModifier: ViewModifier {
+    let palette: YubraePalette
+    let selected: Bool
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content.yubraeGlassPill(palette: palette, selected: selected)
+        } else {
+            content.background(Capsule().fill(selected ? palette.primary : palette.surfaceSecondary))
+        }
+    }
+}
+
+private struct AccountDetailSelectionModePillModifier: ViewModifier {
+    let palette: YubraePalette
+    let isSelectionMode: Bool
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            if isSelectionMode {
+                content.yubraeGlassPill(palette: palette, selected: true)
+            } else {
+                content
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(.ultraThinMaterial)
+                            .overlay(Capsule(style: .continuous).fill(palette.accentSoftFill.opacity(0.68)))
+                    )
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(palette.primary.opacity(0.32), lineWidth: 0.75)
+                    )
+            }
+        } else {
+            content.background(Capsule().fill(isSelectionMode ? palette.primary : palette.accentSoftFill))
+        }
+    }
+}
+
+private struct AccountDetailSecondaryBoxModifier: ViewModifier {
+    let palette: YubraePalette
+    let cornerRadius: CGFloat
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content.yubraeGlassInputStyle(palette: palette, cornerRadius: cornerRadius)
+        } else {
+            content.background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(palette.surfaceSecondary)
+            )
+        }
+    }
+}
+
+private struct AccountDetailGlassListModifier: ViewModifier {
+    let palette: YubraePalette
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content
+                .scrollContentBackground(.hidden)
+                .yubraeScreenBackground(palette: palette)
+        } else {
+            content
+        }
     }
 }

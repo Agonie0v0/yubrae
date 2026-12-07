@@ -40,6 +40,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -62,6 +63,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,10 +73,20 @@ import com.yubrae.app.data.db.TransactionType
 import com.yubrae.app.ui.components.CategoryIconBadge
 import com.yubrae.app.ui.components.ConfirmActionDialog
 import com.yubrae.app.ui.components.EmptyStateCard
+import com.yubrae.app.ui.components.GlassAdaptiveSurface
 import com.yubrae.app.ui.components.GroupedIconPicker
 import com.yubrae.app.ui.components.KairoIcons
+import com.yubrae.app.ui.components.KairoTabDivider
 import com.yubrae.app.ui.components.YimuCard
 import com.yubrae.app.ui.components.YubraeDialog
+import com.yubrae.app.ui.components.kairoFilterChipBorder
+import com.yubrae.app.ui.components.kairoFilterChipColors
+import com.yubrae.app.ui.components.kairoOutlinedTextFieldColors
+import com.yubrae.app.ui.components.kairoTabContainerColor
+import com.yubrae.app.ui.components.liquidGlassFabHighlight
+import com.yubrae.app.ui.components.rememberLiquidGlassTopAppBarScrollBehavior
+import com.yubrae.app.ui.theme.KairoTheme
+import com.yubrae.app.ui.theme.liquidGlassTopAppBarColors
 
 private data class CategoryEditorTarget(
     val editing: CategoryEntity? = null,
@@ -136,7 +148,16 @@ fun CategoryManageScreen(
         }
     }
 
+    val isGlass = KairoTheme.semantic.isLiquidGlass
+    val topBarScrollBehavior = rememberLiquidGlassTopAppBarScrollBehavior()
+
     Scaffold(
+        modifier = if (topBarScrollBehavior != null) {
+            Modifier.nestedScroll(topBarScrollBehavior.nestedScrollConnection)
+        } else {
+            Modifier
+        },
+        containerColor = KairoTheme.screenContainerColor,
         topBar = {
             TopAppBar(
                 title = { Text("分类管理", fontWeight = FontWeight.Bold) },
@@ -154,7 +175,9 @@ fun CategoryManageScreen(
                     IconButton(onClick = { editorTarget = CategoryEditorTarget() }) {
                         Icon(Icons.Rounded.Add, contentDescription = "新增分类")
                     }
-                }
+                },
+                colors = liquidGlassTopAppBarColors(),
+                scrollBehavior = topBarScrollBehavior
             )
         },
         floatingActionButton = {
@@ -162,7 +185,13 @@ fun CategoryManageScreen(
                 onClick = { editorTarget = CategoryEditorTarget() },
                 shape = CircleShape,
                 containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                elevation = if (isGlass) {
+                    FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp)
+                } else {
+                    FloatingActionButtonDefaults.elevation()
+                },
+                modifier = Modifier.liquidGlassFabHighlight(CircleShape)
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
@@ -176,7 +205,11 @@ fun CategoryManageScreen(
                 .padding(innerPadding)
         ) {
             val selectedTabIndex = if (selectedType == TransactionType.EXPENSE) 0 else 1
-            TabRow(selectedTabIndex = selectedTabIndex) {
+            TabRow(
+                selectedTabIndex = selectedTabIndex,
+                containerColor = kairoTabContainerColor(),
+                divider = { KairoTabDivider() }
+            ) {
                 Tab(
                     selected = selectedTabIndex == 0,
                     onClick = { selectedType = TransactionType.EXPENSE },
@@ -205,6 +238,7 @@ fun CategoryManageScreen(
                 },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
+                colors = kairoOutlinedTextFieldColors(),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 2.dp)
@@ -263,7 +297,8 @@ fun CategoryManageScreen(
                                     visibleOrphanChildren.forEachIndexed { idx, child ->
                                         if (idx > 0) {
                                             HorizontalDivider(
-                                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                                color = KairoTheme.semantic.glass?.hairline
+                                                    ?: MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
                                             )
                                         }
                                         CategoryRow(
@@ -360,9 +395,9 @@ private fun CategoryTreeGroupCard(
                             modifier = Modifier.weight(1f, fill = false)
                         )
                         if (parent.isSystem) {
-                            Surface(
+                            GlassAdaptiveSurface(
                                 shape = RoundedCornerShape(6.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh
+                                fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh
                             ) {
                                 Text(
                                     text = "系统",
@@ -411,15 +446,16 @@ private fun CategoryTreeGroupCard(
             }
 
             if (children.isNotEmpty()) {
+                val hairlineColor = KairoTheme.semantic.glass?.hairline
                 HorizontalDivider(
                     modifier = Modifier.padding(horizontal = 14.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                    color = hairlineColor ?: MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
                 )
                 children.forEachIndexed { idx, sub ->
                     if (idx > 0) {
                         HorizontalDivider(
                             modifier = Modifier.padding(start = 48.dp, end = 14.dp),
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+                            color = hairlineColor ?: MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
                         )
                     }
                     CategoryRow(
@@ -483,9 +519,9 @@ private fun CategoryRow(
                     modifier = Modifier.weight(1f, fill = false)
                 )
                 if (category.isSystem) {
-                    Surface(
+                    GlassAdaptiveSurface(
                         shape = RoundedCornerShape(5.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh
+                        fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh
                     ) {
                         Text(
                             text = "系统",
@@ -622,6 +658,7 @@ private fun CategoryEditorDialog(
                 } else null,
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
+                colors = kairoOutlinedTextFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -632,15 +669,19 @@ private fun CategoryEditorDialog(
             )
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 item(key = "as_root") {
+                    val isRootSelected = selectedParentId == null
                     FilterChip(
-                        selected = selectedParentId == null,
+                        selected = isRootSelected,
                         onClick = { selectedParentId = null },
-                        label = { Text("作为一级分类") }
+                        label = { Text("作为一级分类") },
+                        colors = kairoFilterChipColors(),
+                        border = kairoFilterChipBorder(selected = isRootSelected)
                     )
                 }
                 items(parentCandidates, key = { it.id }) { parent ->
+                    val isParentSelected = selectedParentId == parent.id
                     FilterChip(
-                        selected = selectedParentId == parent.id,
+                        selected = isParentSelected,
                         onClick = { selectedParentId = parent.id },
                         leadingIcon = {
                             Icon(
@@ -650,7 +691,9 @@ private fun CategoryEditorDialog(
                                 modifier = Modifier.size(15.dp)
                             )
                         },
-                        label = { Text(parent.name) }
+                        label = { Text(parent.name) },
+                        colors = kairoFilterChipColors(),
+                        border = kairoFilterChipBorder(selected = isParentSelected)
                     )
                 }
             }
@@ -714,6 +757,7 @@ private fun CategoryEditorDialog(
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 shape = RoundedCornerShape(14.dp),
+                colors = kairoOutlinedTextFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
         }

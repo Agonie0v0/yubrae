@@ -255,9 +255,9 @@ public struct AssetsView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 10)
-                .padding(.bottom, 40)
+                .yubraeFloatingTabScrollBottomPadding(palette: palette, base: 40)
             }
-            .background(palette.background.ignoresSafeArea())
+            .yubraeScreenBackground(palette: palette)
             .navigationTitle("资产")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -395,7 +395,13 @@ public struct AssetsView: View {
                     .foregroundColor(.white)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
-                    .background(Capsule().fill(Color.white.opacity(0.18)))
+                    .background(Capsule().fill(palette.isLiquidGlass ? palette.heroPillFill : Color.white.opacity(0.18)))
+                    .overlay(
+                        Capsule().strokeBorder(
+                            palette.isLiquidGlass ? palette.heroBorder.opacity(0.75) : Color.clear,
+                            lineWidth: 0.7
+                        )
+                    )
                 }
             }
 
@@ -446,11 +452,7 @@ public struct AssetsView: View {
             heroQuickActionStrip
         }
         .padding(18)
-        .background(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .fill(palette.heroGradient)
-                .shadow(color: palette.primary.opacity(0.22), radius: 14, x: 0, y: 8)
-        )
+        .yubraeGlassHeroCard(palette: palette, cornerRadius: 22)
     }
 
     private func assetCompositionBar(slices: [AssetCompositionSlice], masked: Bool) -> some View {
@@ -468,7 +470,13 @@ public struct AssetsView: View {
             }
             .frame(height: 7)
             .padding(2)
-            .background(Capsule().fill(Color.white.opacity(0.14)))
+            .background(Capsule().fill(palette.isLiquidGlass ? palette.heroPillFill : Color.white.opacity(0.14)))
+            .overlay(
+                Capsule().strokeBorder(
+                    palette.isLiquidGlass ? palette.heroBorder.opacity(0.55) : Color.clear,
+                    lineWidth: 0.6
+                )
+            )
 
             if slices.count > 3 {
                 LazyVGrid(
@@ -571,11 +579,20 @@ public struct AssetsView: View {
             .padding(.horizontal, 4)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.white.opacity(highlighted ? 0.28 : 0.15))
+                    .fill(
+                        highlighted
+                            ? Color.white.opacity(0.28)
+                            : (palette.isLiquidGlass ? palette.heroPillFill : Color.white.opacity(0.15))
+                    )
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Color.white.opacity(highlighted ? 0.45 : 0.14), lineWidth: 0.7)
+                    .strokeBorder(
+                        highlighted
+                            ? Color.white.opacity(palette.isLiquidGlass ? 0.58 : 0.45)
+                            : (palette.isLiquidGlass ? palette.heroBorder.opacity(0.75) : Color.white.opacity(0.14)),
+                        lineWidth: palette.isLiquidGlass ? 0.8 : 0.7
+                    )
             )
         }
         .buttonStyle(.plain)
@@ -622,14 +639,7 @@ public struct AssetsView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(palette.surface)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(palette.outline, lineWidth: 0.8)
-                )
-        )
+        .modifier(AssetsSearchBoxModifier(palette: palette))
     }
 
     private var hiddenVisibilityStrip: some View {
@@ -649,12 +659,7 @@ public struct AssetsView: View {
                 .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
-                .background(
-                    Capsule().fill(showHiddenAccounts ? palette.accentSoftFill : palette.surface)
-                )
-                .overlay(
-                    Capsule().strokeBorder(showHiddenAccounts ? palette.primary.opacity(0.4) : palette.outline, lineWidth: 0.8)
-                )
+                .modifier(AssetsTogglePillModifier(palette: palette, isActive: showHiddenAccounts))
             }
             .buttonStyle(.plain)
 
@@ -669,8 +674,7 @@ public struct AssetsView: View {
                         .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
-                        .background(Capsule().fill(palette.surface))
-                        .overlay(Capsule().strokeBorder(palette.outline, lineWidth: 0.8))
+                        .modifier(AssetsTogglePillModifier(palette: palette, isActive: false))
                 }
                 .buttonStyle(.plain)
             }
@@ -712,7 +716,7 @@ public struct AssetsView: View {
                         .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
-                        .background(Capsule().fill(palette.primary))
+                        .yubraeGlassPill(palette: palette, selected: true)
                 }
                 .buttonStyle(.plain)
                 .fixedSize(horizontal: true, vertical: false)
@@ -1525,7 +1529,7 @@ private struct AssetReorderSheet: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 10)
                 .padding(.bottom, 6)
-                .background(palette.background)
+                .background(palette.isLiquidGlass ? Color.clear : palette.background)
 
                 HStack(spacing: 6) {
                     Image(systemName: "line.3.horizontal")
@@ -1542,7 +1546,7 @@ private struct AssetReorderSheet: View {
                 }
                 .padding(.horizontal, 18)
                 .padding(.bottom, 6)
-                .background(palette.background)
+                .background(palette.isLiquidGlass ? Color.clear : palette.background)
 
                 if activeTab == .accounts {
                     accountsReorderList
@@ -1550,7 +1554,7 @@ private struct AssetReorderSheet: View {
                     groupsReorderList
                 }
             }
-            .background(palette.background.ignoresSafeArea())
+            .yubraeScreenBackground(palette: palette)
             .navigationTitle("资产排序")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1574,6 +1578,7 @@ private struct AssetReorderSheet: View {
                 Text("暂无可排序的活跃账户")
                     .font(.subheadline)
                     .foregroundColor(.secondary)
+                    .yubraeGlassListRowBackground(palette: palette)
             } else {
                 ForEach(nonEmptyGroups, id: \.self) { groupKey in
                     let items = draftAccountsByGroup[groupKey] ?? []
@@ -1599,6 +1604,7 @@ private struct AssetReorderSheet: View {
                                     .fixedSize(horizontal: true, vertical: false)
                             }
                             .deleteDisabled(true)
+                            .yubraeGlassListRowBackground(palette: palette)
                         }
                         .onMove { source, destination in
                             var list = draftAccountsByGroup[groupKey] ?? []
@@ -1640,6 +1646,7 @@ private struct AssetReorderSheet: View {
                             .fixedSize(horizontal: true, vertical: false)
                     }
                     .deleteDisabled(true)
+                    .yubraeGlassListRowBackground(palette: palette)
                 }
                 .onMove { source, destination in
                     draftGroupOrder.move(fromOffsets: source, toOffset: destination)
@@ -1653,6 +1660,7 @@ private struct AssetReorderSheet: View {
                 .buttonStyle(.borderless)
                 .foregroundColor(palette.primary)
             }
+            .yubraeGlassListRowBackground(palette: palette)
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
@@ -1774,6 +1782,7 @@ struct AccountEditorSheet: View {
                     }
                     Toggle("计入总净资产", isOn: $includeInNetWorth)
                 }
+                .yubraeGlassListRowBackground(palette: palette)
 
                 if groupType == AccountGroup.CREDIT {
                     Section("信用卡参数") {
@@ -1799,6 +1808,7 @@ struct AccountEditorSheet: View {
                                 .multilineTextAlignment(.trailing)
                         }
                     }
+                    .yubraeGlassListRowBackground(palette: palette)
                 }
 
                 Section("图标与色标") {
@@ -1841,6 +1851,7 @@ struct AccountEditorSheet: View {
                         .padding(.vertical, 4)
                     }
                 }
+                .yubraeGlassListRowBackground(palette: palette)
 
                 if editingAccount != nil {
                     Section {
@@ -1851,8 +1862,10 @@ struct AccountEditorSheet: View {
                         }
                         .buttonStyle(.borderless)
                     }
+                    .yubraeGlassListRowBackground(palette: palette)
                 }
             }
+            .modifier(AssetsLiquidGlassListModifier(palette: palette))
             .navigationTitle(editingAccount == nil ? "新建账户" : "编辑账户")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1925,9 +1938,14 @@ struct BalanceCalibrationSheet: View {
     let account: AccountDto
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @State private var targetBalanceText: String
     @State private var noteText: String = "余额校准"
     @State private var createRecord: Bool = true
+
+    private var palette: YubraePalette {
+        YubraeTheme.palette(for: store.settings, colorScheme: colorScheme)
+    }
 
     init(store: LedgerStore, account: AccountDto) {
         self.store = store
@@ -1963,6 +1981,7 @@ struct BalanceCalibrationSheet: View {
                             .fixedSize(horizontal: true, vertical: false)
                     }
                 }
+                .yubraeGlassListRowBackground(palette: palette)
                 Section {
                     HStack(spacing: 8) {
                         Text("实际余额")
@@ -1994,7 +2013,9 @@ struct BalanceCalibrationSheet: View {
                 } footer: {
                     Text(createRecord ? "将在流水中生成一条余额校准记录，删除该记录可回滚账户余额。" : "关闭后将直接修改账户余额，不写入流水明细。")
                 }
+                .yubraeGlassListRowBackground(palette: palette)
             }
+            .modifier(AssetsLiquidGlassListModifier(palette: palette))
             .navigationTitle("余额校准")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -2042,8 +2063,13 @@ struct AccountDeleteSheet: View {
     let onDeleted: () -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @State private var migrateTargetId: Int64 = 0
     @State private var initialized = false
+
+    private var palette: YubraePalette {
+        YubraeTheme.palette(for: store.settings, colorScheme: colorScheme)
+    }
 
     private var linkedCount: Int {
         store.transactions.filter { $0.accountId == account.id || $0.toAccountId == account.id }.count
@@ -2065,12 +2091,14 @@ struct AccountDeleteSheet: View {
                             .foregroundColor(.secondary)
                     }
                 }
+                .yubraeGlassListRowBackground(palette: palette)
 
                 if linkedCount == 0 {
                     Section(footer: Text("当前账户暂无关联账单，删除后将清理识别别名，重启也不会自动重建。")) {
                         Text("当前余额：\(MoneyAmount.format(account.balanceMicros, currencyCode: account.currencyCode, showCurrencyCode: true))")
                             .foregroundColor(.secondary)
                     }
+                    .yubraeGlassListRowBackground(palette: palette)
                 } else {
                     Section(
                         header: Text("该账户存在 \(linkedCount) 笔关联账单"),
@@ -2085,6 +2113,7 @@ struct AccountDeleteSheet: View {
                             }
                         }
                     }
+                    .yubraeGlassListRowBackground(palette: palette)
                 }
 
                 Section {
@@ -2108,7 +2137,9 @@ struct AccountDeleteSheet: View {
                     }
                     .buttonStyle(.borderless)
                 }
+                .yubraeGlassListRowBackground(palette: palette)
             }
+            .modifier(AssetsLiquidGlassListModifier(palette: palette))
             .navigationTitle("删除账户")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -2134,6 +2165,11 @@ struct AccountDeleteSheet: View {
 private struct HiddenAssetsManagerSheet: View {
     @ObservedObject var store: LedgerStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var palette: YubraePalette {
+        YubraeTheme.palette(for: store.settings, colorScheme: colorScheme)
+    }
 
     var body: some View {
         NavigationStack {
@@ -2143,6 +2179,7 @@ private struct HiddenAssetsManagerSheet: View {
                     moduleToggleRow(title: "借贷往来模块", key: AssetHiddenModule.DEBT)
                     moduleToggleRow(title: "理财投资账户组", key: AssetHiddenModule.INVEST)
                 }
+                .yubraeGlassListRowBackground(palette: palette)
 
                 Section("隐藏单个账户") {
                     ForEach(store.activeAccounts) { acc in
@@ -2174,7 +2211,9 @@ private struct HiddenAssetsManagerSheet: View {
                         }
                     }
                 }
+                .yubraeGlassListRowBackground(palette: palette)
             }
+            .modifier(AssetsLiquidGlassListModifier(palette: palette))
             .navigationTitle("隐藏资产管理")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -2211,6 +2250,11 @@ private struct DebtEditorSheet: View {
     let editingDebt: DebtRecordDto?
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var palette: YubraePalette {
+        YubraeTheme.palette(for: store.settings, colorScheme: colorScheme)
+    }
 
     @State private var direction: String
     @State private var personName: String
@@ -2353,12 +2397,14 @@ private struct DebtEditorSheet: View {
                         }
                     }
                 }
+                .yubraeGlassListRowBackground(palette: palette)
 
                 Section {
                     Toggle("计入总资产 / 净资产", isOn: $includeInNetWorth)
                 } footer: {
                     Text("开启后，未结清的借出款项将计入总资产，未结清的借入款项将计入总负债；核销还款后净资产实时联动。")
                 }
+                .yubraeGlassListRowBackground(palette: palette)
 
                 Section {
                     Picker("关联账户", selection: Binding(
@@ -2384,6 +2430,7 @@ private struct DebtEditorSheet: View {
                         Text("未关联账户时仅保存借贷往来记录，不影响账户余额。")
                     }
                 }
+                .yubraeGlassListRowBackground(palette: palette)
 
                 Section("约定还款日与备注") {
                     Toggle("设置约定还款日", isOn: $hasDueDate)
@@ -2399,6 +2446,7 @@ private struct DebtEditorSheet: View {
                     }
                     TextField("备注（可选）", text: $note)
                 }
+                .yubraeGlassListRowBackground(palette: palette)
 
                 if editingDebt != nil {
                     Section {
@@ -2414,8 +2462,10 @@ private struct DebtEditorSheet: View {
                         }
                         .buttonStyle(.borderless)
                     }
+                    .yubraeGlassListRowBackground(palette: palette)
                 }
             }
+            .modifier(AssetsLiquidGlassListModifier(palette: palette))
             .navigationTitle(isEditing ? "编辑借贷记录" : "新增借贷记录")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -2496,9 +2546,14 @@ private struct SettleDebtSheet: View {
     let debt: DebtRecordDto
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @State private var settleAmountText: String
     @State private var targetAccountId: Int64?
     @State private var note: String = ""
+
+    private var palette: YubraePalette {
+        YubraeTheme.palette(for: store.settings, colorScheme: colorScheme)
+    }
 
     init(store: LedgerStore, debt: DebtRecordDto) {
         self.store = store
@@ -2515,6 +2570,7 @@ private struct SettleDebtSheet: View {
                 Section("借贷详情") {
                     Text("\(debt.direction == DebtDirection.LEND ? "向 \(debt.personName) 收回借款" : "向 \(debt.personName) 归还借款")")
                 }
+                .yubraeGlassListRowBackground(palette: palette)
                 Section("本次核销金额") {
                     TextField("核销金额", text: $settleAmountText)
                         .keyboardType(.decimalPad)
@@ -2529,7 +2585,9 @@ private struct SettleDebtSheet: View {
                     }
                     TextField("备注（可选）", text: $note)
                 }
+                .yubraeGlassListRowBackground(palette: palette)
             }
+            .modifier(AssetsLiquidGlassListModifier(palette: palette))
             .navigationTitle("借贷核销")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -2566,9 +2624,14 @@ private struct SettleReimburseSheet: View {
     let pendingTxs: [TransactionDto]
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @State private var selectedIds: Set<Int64>
     @State private var targetAccountId: Int64
     @State private var note: String = ""
+
+    private var palette: YubraePalette {
+        YubraeTheme.palette(for: store.settings, colorScheme: colorScheme)
+    }
 
     init(store: LedgerStore, pendingTxs: [TransactionDto]) {
         self.store = store
@@ -2588,6 +2651,7 @@ private struct SettleReimburseSheet: View {
                     }
                     TextField("回款备注（可选）", text: $note)
                 }
+                .yubraeGlassListRowBackground(palette: palette)
                 Section("勾选待报销账单（已选 \(selectedIds.count) 笔）") {
                     ForEach(pendingTxs) { tx in
                         let checked = selectedIds.contains(tx.id)
@@ -2622,7 +2686,9 @@ private struct SettleReimburseSheet: View {
                         .buttonStyle(.plain)
                     }
                 }
+                .yubraeGlassListRowBackground(palette: palette)
             }
+            .modifier(AssetsLiquidGlassListModifier(palette: palette))
             .navigationTitle("报销回款核销")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -2646,6 +2712,71 @@ private struct SettleReimburseSheet: View {
                     .disabled(selectedIds.isEmpty || targetAccountId <= 0)
                 }
             }
+        }
+    }
+}
+
+// MARK: - Assets Liquid Glass Modifiers (Zero-Impact for Non-Glass Themes)
+
+private struct AssetsSearchBoxModifier: ViewModifier {
+    let palette: YubraePalette
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content.yubraeGlassInputStyle(palette: palette, cornerRadius: 14)
+        } else {
+            content.background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(palette.surface)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(palette.outline, lineWidth: 0.8)
+                    )
+            )
+        }
+    }
+}
+
+private struct AssetsTogglePillModifier: ViewModifier {
+    let palette: YubraePalette
+    let isActive: Bool
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content
+                .background {
+                    Capsule(style: .continuous)
+                        .fill(.ultraThinMaterial)
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .fill(isActive ? palette.accentSoftFill.opacity(0.72) : palette.glassTint)
+                        )
+                }
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(
+                            isActive ? palette.primary.opacity(0.45) : palette.glassBorderTop.opacity(0.74),
+                            lineWidth: 0.85
+                        )
+                )
+        } else {
+            content
+                .background(Capsule().fill(isActive ? palette.accentSoftFill : palette.surface))
+                .overlay(Capsule().strokeBorder(isActive ? palette.primary.opacity(0.4) : palette.outline, lineWidth: 0.8))
+        }
+    }
+}
+
+private struct AssetsLiquidGlassListModifier: ViewModifier {
+    let palette: YubraePalette
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content
+                .scrollContentBackground(.hidden)
+                .yubraeScreenBackground(palette: palette)
+        } else {
+            content
         }
     }
 }

@@ -192,6 +192,7 @@ public enum ThemeStyle: String, CaseIterable, Identifiable, Codable, Sendable {
     case coralSunset = "CORAL_SUNSET"
     case obsidianMono = "OBSIDIAN_MONO"
     case latteMocha = "LATTE_MOCHA"
+    case liquidGlass = "LIQUID_GLASS"
 
     public var id: String { rawValue }
 
@@ -205,6 +206,7 @@ public enum ThemeStyle: String, CaseIterable, Identifiable, Codable, Sendable {
     public static let CORAL_SUNSET = ThemeStyle.coralSunset.rawValue
     public static let OBSIDIAN_MONO = ThemeStyle.obsidianMono.rawValue
     public static let LATTE_MOCHA = ThemeStyle.latteMocha.rawValue
+    public static let LIQUID_GLASS = ThemeStyle.liquidGlass.rawValue
 
     public var displayName: String {
         switch self {
@@ -218,6 +220,7 @@ public enum ThemeStyle: String, CaseIterable, Identifiable, Codable, Sendable {
         case .coralSunset: return "丹霞珊瑚"
         case .obsidianMono: return "极简曜石"
         case .latteMocha: return "醇香拿铁"
+        case .liquidGlass: return "液态玻璃"
         }
     }
 
@@ -233,6 +236,7 @@ public enum ThemeStyle: String, CaseIterable, Identifiable, Codable, Sendable {
         case .coralSunset: return "活力暖橘 · 陶土质感"
         case .obsidianMono: return "黑白高对比 · 高级商务"
         case .latteMocha: return "温润咖啡 · 暖棕质感"
+        case .liquidGlass: return "通透折光 · 冰晶浮层"
         }
     }
 
@@ -248,6 +252,7 @@ public enum ThemeStyle: String, CaseIterable, Identifiable, Codable, Sendable {
         case .coralSunset: return 0xFFE05A47
         case .obsidianMono: return 0xFF181A1F
         case .latteMocha: return 0xFF8C5A3C
+        case .liquidGlass: return 0xFF0A7AFF
         }
     }
 
@@ -263,6 +268,7 @@ public enum ThemeStyle: String, CaseIterable, Identifiable, Codable, Sendable {
         case .coralSunset: return 0xFFFFE1DC
         case .obsidianMono: return 0xFFE4E7EC
         case .latteMocha: return 0xFFF4E6DC
+        case .liquidGlass: return 0xFFD9EEFF
         }
     }
 

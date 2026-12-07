@@ -22,6 +22,7 @@ enum class ThemeMode {
 
 object ThemeStyle {
     const val YIMU_FRESH = "YIMU_FRESH"
+    const val LIQUID_GLASS = "LIQUID_GLASS"
     const val PRISM_TEAL = "PRISM_TEAL"
     const val SAKURA_PINK = "SAKURA_PINK"
     const val SKY_BLUE = "SKY_BLUE"
@@ -34,6 +35,7 @@ object ThemeStyle {
 
     val all = listOf(
         YIMU_FRESH,
+        LIQUID_GLASS,
         PRISM_TEAL,
         SAKURA_PINK,
         SKY_BLUE,

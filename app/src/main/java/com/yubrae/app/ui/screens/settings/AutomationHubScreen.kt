@@ -85,9 +85,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -103,18 +105,26 @@ import com.yubrae.app.capture.DeviceRomProfile
 import com.yubrae.app.capture.FloatingConfirmService
 import com.yubrae.app.core.contract.DevicePermissionReport
 import com.yubrae.app.data.prefs.ThemeMode
+import com.yubrae.app.data.prefs.ThemeStyle
 import com.yubrae.app.ui.components.CompactHairlineDivider
 import com.yubrae.app.ui.components.CompactSwitchRow
 import com.yubrae.app.ui.components.CurrencyPickerDialog
+import com.yubrae.app.ui.components.GlassAdaptivePill
+import com.yubrae.app.ui.components.GlassAdaptiveSurface
 import com.yubrae.app.ui.components.QuickCurrencySelectorRow
 import com.yubrae.app.ui.components.TopStatusBarScrim
 import com.yubrae.app.ui.components.YimuCard
 import com.yubrae.app.ui.components.YubraeBrandMark
 import com.yubrae.app.ui.components.YubraeDialog
+import com.yubrae.app.ui.components.kairoFilterChipBorder
+import com.yubrae.app.ui.components.kairoFilterChipColors
+import com.yubrae.app.ui.components.kairoOutlinedTextFieldColors
+import com.yubrae.app.ui.components.rememberLiquidGlassTopAppBarScrollBehavior
 import com.yubrae.app.ui.security.BiometricLockHelper
 import com.yubrae.app.ui.theme.KairoTheme
 import com.yubrae.app.ui.theme.KairoThemePreset
 import com.yubrae.app.ui.theme.KairoThemePresets
+import com.yubrae.app.ui.theme.liquidGlassTopAppBarColors
 import com.yubrae.app.ui.theme.tabular
 import com.yubrae.app.ui.viewmodel.KairoMainViewModel
 import com.yubrae.app.update.AppUpdateManager
@@ -238,12 +248,14 @@ fun MineHubScreen(
         }
     }
 
+    val isGlass = KairoTheme.semantic.isLiquidGlass
+
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
-                bottom = contentPadding.calculateBottomPadding() + 28.dp
+                bottom = contentPadding.calculateBottomPadding() + if (isGlass) 36.dp else 28.dp
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -482,10 +494,42 @@ private fun MineBrandHeaderCard(
         else -> "自动记账"
     }
 
+    val glass = semantic.glass
+    val heroShape = RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp)
+    val glassHeroOverlayModifier = if (glass != null) {
+        val sheenAlphaTop = if (glass.isDark) 0.14f else 0.28f
+        val sheenAlphaBottom = if (glass.isDark) 0.10f else 0.22f
+        Modifier
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(
+                        glass.cardSpecularTop.copy(alpha = sheenAlphaTop),
+                        Color.Transparent,
+                        glass.cardSpecularBottom.copy(alpha = sheenAlphaBottom)
+                    ),
+                    start = Offset.Zero,
+                    end = Offset(900f, 520f)
+                )
+            )
+            .border(
+                width = 0.85.dp,
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        glass.rimTopStart.copy(alpha = 0.55f),
+                        glass.rimMid.copy(alpha = 0.45f),
+                        glass.rimBottomEnd.copy(alpha = 0.85f)
+                    )
+                ),
+                shape = heroShape
+            )
+    } else {
+        Modifier
+    }
+
     Column(modifier = Modifier.fillMaxWidth()) {
         // 全宽柔和渐变顶栏：右上角轻量状态与隐私开关，中央水平居中展示品牌徽标与「余白」
         Surface(
-            shape = RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp),
+            shape = heroShape,
             color = Color.Transparent,
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -493,6 +537,7 @@ private fun MineBrandHeaderCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Brush.linearGradient(colors = semantic.heroGradient))
+                    .then(glassHeroOverlayModifier)
                     .then(topModifier)
                     .padding(start = 14.dp, end = 14.dp, bottom = 18.dp)
             ) {
@@ -505,9 +550,14 @@ private fun MineBrandHeaderCard(
                         horizontalArrangement = Arrangement.End,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = pillBg,
+                        GlassAdaptivePill(
+                            selected = autoCaptureEnabled && allReady,
+                            accentTint = when {
+                                !autoCaptureEnabled -> null
+                                allReady -> semantic.income
+                                else -> semantic.warning
+                            },
+                            fallbackColor = pillBg,
                             onClick = onOpenAutoCapture
                         ) {
                             Row(
@@ -531,15 +581,15 @@ private fun MineBrandHeaderCard(
                             }
                         }
                         Spacer(modifier = Modifier.width(8.dp))
-                        Surface(
-                            shape = CircleShape,
-                            color = semantic.heroPillBg,
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .clickable(onClick = onTogglePrivacy)
+                        GlassAdaptivePill(
+                            fallbackColor = semantic.heroPillBg,
+                            modifier = Modifier.size(30.dp),
+                            onClick = onTogglePrivacy
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
                                 Icon(
                                     imageVector = if (privacyMasked) {
                                         Icons.Rounded.VisibilityOff
@@ -590,7 +640,7 @@ private fun MineBrandHeaderCard(
                     VerticalDivider(
                         modifier = Modifier.height(24.dp),
                         thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                        color = glass?.hairline ?: MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
                     )
                     BrandStatMetricCell(
                         value = totalTransactions.toString(),
@@ -600,7 +650,7 @@ private fun MineBrandHeaderCard(
                     VerticalDivider(
                         modifier = Modifier.height(24.dp),
                         thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                        color = glass?.hairline ?: MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
                     )
                     BrandStatMetricCell(
                         value = ledgerCount.toString(),
@@ -662,12 +712,16 @@ private fun QuickToolCard(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Surface(
+            GlassAdaptiveSurface(
                 shape = CircleShape,
-                color = accentColor.copy(alpha = 0.13f),
+                tintColor = accentColor.copy(alpha = 0.18f),
+                fallbackColor = accentColor.copy(alpha = 0.13f),
                 modifier = Modifier.size(40.dp)
             ) {
-                Box(contentAlignment = Alignment.Center) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
                     Icon(
                         imageVector = icon,
                         contentDescription = label,
@@ -738,7 +792,14 @@ fun AutoCaptureSettingsScreen(
         viewModel.refreshPermissions()
     }
 
+    val topBarScrollBehavior = rememberLiquidGlassTopAppBarScrollBehavior()
     Scaffold(
+        modifier = if (topBarScrollBehavior != null) {
+            Modifier.nestedScroll(topBarScrollBehavior.nestedScrollConnection)
+        } else {
+            Modifier
+        },
+        containerColor = KairoTheme.screenContainerColor,
         topBar = {
             TopAppBar(
                 title = { Text("自动记账与权限") },
@@ -746,7 +807,9 @@ fun AutoCaptureSettingsScreen(
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
                     }
-                }
+                },
+                colors = liquidGlassTopAppBarColors(),
+                scrollBehavior = topBarScrollBehavior
             )
         }
     ) { innerPadding ->
@@ -936,9 +999,9 @@ fun AutoCaptureSettingsScreen(
                         )
 
                         AnimatedVisibility(visible = settings.autoAccountingBridgeEnabled) {
-                            Surface(
+                            GlassAdaptiveSurface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(
@@ -992,12 +1055,15 @@ fun AutoCaptureSettingsScreen(
                                 )
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     listOf(3 to "3秒", 5 to "5秒", 8 to "8秒", 15 to "15秒", 0 to "不自动").forEach { (sec, label) ->
+                                        val isSecSelected = settings.floatingAutoConfirmSeconds == sec
                                         FilterChip(
-                                            selected = settings.floatingAutoConfirmSeconds == sec,
+                                            selected = isSecSelected,
                                             onClick = {
                                                 viewModel.updateSettings { it.copy(floatingAutoConfirmSeconds = sec) }
                                             },
-                                            label = { Text(label) }
+                                            label = { Text(label) },
+                                            colors = kairoFilterChipColors(),
+                                            border = kairoFilterChipBorder(selected = isSecSelected)
                                         )
                                     }
                                 }
@@ -1120,7 +1186,15 @@ fun AppearanceSecurityScreen(
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     var showBaseCurrencyPicker by remember { mutableStateOf(false) }
 
+    val topBarScrollBehavior = rememberLiquidGlassTopAppBarScrollBehavior()
+
     Scaffold(
+        modifier = if (topBarScrollBehavior != null) {
+            Modifier.nestedScroll(topBarScrollBehavior.nestedScrollConnection)
+        } else {
+            Modifier
+        },
+        containerColor = KairoTheme.screenContainerColor,
         topBar = {
             TopAppBar(
                 title = { Text("外观与隐私") },
@@ -1128,7 +1202,9 @@ fun AppearanceSecurityScreen(
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
                     }
-                }
+                },
+                colors = liquidGlassTopAppBarColors(),
+                scrollBehavior = topBarScrollBehavior
             )
         }
     ) { innerPadding ->
@@ -1218,10 +1294,13 @@ fun AppearanceSecurityScreen(
                                 ThemeMode.LIGHT to "浅色",
                                 ThemeMode.DARK to "深色"
                             ).forEach { (mode, label) ->
+                                val isModeSelected = settings.themeMode == mode
                                 FilterChip(
-                                    selected = settings.themeMode == mode,
+                                    selected = isModeSelected,
                                     onClick = { viewModel.updateSettings { it.copy(themeMode = mode) } },
-                                    label = { Text(label) }
+                                    label = { Text(label) },
+                                    colors = kairoFilterChipColors(),
+                                    border = kairoFilterChipBorder(selected = isModeSelected)
                                 )
                             }
                         }
@@ -1382,6 +1461,7 @@ fun AppearanceSecurityScreen(
                             isError = mirrorInputError != null,
                             supportingText = mirrorInputError?.let { err -> { Text(err) } },
                             singleLine = true,
+                            colors = kairoOutlinedTextFieldColors(),
                             trailingIcon = {
                                 TextButton(onClick = {
                                     when (val validation = AppUpdateManager.validateMirrorPrefix(mirrorInput)) {
@@ -1430,6 +1510,9 @@ private fun ThemePresetGalleryCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isGlassThemeActive = KairoTheme.semantic.isLiquidGlass
+    val isLiquidGlassPreset = preset.id.equals(ThemeStyle.LIQUID_GLASS, ignoreCase = true)
+    val cardShape = RoundedCornerShape(16.dp)
     val border = if (selected) {
         BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
     } else {
@@ -1441,57 +1524,172 @@ private fun ThemePresetGalleryCard(
         MaterialTheme.colorScheme.surfaceContainerLow
     }
 
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = containerColor,
-        border = border,
-        modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
+    GlassAdaptiveSurface(
+        shape = cardShape,
+        elevated = selected,
+        tintColor = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else null,
+        fallbackColor = containerColor,
+        fallbackBorder = border,
+        modifier = modifier.then(
+            if (isGlassThemeActive && selected) {
+                Modifier.border(2.dp, MaterialTheme.colorScheme.primary, cardShape)
+            } else {
+                Modifier
+            }
+        ),
+        onClick = onClick
     ) {
         Column {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(44.dp)
-                    .background(Brush.linearGradient(colors = preset.previewGradient))
-                    .padding(horizontal = 10.dp, vertical = 8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.align(Alignment.CenterStart),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+            if (isLiquidGlassPreset) {
+                // 液态玻璃专属质感预览：渐变冰晶光晕底 + 对角镜面反光带 + 折光高亮边框 + 通透微胶囊
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .background(Brush.linearGradient(colors = preset.previewGradient))
+                        .background(
+                            Brush.radialGradient(
+                                colors = listOf(
+                                    Color(0xFF7DD3FC).copy(alpha = 0.44f),
+                                    Color.Transparent
+                                ),
+                                center = Offset(38f, 18f),
+                                radius = 140f
+                            )
+                        )
+                        .background(
+                            Brush.radialGradient(
+                                colors = listOf(
+                                    Color(0xFFC4B5FD).copy(alpha = 0.36f),
+                                    Color.Transparent
+                                ),
+                                center = Offset(260f, 100f),
+                                radius = 160f
+                            )
+                        )
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    Color.White.copy(alpha = 0.52f),
+                                    Color.White.copy(alpha = 0.14f),
+                                    Color.Transparent
+                                ),
+                                start = Offset(10f, 0f),
+                                end = Offset(210f, 110f)
+                            )
+                        )
+                        .border(
+                            width = 1.dp,
+                            brush = Brush.linearGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = 0.92f),
+                                    Color(0xFF7AD7FF).copy(alpha = 0.55f),
+                                    Color.White.copy(alpha = 0.72f)
+                                )
+                            ),
+                            shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
+                        )
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(16.dp)
-                            .clip(CircleShape)
-                            .background(preset.previewPrimary)
-                            .border(1.5.dp, Color.White.copy(alpha = 0.92f), CircleShape)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(12.dp)
-                            .clip(CircleShape)
-                            .background(preset.previewSecondary)
-                            .border(1.dp, Color.White.copy(alpha = 0.88f), CircleShape)
-                    )
-                }
-                if (selected) {
                     Surface(
                         shape = CircleShape,
-                        color = Color.White.copy(alpha = 0.94f),
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .size(20.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.CheckCircle,
-                                contentDescription = "已选中",
-                                tint = preset.previewPrimary,
-                                modifier = Modifier.size(16.dp)
+                        color = Color.White.copy(alpha = 0.44f),
+                        border = BorderStroke(
+                            width = 0.8.dp,
+                            brush = Brush.linearGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = 0.95f),
+                                    Color(0xFF93E2FF).copy(alpha = 0.58f)
+                                )
                             )
+                        ),
+                        modifier = Modifier.align(Alignment.CenterStart)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .clip(CircleShape)
+                                    .background(preset.previewPrimary)
+                                    .border(1.2.dp, Color.White.copy(alpha = 0.95f), CircleShape)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .clip(CircleShape)
+                                    .background(preset.previewSecondary)
+                                    .border(1.dp, Color.White.copy(alpha = 0.90f), CircleShape)
+                            )
+                        }
+                    }
+                    if (selected) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.White.copy(alpha = 0.94f),
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .size(20.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = "已选中",
+                                    tint = preset.previewPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .background(Brush.linearGradient(colors = preset.previewGradient))
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.align(Alignment.CenterStart),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(16.dp)
+                                .clip(CircleShape)
+                                .background(preset.previewPrimary)
+                                .border(1.5.dp, Color.White.copy(alpha = 0.92f), CircleShape)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(12.dp)
+                                .clip(CircleShape)
+                                .background(preset.previewSecondary)
+                                .border(1.dp, Color.White.copy(alpha = 0.88f), CircleShape)
+                        )
+                    }
+                    if (selected) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.White.copy(alpha = 0.94f),
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .size(20.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = "已选中",
+                                    tint = preset.previewPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -1589,9 +1787,10 @@ private fun PermissionHealthCard(
 
             if (report != null) {
                 if (!report.isRooted) {
-                    Surface(
+                    GlassAdaptiveSurface(
                         shape = RoundedCornerShape(12.dp),
-                        color = semantic.incomeContainer.copy(alpha = 0.55f),
+                        tintColor = semantic.incomeContainer.copy(alpha = 0.45f),
+                        fallbackColor = semantic.incomeContainer.copy(alpha = 0.55f),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
@@ -1639,9 +1838,10 @@ private fun PermissionHealthCard(
                 val showRestrictedHint = DeviceRomProfile.needsRestrictedSettingsHint() &&
                     (!report.notificationListenerEnabled || !report.accessibilityServiceEnabled)
                 if (showRestrictedHint) {
-                    Surface(
+                    GlassAdaptiveSurface(
                         shape = RoundedCornerShape(12.dp),
-                        color = semantic.warningContainer.copy(alpha = 0.65f),
+                        tintColor = semantic.warningContainer.copy(alpha = 0.55f),
+                        fallbackColor = semantic.warningContainer.copy(alpha = 0.65f),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -1800,9 +2000,10 @@ private fun PermissionRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Surface(
-                shape = CircleShape,
-                color = if (granted) semantic.incomeContainer else semantic.warningContainer
+            GlassAdaptivePill(
+                selected = false,
+                accentTint = if (granted) semantic.income else semantic.warning,
+                fallbackColor = if (granted) semantic.incomeContainer else semantic.warningContainer
             ) {
                 Text(
                     text = if (granted) okLabel else failLabel,
@@ -1842,12 +2043,16 @@ private fun HubNavRow(
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Surface(
+        GlassAdaptiveSurface(
             shape = RoundedCornerShape(10.dp),
-            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+            tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+            fallbackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
             modifier = Modifier.size(34.dp)
         ) {
-            Box(contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
@@ -1886,9 +2091,10 @@ private fun HubNavRow(
         }
         if (!statusText.isNullOrBlank()) {
             Spacer(modifier = Modifier.width(8.dp))
-            Surface(
-                shape = CircleShape,
-                color = if (highlightStatus) {
+            GlassAdaptivePill(
+                selected = highlightStatus,
+                accentTint = if (highlightStatus) MaterialTheme.colorScheme.primary else null,
+                fallbackColor = if (highlightStatus) {
                     MaterialTheme.colorScheme.primaryContainer
                 } else {
                     MaterialTheme.colorScheme.surfaceContainerLow

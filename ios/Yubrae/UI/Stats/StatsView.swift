@@ -194,9 +194,9 @@ public struct StatsView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 10)
-                .padding(.bottom, 40)
+                .yubraeFloatingTabScrollBottomPadding(palette: palette, base: 40)
             }
-            .background(palette.background.ignoresSafeArea())
+            .yubraeScreenBackground(palette: palette)
             .navigationTitle("统计")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -326,8 +326,7 @@ public struct StatsView: View {
                             .foregroundColor(palette.textPrimary)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
-                            .background(Capsule().fill(palette.surfaceSecondary))
-                            .overlay(Capsule().strokeBorder(palette.outline, lineWidth: 0.7))
+                            .modifier(StatsPeriodPillModifier(palette: palette))
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("选择统计周期")
@@ -358,7 +357,7 @@ public struct StatsView: View {
     }
 
     private func metricBox(title: String, value: String, accent: Color) -> some View {
-        YubraeCard(palette: palette, padding: 12, cornerRadius: 14) {
+        YubraeCard(palette: palette, padding: 12, cornerRadius: 14, elevated: palette.isLiquidGlass) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
                     .font(.caption)
@@ -419,9 +418,25 @@ public struct StatsView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 8)
-                        .background(
+                        .background {
+                            if palette.isLiquidGlass {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(.ultraThinMaterial)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .fill(palette.incomeColor.opacity(0.12))
+                                    )
+                            } else {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(palette.incomeColor.opacity(0.10))
+                            }
+                        }
+                        .overlay(
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(palette.incomeColor.opacity(0.10))
+                                .strokeBorder(
+                                    palette.isLiquidGlass ? palette.incomeColor.opacity(0.28) : Color.clear,
+                                    lineWidth: 0.7
+                                )
                         )
                     }
 
@@ -452,9 +467,25 @@ public struct StatsView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 8)
-                        .background(
+                        .background {
+                            if palette.isLiquidGlass {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(.ultraThinMaterial)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .fill(palette.warningColor.opacity(0.12))
+                                    )
+                            } else {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(palette.warningColor.opacity(0.10))
+                            }
+                        }
+                        .overlay(
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(palette.warningColor.opacity(0.10))
+                                .strokeBorder(
+                                    palette.isLiquidGlass ? palette.warningColor.opacity(0.28) : Color.clear,
+                                    lineWidth: 0.7
+                                )
                         )
                     }
                 }
@@ -554,10 +585,15 @@ public struct StatsView: View {
                 .chartLegend(position: .top, alignment: .trailing)
                 .chartXAxis {
                     AxisMarks(values: visibleXLabels) { value in
+                        if palette.isLiquidGlass {
+                            AxisGridLine(stroke: StrokeStyle(lineWidth: 0.4))
+                                .foregroundStyle(palette.outline)
+                        }
                         AxisValueLabel {
                             if let label = value.as(String.self) {
                                 Text(label)
                                     .font(.caption2)
+                                    .foregroundColor(palette.textSecondary)
                                     .lineLimit(1)
                             }
                         }
@@ -773,6 +809,12 @@ public struct StatsView: View {
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 3)
                                     .background(Capsule().fill(Color(argbHex: item.colorHex).opacity(0.14)))
+                                    .overlay(
+                                        Capsule().strokeBorder(
+                                            palette.isLiquidGlass ? Color(argbHex: item.colorHex).opacity(0.32) : Color.clear,
+                                            lineWidth: 0.7
+                                        )
+                                    )
                                 Text("\(item.count) 笔")
                                     .font(.caption2)
                                     .foregroundColor(palette.textSecondary)
@@ -976,6 +1018,11 @@ private struct YubraeDonutChart: View {
 private struct QuickBudgetCreateSheet: View {
     @ObservedObject var store: LedgerStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var palette: YubraePalette {
+        YubraeTheme.palette(for: store.settings, colorScheme: colorScheme)
+    }
 
     @State private var name: String = ""
     @State private var categoryId: Int64 = 0
@@ -986,23 +1033,27 @@ private struct QuickBudgetCreateSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                TextField("预算名称（留空自动命名）", text: $name)
-                Picker("适用范围", selection: $categoryId) {
-                    Text("全部分类（总预算）").tag(Int64(0))
-                    ForEach(store.parentCategories(for: TransactionType.EXPENSE)) { cat in
-                        Text(cat.name).tag(cat.id)
+                Group {
+                    TextField("预算名称（留空自动命名）", text: $name)
+                    Picker("适用范围", selection: $categoryId) {
+                        Text("全部分类（总预算）").tag(Int64(0))
+                        ForEach(store.parentCategories(for: TransactionType.EXPENSE)) { cat in
+                            Text(cat.name).tag(cat.id)
+                        }
+                    }
+                    Picker("预算周期", selection: $period) {
+                        Text("月度预算").tag("MONTHLY")
+                        Text("年度预算").tag("YEARLY")
+                    }
+                    TextField("预算限额 (\(store.settings.baseCurrency))", text: $limitText)
+                        .keyboardType(.decimalPad)
+                    if period == "MONTHLY" {
+                        Toggle("结余结转到下月", isOn: $rolloverEnabled)
                     }
                 }
-                Picker("预算周期", selection: $period) {
-                    Text("月度预算").tag("MONTHLY")
-                    Text("年度预算").tag("YEARLY")
-                }
-                TextField("预算限额 (\(store.settings.baseCurrency))", text: $limitText)
-                    .keyboardType(.decimalPad)
-                if period == "MONTHLY" {
-                    Toggle("结余结转到下月", isOn: $rolloverEnabled)
-                }
+                .yubraeGlassListRowBackground(palette: palette)
             }
+            .modifier(StatsLiquidGlassListModifier(palette: palette))
             .navigationTitle("新建预算")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1046,5 +1097,33 @@ private struct QuickBudgetCreateSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+}
+
+private struct StatsPeriodPillModifier: ViewModifier {
+    let palette: YubraePalette
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content.yubraeGlassPill(palette: palette, selected: false)
+        } else {
+            content
+                .background(Capsule().fill(palette.surfaceSecondary))
+                .overlay(Capsule().strokeBorder(palette.outline, lineWidth: 0.7))
+        }
+    }
+}
+
+private struct StatsLiquidGlassListModifier: ViewModifier {
+    let palette: YubraePalette
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content
+                .scrollContentBackground(.hidden)
+                .yubraeScreenBackground(palette: palette)
+        } else {
+            content
+        }
     }
 }
