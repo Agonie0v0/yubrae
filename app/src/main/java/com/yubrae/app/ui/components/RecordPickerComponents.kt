@@ -98,7 +98,9 @@ import com.yubrae.app.domain.RecordUsageRanker
 import com.yubrae.app.domain.TagDisplayItem
 import com.yubrae.app.ui.theme.KairoTheme
 import com.yubrae.app.ui.theme.liquidGlassPill
+import com.yubrae.app.ui.theme.liquidGlassPress
 import com.yubrae.app.ui.theme.liquidGlassSurface
+import com.yubrae.app.ui.theme.liquidGlassWithin
 import com.yubrae.app.ui.theme.tabular
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -617,17 +619,7 @@ internal fun CategoryExplorerPanel(
                                                             }
                                                         )
                                                     }
-                                                    GlassAdaptivePill(
-                                                        selected = false,
-                                                        accentTint = MaterialTheme.colorScheme.primary,
-                                                        fallbackColor = Color.Transparent,
-                                                        fallbackBorder = BorderStroke(
-                                                            0.7.dp,
-                                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                                                        ),
-                                                        contentColor = MaterialTheme.colorScheme.primary,
-                                                        onClick = { openInlineCreate("", activeParent.id) }
-                                                    ) {
+                                                    val addSubContent: @Composable () -> Unit = {
                                                         Row(
                                                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                                                             verticalAlignment = Alignment.CenterVertically,
@@ -646,6 +638,36 @@ internal fun CategoryExplorerPanel(
                                                                 fontWeight = FontWeight.SemiBold
                                                             )
                                                         }
+                                                    }
+                                                    if (KairoTheme.semantic.isLiquidGlass) {
+                                                        Surface(
+                                                            shape = CircleShape,
+                                                            color = Color.Transparent,
+                                                            contentColor = MaterialTheme.colorScheme.primary,
+                                                            modifier = Modifier
+                                                                .liquidGlassPress(maxScale = 1.045f)
+                                                                .clip(CircleShape)
+                                                                .liquidGlassWithin(
+                                                                    shape = CircleShape,
+                                                                    active = false,
+                                                                    accentTint = MaterialTheme.colorScheme.primary
+                                                                )
+                                                                .clickable { openInlineCreate("", activeParent.id) },
+                                                            content = addSubContent
+                                                        )
+                                                    } else {
+                                                        GlassAdaptivePill(
+                                                            selected = false,
+                                                            accentTint = MaterialTheme.colorScheme.primary,
+                                                            fallbackColor = Color.Transparent,
+                                                            fallbackBorder = BorderStroke(
+                                                                0.7.dp,
+                                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                                            ),
+                                                            contentColor = MaterialTheme.colorScheme.primary,
+                                                            onClick = { openInlineCreate("", activeParent.id) },
+                                                            content = addSubContent
+                                                        )
                                                     }
                                                 }
                                             }
@@ -675,6 +697,7 @@ private fun CategoryGridCellTile(
     val tileShape = RoundedCornerShape(11.dp)
     Column(
         modifier = modifier
+            .liquidGlassPress(maxScale = 1.045f)
             .clip(tileShape)
             .then(
                 when {
@@ -780,13 +803,7 @@ private fun SubCategoryCartoonPill(
     onClick: () -> Unit
 ) {
     val catColor = Color(category.colorHex)
-    GlassAdaptivePill(
-        selected = selected,
-        accentTint = catColor,
-        fallbackColor = if (selected) catColor.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerHigh,
-        fallbackBorder = if (selected) BorderStroke(1.dp, catColor.copy(alpha = 0.85f)) else null,
-        onClick = onClick
-    ) {
+    val content: @Composable () -> Unit = {
         Row(
             modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -806,6 +823,31 @@ private fun SubCategoryCartoonPill(
                 overflow = TextOverflow.Ellipsis
             )
         }
+    }
+    if (KairoTheme.semantic.isLiquidGlass) {
+        Surface(
+            shape = CircleShape,
+            color = Color.Transparent,
+            modifier = Modifier
+                .liquidGlassPress(maxScale = 1.045f)
+                .clip(CircleShape)
+                .liquidGlassWithin(
+                    shape = CircleShape,
+                    active = selected,
+                    accentTint = if (selected) catColor else null
+                )
+                .clickable(onClick = onClick),
+            content = content
+        )
+    } else {
+        GlassAdaptivePill(
+            selected = selected,
+            accentTint = catColor,
+            fallbackColor = if (selected) catColor.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+            fallbackBorder = if (selected) BorderStroke(1.dp, catColor.copy(alpha = 0.85f)) else null,
+            onClick = onClick,
+            content = content
+        )
     }
 }
 
@@ -1339,12 +1381,7 @@ internal fun GroupedTagPickerPanel(
                                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
                             )
                         }
-                        GlassAdaptivePill(
-                            selected = showCreateStyleDrawer,
-                            accentTint = MaterialTheme.colorScheme.primary,
-                            fallbackColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
-                            onClick = { showCreateStyleDrawer = !showCreateStyleDrawer }
-                        ) {
+                        val styleBtnContent: @Composable () -> Unit = {
                             Row(
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1363,6 +1400,30 @@ internal fun GroupedTagPickerPanel(
                                     modifier = Modifier.size(13.dp)
                                 )
                             }
+                        }
+                        if (KairoTheme.semantic.isLiquidGlass) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.Transparent,
+                                modifier = Modifier
+                                    .liquidGlassPress(maxScale = 1.045f)
+                                    .clip(CircleShape)
+                                    .liquidGlassWithin(
+                                        shape = CircleShape,
+                                        active = showCreateStyleDrawer,
+                                        accentTint = if (showCreateStyleDrawer) MaterialTheme.colorScheme.primary else null
+                                    )
+                                    .clickable { showCreateStyleDrawer = !showCreateStyleDrawer },
+                                content = styleBtnContent
+                            )
+                        } else {
+                            GlassAdaptivePill(
+                                selected = showCreateStyleDrawer,
+                                accentTint = MaterialTheme.colorScheme.primary,
+                                fallbackColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
+                                onClick = { showCreateStyleDrawer = !showCreateStyleDrawer },
+                                content = styleBtnContent
+                            )
                         }
                     }
                 }
@@ -1384,6 +1445,7 @@ internal fun GroupedTagPickerPanel(
                                         label = grp,
                                         selected = newTagGroup == grp,
                                         accentColor = MaterialTheme.colorScheme.primary,
+                                        withinCard = true,
                                         onClick = { newTagGroup = grp }
                                     )
                                 }
@@ -1421,18 +1483,7 @@ internal fun GroupedTagPickerPanel(
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 items(QUICK_TAG_ICON_KEYS, key = { "ti_$it" }) { key ->
                                     val selected = newTagIcon == key
-                                    GlassAdaptivePill(
-                                        selected = selected,
-                                        accentTint = Color(newTagColor),
-                                        fallbackColor = if (selected) {
-                                            Color(newTagColor).copy(alpha = 0.16f)
-                                        } else {
-                                            MaterialTheme.colorScheme.surfaceContainerHigh
-                                        },
-                                        fallbackBorder = if (selected) BorderStroke(1.dp, Color(newTagColor)) else null,
-                                        onClick = { newTagIcon = key },
-                                        modifier = Modifier.size(28.dp)
-                                    ) {
+                                    val iconContent: @Composable () -> Unit = {
                                         Box(contentAlignment = Alignment.Center) {
                                             if (key.isEmpty()) {
                                                 Text(
@@ -1448,6 +1499,37 @@ internal fun GroupedTagPickerPanel(
                                                 )
                                             }
                                         }
+                                    }
+                                    if (KairoTheme.semantic.isLiquidGlass) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = Color.Transparent,
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .liquidGlassPress(maxScale = 1.05f)
+                                                .clip(CircleShape)
+                                                .liquidGlassWithin(
+                                                    shape = CircleShape,
+                                                    active = selected,
+                                                    accentTint = if (selected) Color(newTagColor) else null
+                                                )
+                                                .clickable { newTagIcon = key },
+                                            content = iconContent
+                                        )
+                                    } else {
+                                        GlassAdaptivePill(
+                                            selected = selected,
+                                            accentTint = Color(newTagColor),
+                                            fallbackColor = if (selected) {
+                                                Color(newTagColor).copy(alpha = 0.16f)
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceContainerHigh
+                                            },
+                                            fallbackBorder = if (selected) BorderStroke(1.dp, Color(newTagColor)) else null,
+                                            onClick = { newTagIcon = key },
+                                            modifier = Modifier.size(28.dp),
+                                            content = iconContent
+                                        )
                                     }
                                 }
                             }
@@ -1467,13 +1549,8 @@ internal fun GroupedTagPickerPanel(
                     val meta = tagMetaMap[tagName]
                     val colorHex = meta?.colorHex ?: RecordUsageRanker.stableFallbackColorHex(tagName)
                     val color = Color(colorHex)
-                    GlassAdaptiveSurface(
-                        shape = RoundedCornerShape(7.dp),
-                        tintColor = color.copy(alpha = 0.18f),
-                        fallbackColor = color.copy(alpha = 0.16f),
-                        fallbackBorder = BorderStroke(0.9.dp, color.copy(alpha = 0.75f)),
-                        onClick = { onToggleTag(tagName) }
-                    ) {
+                    val tagShape = RoundedCornerShape(7.dp)
+                    val tagContent: @Composable () -> Unit = {
                         Row(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1492,6 +1569,31 @@ internal fun GroupedTagPickerPanel(
                                 modifier = Modifier.size(12.dp)
                             )
                         }
+                    }
+                    if (KairoTheme.semantic.isLiquidGlass) {
+                        Surface(
+                            shape = tagShape,
+                            color = Color.Transparent,
+                            modifier = Modifier
+                                .liquidGlassPress(maxScale = 1.04f)
+                                .clip(tagShape)
+                                .liquidGlassWithin(
+                                    shape = tagShape,
+                                    active = true,
+                                    accentTint = color
+                                )
+                                .clickable { onToggleTag(tagName) },
+                            content = tagContent
+                        )
+                    } else {
+                        GlassAdaptiveSurface(
+                            shape = tagShape,
+                            tintColor = color.copy(alpha = 0.18f),
+                            fallbackColor = color.copy(alpha = 0.16f),
+                            fallbackBorder = BorderStroke(0.9.dp, color.copy(alpha = 0.75f)),
+                            onClick = { onToggleTag(tagName) },
+                            content = tagContent
+                        )
                     }
                 }
             }
@@ -1875,6 +1977,7 @@ internal fun CompactCalculatorKeypad(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(keyHeight)
+                                .liquidGlassPress(maxScale = 1.05f)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Text(
@@ -1920,18 +2023,22 @@ private fun CalcPadPrimarySaveKey(
     val semantic = KairoTheme.semantic
     val glass = semantic.glass
     if (semantic.isLiquidGlass && glass != null) {
-        val shape = RoundedCornerShape(11.dp)
-        val rimBrush = Brush.linearGradient(
-            listOf(
-                Color.White.copy(alpha = if (glass.isDark) 0.48f else 0.85f),
-                glass.rimMid,
-                Color.White.copy(alpha = 0.28f)
+        val shape = remember { RoundedCornerShape(11.dp) }
+        val fabBrush = remember(glass) { Brush.linearGradient(glass.fabGradient) }
+        val rimBrush = remember(glass) {
+            Brush.linearGradient(
+                listOf(
+                    Color.White.copy(alpha = if (glass.isDark) 0.48f else 0.85f),
+                    glass.rimMid,
+                    Color.White.copy(alpha = 0.28f)
+                )
             )
-        )
+        }
         Box(
             modifier = modifier
+                .liquidGlassPress(maxScale = 1.05f)
                 .clip(shape)
-                .background(Brush.linearGradient(glass.fabGradient))
+                .background(fabBrush)
                 .border(BorderStroke(0.95.dp, rimBrush), shape)
                 .clickable(onClick = onClick),
             contentAlignment = Alignment.Center
@@ -2000,7 +2107,9 @@ private fun CalcPadKey(
         fallbackColor = bg,
         contentColor = fg,
         onClick = onClick,
-        modifier = modifier.height(height)
+        modifier = modifier
+            .height(height)
+            .liquidGlassPress(maxScale = 1.05f)
     ) {
         Box(contentAlignment = Alignment.Center) {
             Text(
@@ -2034,7 +2143,9 @@ private fun CalcPadIconKey(
         fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
         onClick = onClick,
-        modifier = modifier.height(height)
+        modifier = modifier
+            .height(height)
+            .liquidGlassPress(maxScale = 1.05f)
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
@@ -2189,23 +2300,10 @@ private fun FilterPillSmall(
     selected: Boolean,
     accentColor: Color,
     leadingIconKey: String? = null,
+    withinCard: Boolean = false,
     onClick: () -> Unit
 ) {
-    GlassAdaptivePill(
-        selected = selected,
-        accentTint = accentColor,
-        fallbackColor = if (selected) {
-            accentColor.copy(alpha = 0.14f)
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f)
-        },
-        fallbackBorder = if (selected) {
-            BorderStroke(0.9.dp, accentColor.copy(alpha = 0.75f))
-        } else {
-            null
-        },
-        onClick = onClick
-    ) {
+    val pillContent: @Composable () -> Unit = {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -2226,6 +2324,39 @@ private fun FilterPillSmall(
                 maxLines = 1
             )
         }
+    }
+    if (withinCard && KairoTheme.semantic.isLiquidGlass) {
+        Surface(
+            shape = CircleShape,
+            color = Color.Transparent,
+            modifier = Modifier
+                .liquidGlassPress(maxScale = 1.045f)
+                .clip(CircleShape)
+                .liquidGlassWithin(
+                    shape = CircleShape,
+                    active = selected,
+                    accentTint = if (selected) accentColor else null
+                )
+                .clickable(onClick = onClick),
+            content = pillContent
+        )
+    } else {
+        GlassAdaptivePill(
+            selected = selected,
+            accentTint = accentColor,
+            fallbackColor = if (selected) {
+                accentColor.copy(alpha = 0.14f)
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f)
+            },
+            fallbackBorder = if (selected) {
+                BorderStroke(0.9.dp, accentColor.copy(alpha = 0.75f))
+            } else {
+                null
+            },
+            onClick = onClick,
+            content = pillContent
+        )
     }
 }
 

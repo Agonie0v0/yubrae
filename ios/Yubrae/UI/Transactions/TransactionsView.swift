@@ -384,7 +384,7 @@ public struct TransactionsView: View {
                                 .frame(width: 28, height: 28)
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(YubraeLiquidPressStyle(palette: palette, scale: 1.06, cornerRadius: 999))
                         .accessibilityLabel("上个月")
 
                         Button {
@@ -404,7 +404,7 @@ public struct TransactionsView: View {
                             .padding(.vertical, 4)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(YubraeLiquidPressStyle(palette: palette, scale: 1.05, cornerRadius: 999))
                         .accessibilityLabel("选择年月")
 
                         Button { shiftMonth(by: 1) } label: {
@@ -414,21 +414,12 @@ public struct TransactionsView: View {
                                 .frame(width: 28, height: 28)
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(YubraeLiquidPressStyle(palette: palette, scale: 1.06, cornerRadius: 999))
                         .accessibilityLabel("下个月")
                     }
                     .padding(.horizontal, palette.isLiquidGlass ? 4 : 0)
                     .padding(.vertical, palette.isLiquidGlass ? 2 : 0)
-                    .background {
-                        if palette.isLiquidGlass {
-                            Capsule(style: .continuous)
-                                .fill(palette.isDark ? Color.white.opacity(0.08) : Color.white.opacity(0.56))
-                                .overlay(
-                                    Capsule(style: .continuous)
-                                        .strokeBorder(palette.glassRimGradient, lineWidth: 0.7)
-                                )
-                        }
-                    }
+                    .modifier(HeaderWithinCapsuleModifier(palette: palette))
 
                     Spacer(minLength: 6)
 
@@ -444,17 +435,15 @@ public struct TransactionsView: View {
                                 .fixedSize(horizontal: true, vertical: false)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
-                                .background(
-                                    Capsule().fill(palette.primary.opacity(palette.isDark ? 0.18 : 0.10))
-                                )
-                                .overlay(
-                                    Capsule().strokeBorder(
-                                        palette.isLiquidGlass ? palette.primary.opacity(0.32) : Color.clear,
-                                        lineWidth: 0.7
+                                .modifier(
+                                    HeaderWithinCapsuleModifier(
+                                        palette: palette,
+                                        tint: palette.primary,
+                                        nonGlassFill: palette.primary.opacity(palette.isDark ? 0.18 : 0.10)
                                     )
                                 )
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(YubraeLiquidPressStyle(palette: palette, scale: 1.05, cornerRadius: 999))
                     }
                 }
 
@@ -481,7 +470,7 @@ public struct TransactionsView: View {
                     }
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(YubraeLiquidPressStyle(palette: palette, scale: 1.015, cornerRadius: 12, showSpecularFlash: false))
                 .accessibilityLabel("查看本月收支详情")
 
                 // 优惠 / 手续费极轻一行（均为 0 时零占位）
@@ -528,12 +517,7 @@ public struct TransactionsView: View {
                     }
                     .padding(.horizontal, palette.isLiquidGlass ? 8 : 0)
                     .padding(.vertical, palette.isLiquidGlass ? 4 : 0)
-                    .background {
-                        if palette.isLiquidGlass {
-                            Capsule(style: .continuous)
-                                .fill(palette.isDark ? Color.white.opacity(0.06) : Color.white.opacity(0.42))
-                        }
-                    }
+                    .modifier(HeaderWithinCapsuleModifier(palette: palette))
                 }
             }
 
@@ -610,16 +594,7 @@ public struct TransactionsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, palette.isLiquidGlass ? 10 : 0)
         .padding(.vertical, palette.isLiquidGlass ? 8 : 0)
-        .background {
-            if palette.isLiquidGlass {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(palette.isDark ? Color.white.opacity(0.07) : Color.white.opacity(0.48))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(palette.glassRimGradient, lineWidth: 0.65)
-                    )
-            }
-        }
+        .modifier(HeaderWithinMetricTileModifier(palette: palette))
     }
 
     private var pendingBannerCard: some View {
@@ -643,17 +618,15 @@ public struct TransactionsView: View {
                     .foregroundColor(palette.warningColor)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
-                    .background(
-                        Capsule().fill(palette.warningColor.opacity(palette.isDark ? 0.22 : 0.14))
-                    )
-                    .overlay(
-                        Capsule().strokeBorder(
-                            palette.isLiquidGlass ? palette.warningColor.opacity(0.35) : Color.clear,
-                            lineWidth: 0.7
+                    .modifier(
+                        HeaderWithinCapsuleModifier(
+                            palette: palette,
+                            tint: palette.warningColor,
+                            nonGlassFill: palette.warningColor.opacity(palette.isDark ? 0.22 : 0.14)
                         )
                     )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(YubraeLiquidPressStyle(palette: palette, scale: 1.05, cornerRadius: 999))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
@@ -835,7 +808,7 @@ public struct TransactionsView: View {
                     .padding(.vertical, 8)
                     .yubraeGlassPill(palette: palette, selected: true)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(YubraeLiquidPressStyle(palette: palette, scale: 1.05, cornerRadius: 999))
             .padding(.top, 2)
         }
         .frame(maxWidth: .infinity)
@@ -1021,6 +994,34 @@ private struct SearchBoxContainerModifier: ViewModifier {
                             .strokeBorder(palette.outline, lineWidth: 0.5)
                     )
             )
+        }
+    }
+}
+
+private struct HeaderWithinCapsuleModifier: ViewModifier {
+    let palette: YubraePalette
+    var tint: Color? = nil
+    var nonGlassFill: Color? = nil
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content.yubraeGlassWithin(palette: palette, cornerRadius: 999, active: false, tint: tint)
+        } else if let nonGlassFill {
+            content.background(Capsule().fill(nonGlassFill))
+        } else {
+            content
+        }
+    }
+}
+
+private struct HeaderWithinMetricTileModifier: ViewModifier {
+    let palette: YubraePalette
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content.yubraeGlassWithin(palette: palette, cornerRadius: 12)
+        } else {
+            content
         }
     }
 }

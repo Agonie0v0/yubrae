@@ -101,8 +101,9 @@ import com.yubrae.app.ui.components.formatPrivacyAmount
 import com.yubrae.app.ui.components.transactionAmountColor
 import com.yubrae.app.ui.theme.KairoTheme
 import com.yubrae.app.ui.theme.LiquidGlassTokens
-import com.yubrae.app.ui.theme.liquidGlassPill
+import com.yubrae.app.ui.theme.liquidGlassPress
 import com.yubrae.app.ui.theme.liquidGlassSurface
+import com.yubrae.app.ui.theme.liquidGlassWithin
 import com.yubrae.app.ui.theme.tabular
 import com.yubrae.app.ui.viewmodel.DayTransactionGroup
 import com.yubrae.app.ui.viewmodel.KairoMainViewModel
@@ -230,6 +231,7 @@ internal fun TransactionsMinimalHeader(
             ) {
                 Row(
                     modifier = Modifier
+                        .liquidGlassPress(maxScale = 1.045f)
                         .clip(HeaderActionShape)
                         .clickable(onClick = onOpenLedgerManager)
                         .padding(horizontal = 4.dp, vertical = 4.dp),
@@ -275,6 +277,7 @@ internal fun TransactionsMinimalHeader(
                         Box(
                             modifier = Modifier
                                 .size(26.dp)
+                                .liquidGlassPress(maxScale = 1.06f)
                                 .clip(CircleShape)
                                 .clickable(onClick = onPrevMonth),
                             contentAlignment = Alignment.Center
@@ -288,6 +291,7 @@ internal fun TransactionsMinimalHeader(
                         }
                         Row(
                             modifier = Modifier
+                                .liquidGlassPress(maxScale = 1.045f)
                                 .clip(HeaderActionShape)
                                 .clickable(onClick = onOpenMonthPicker)
                                 .padding(horizontal = 6.dp, vertical = 3.dp),
@@ -323,6 +327,7 @@ internal fun TransactionsMinimalHeader(
                         Box(
                             modifier = Modifier
                                 .size(26.dp)
+                                .liquidGlassPress(maxScale = 1.06f)
                                 .clip(CircleShape)
                                 .clickable(onClick = onNextMonth),
                             contentAlignment = Alignment.Center
@@ -370,35 +375,41 @@ internal fun TransactionsMinimalHeader(
                 Row(
                     modifier = Modifier
                         .weight(1f)
+                        .liquidGlassPress(maxScale = 1.025f)
                         .clip(SummaryClickShape)
                         .combinedClickable(
                             onClick = onOpenSummaryDetail,
                             onLongClick = onOpenSummaryDetail
                         ),
+                    horizontalArrangement = Arrangement.spacedBy(if (isGlass) 6.dp else 0.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     MinimalSummaryMetricColumn(
                         label = if (showNonCnyLabel) "支出 · $baseCurrency" else "支出",
                         amountText = expenseText,
                         valueColor = semantic.expense,
+                        isGlass = isGlass,
                         modifier = Modifier.weight(1f)
                     )
                     MinimalSummaryMetricColumn(
                         label = "收入",
                         amountText = incomeText,
                         valueColor = semantic.income,
+                        isGlass = isGlass,
                         modifier = Modifier.weight(1f)
                     )
                     MinimalSummaryMetricColumn(
                         label = "结余",
                         amountText = balanceText,
                         valueColor = colorScheme.onSurface,
+                        isGlass = isGlass,
                         modifier = Modifier.weight(1f)
                     )
                 }
                 Box(
                     modifier = Modifier
                         .size(28.dp)
+                        .liquidGlassPress(maxScale = 1.06f)
                         .clip(CircleShape)
                         .clickable(onClick = onTogglePrivacy),
                     contentAlignment = Alignment.Center
@@ -532,10 +543,16 @@ private fun MinimalHeaderIconButton(
     Box(
         modifier = Modifier
             .size(32.dp)
+            .liquidGlassPress(maxScale = 1.06f)
             .clip(CircleShape)
             .then(
                 when {
-                    isGlass && active -> Modifier.liquidGlassPill(selected = true, accentTint = colorScheme.primary)
+                    isGlass && active -> Modifier.liquidGlassWithin(
+                        shape = CircleShape,
+                        active = true,
+                        accentTint = colorScheme.primary
+                    )
+                    isGlass -> Modifier.liquidGlassWithin(shape = CircleShape, active = false)
                     active -> Modifier.background(colorScheme.primary.copy(alpha = 0.11f))
                     else -> Modifier
                 }
@@ -557,10 +574,19 @@ private fun MinimalSummaryMetricColumn(
     label: String,
     amountText: String,
     valueColor: Color,
+    isGlass: Boolean,
     modifier: Modifier = Modifier
 ) {
+    val tileModifier = if (isGlass) {
+        modifier
+            .clip(SummaryClickShape)
+            .liquidGlassWithin(shape = SummaryClickShape, active = false)
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+    } else {
+        modifier.padding(end = 6.dp)
+    }
     Column(
-        modifier = modifier.padding(end = 6.dp),
+        modifier = tileModifier,
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         Text(
@@ -1454,11 +1480,21 @@ private fun TxFlatMicroBadge(
     containerColor: Color,
     contentColor: Color
 ) {
-    val isGlass = KairoTheme.semantic.isLiquidGlass
+    val glass = KairoTheme.semantic.glass
+    val isGlass = KairoTheme.semantic.isLiquidGlass && glass != null
     Surface(
         shape = MicroBadgeShape,
-        color = containerColor,
-        border = if (isGlass) BorderStroke(0.5.dp, contentColor.copy(alpha = 0.24f)) else null
+        color = if (isGlass) Color.Transparent else containerColor,
+        border = null,
+        modifier = if (isGlass) {
+            Modifier.liquidGlassWithin(
+                shape = MicroBadgeShape,
+                active = false,
+                accentTint = contentColor.copy(alpha = if (glass!!.isDark) 0.20f else 0.12f)
+            )
+        } else {
+            Modifier
+        }
     ) {
         Text(
             text = text,
@@ -1481,11 +1517,21 @@ private fun TxInlineFlatTag(
     colorHex: Long
 ) {
     val tint = Color(colorHex)
-    val isGlass = KairoTheme.semantic.isLiquidGlass
+    val glass = KairoTheme.semantic.glass
+    val isGlass = KairoTheme.semantic.isLiquidGlass && glass != null
     Surface(
         shape = InlineTagShape,
-        color = tint.copy(alpha = if (isGlass) 0.14f else 0.11f),
-        border = if (isGlass) BorderStroke(0.5.dp, tint.copy(alpha = 0.26f)) else null
+        color = if (isGlass) Color.Transparent else tint.copy(alpha = 0.11f),
+        border = null,
+        modifier = if (isGlass) {
+            Modifier.liquidGlassWithin(
+                shape = InlineTagShape,
+                active = false,
+                accentTint = tint.copy(alpha = if (glass!!.isDark) 0.18f else 0.11f)
+            )
+        } else {
+            Modifier
+        }
     ) {
         Text(
             text = name,
@@ -1559,6 +1605,7 @@ internal fun PendingInboxBanner(
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                     modifier = Modifier
                         .weight(1f)
+                        .liquidGlassPress(maxScale = 1.03f)
                         .clip(HeaderActionShape)
                         .clickable(onClick = onToggleExpand)
                         .padding(vertical = 3.dp)
@@ -1581,24 +1628,62 @@ internal fun PendingInboxBanner(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(
-                        onClick = onConfirmAll,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                        modifier = Modifier.height(28.dp)
-                    ) {
-                        Icon(Icons.Rounded.DoneAll, null, modifier = Modifier.size(14.dp))
-                        Spacer(modifier = Modifier.width(3.dp))
-                        Text(
-                            text = "全部确认",
-                            style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1,
-                            softWrap = false
-                        )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (isGlass) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Transparent,
+                            modifier = Modifier
+                                .height(28.dp)
+                                .liquidGlassPress(maxScale = 1.05f)
+                                .clip(CircleShape)
+                                .liquidGlassWithin(
+                                    shape = CircleShape,
+                                    active = true,
+                                    accentTint = colorScheme.primary
+                                )
+                                .clickable(onClick = onConfirmAll)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(Icons.Rounded.DoneAll, null, tint = colorScheme.primary, modifier = Modifier.size(14.dp))
+                                Text(
+                                    text = "全部确认",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    } else {
+                        TextButton(
+                            onClick = onConfirmAll,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.height(28.dp)
+                        ) {
+                            Icon(Icons.Rounded.DoneAll, null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = "全部确认",
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
                     IconButton(
                         onClick = onToggleExpand,
-                        modifier = Modifier.size(28.dp)
+                        modifier = Modifier
+                            .size(28.dp)
+                            .liquidGlassPress(maxScale = 1.06f)
                     ) {
                         Icon(
                             imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
@@ -1653,9 +1738,9 @@ internal fun PendingInboxBanner(
                                 .fillMaxWidth()
                                 .then(
                                     if (isGlass) {
-                                        Modifier.liquidGlassSurface(
+                                        Modifier.liquidGlassWithin(
                                             shape = PendingItemShape,
-                                            elevated = true
+                                            active = true
                                         )
                                     } else {
                                         Modifier
@@ -1722,21 +1807,27 @@ internal fun PendingInboxBanner(
                                         onClick = { onDeleteOne(tx) },
                                         colors = ButtonDefaults.textButtonColors(contentColor = colorScheme.error),
                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                        modifier = Modifier.height(30.dp)
+                                        modifier = Modifier
+                                            .height(30.dp)
+                                            .liquidGlassPress(maxScale = 1.045f)
                                     ) {
                                         Text("删除", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                                     }
                                     OutlinedButton(
                                         onClick = { onEditOne(tx) },
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                        modifier = Modifier.height(30.dp)
+                                        modifier = Modifier
+                                            .height(30.dp)
+                                            .liquidGlassPress(maxScale = 1.045f)
                                     ) {
                                         Text("编辑", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                                     }
                                     Button(
                                         onClick = { onConfirmOne(tx) },
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                        modifier = Modifier.height(30.dp)
+                                        modifier = Modifier
+                                            .height(30.dp)
+                                            .liquidGlassPress(maxScale = 1.045f)
                                     ) {
                                         Text("确认", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                                     }

@@ -1706,15 +1706,29 @@ public struct AppearanceAndPrivacyView: View {
     public var body: some View {
         Form {
             Section("明暗显示模式") {
-                Picker("外观模式", selection: Binding(
-                    get: { store.settings.themeMode },
-                    set: { mode in store.updateSettings { $0.themeMode = mode } }
-                )) {
-                    ForEach(ThemeMode.allCases) { mode in
-                        Text(mode.labelZh).tag(mode)
+                if palette.isLiquidGlass {
+                    YubraeLiquidSegmentedControl(
+                        items: ThemeMode.allCases,
+                        selection: Binding(
+                            get: { store.settings.themeMode },
+                            set: { mode in store.updateSettings { $0.themeMode = mode } }
+                        ),
+                        palette: palette
+                    ) { mode in
+                        mode.labelZh
                     }
+                    .padding(.vertical, 2)
+                } else {
+                    Picker("外观模式", selection: Binding(
+                        get: { store.settings.themeMode },
+                        set: { mode in store.updateSettings { $0.themeMode = mode } }
+                    )) {
+                        ForEach(ThemeMode.allCases) { mode in
+                            Text(mode.labelZh).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
                 }
-                .pickerStyle(.segmented)
 
                 Toggle("深色模式使用 OLED 纯黑背景", isOn: Binding(
                     get: { store.settings.oledPureBlack },
@@ -1883,19 +1897,29 @@ public struct AppearanceAndPrivacyView: View {
     @ViewBuilder
     private func themeStyleCardBorder(style: ThemeStyle, selected: Bool) -> some View {
         if style == .liquidGlass {
+            let glassPalette = YubraeTheme.palette(
+                for: AppSettings(themeStyle: ThemeStyle.LIQUID_GLASS, oledPureBlack: store.settings.oledPureBlack),
+                colorScheme: colorScheme
+            )
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(
-                    LinearGradient(
-                        colors: selected
-                            ? [Color(argbHex: 0xFF42A5FF), Color(argbHex: 0xFF0A7AFF)]
-                            : [
-                                Color.white.opacity(colorScheme == .dark ? 0.45 : 0.95),
-                                Color(argbHex: 0xFF7CC0FF).opacity(0.45)
+                    selected
+                        ? LinearGradient(
+                            colors: [
+                                Color(argbHex: 0xFF67E8F9),
+                                Color(argbHex: 0xFF0A7AFF),
+                                Color(argbHex: 0xFF818CF8)
                             ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: selected ? 2.0 : 1.0
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                        : glassPalette.chromaticRimGradient,
+                    lineWidth: selected ? 2.0 : 1.15
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12.5, style: .continuous)
+                        .strokeBorder(glassPalette.outerHairline, lineWidth: 0.5)
+                        .padding(-0.5)
                 )
         } else {
             RoundedRectangle(cornerRadius: 12, style: .continuous)

@@ -148,7 +148,9 @@ import com.yubrae.app.ui.components.YubraeDialog
 import com.yubrae.app.ui.components.formatPrivacyAmount
 import com.yubrae.app.ui.theme.KairoTheme
 import com.yubrae.app.ui.theme.liquidGlassPill
+import com.yubrae.app.ui.theme.liquidGlassPress
 import com.yubrae.app.ui.theme.liquidGlassSurface
+import com.yubrae.app.ui.theme.liquidGlassWithin
 import com.yubrae.app.ui.theme.tabular
 import com.yubrae.app.ui.viewmodel.KairoMainViewModel
 import java.time.LocalDate
@@ -963,6 +965,7 @@ fun AssetsScreen(
                 .align(Alignment.BottomEnd)
                 .padding(end = 16.dp, bottom = contentPadding.calculateBottomPadding() + 14.dp)
                 .size(50.dp)
+                .liquidGlassPress(maxScale = 1.06f)
                 .shadow(
                     elevation = if (isGlass) 8.dp else 5.dp,
                     shape = CircleShape,
@@ -1507,12 +1510,14 @@ private fun HeroQuickActionPill(
     Surface(
         modifier = modifier
             .height(32.dp)
+            .liquidGlassPress(maxScale = 1.05f)
             .clip(CircleShape)
             .then(
                 if (isGlass) {
-                    Modifier.liquidGlassPill(
-                        selected = active,
-                        accentTint = MaterialTheme.colorScheme.primary
+                    Modifier.liquidGlassWithin(
+                        shape = CircleShape,
+                        active = active,
+                        accentTint = if (active) MaterialTheme.colorScheme.primary else null
                     )
                 } else {
                     Modifier
@@ -1629,7 +1634,11 @@ private fun AssetSearchBar(
                     shape = CircleShape,
                     color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
                     modifier = if (isGlass) {
-                        Modifier.liquidGlassPill(selected = true, accentTint = MaterialTheme.colorScheme.primary)
+                        Modifier.liquidGlassWithin(
+                            shape = CircleShape,
+                            active = true,
+                            accentTint = MaterialTheme.colorScheme.primary
+                        )
                     } else {
                         Modifier
                     }
@@ -1647,8 +1656,15 @@ private fun AssetSearchBar(
                 Box(
                     modifier = Modifier
                         .size(24.dp)
+                        .liquidGlassPress(maxScale = 1.06f)
                         .clip(CircleShape)
-                        .background(if (isGlass) glass!!.chipFill else MaterialTheme.colorScheme.surfaceContainerHigh)
+                        .then(
+                            if (isGlass) {
+                                Modifier.liquidGlassWithin(shape = CircleShape)
+                            } else {
+                                Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            }
+                        )
                         .clickable(onClick = onClear),
                     contentAlignment = Alignment.Center
                 ) {
@@ -1719,11 +1735,16 @@ private fun YimuSummaryModuleCard(
                     Spacer(modifier = Modifier.width(4.dp))
                     Surface(
                         shape = CircleShape,
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        border = if (isGlass) {
-                            BorderStroke(0.5.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.25f))
+                        color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.errorContainer,
+                        border = null,
+                        modifier = if (isGlass) {
+                            Modifier.liquidGlassWithin(
+                                shape = CircleShape,
+                                active = true,
+                                accentTint = MaterialTheme.colorScheme.error
+                            )
                         } else {
-                            null
+                            Modifier
                         }
                     ) {
                         Text(
@@ -1949,7 +1970,7 @@ private fun YimuAccountSectionCard(
                     Surface(
                         shape = CircleShape,
                         color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = if (isGlass) Modifier.liquidGlassPill(selected = false) else Modifier
+                        modifier = if (isGlass) Modifier.liquidGlassWithin(shape = CircleShape) else Modifier
                     ) {
                         Text(
                             text = "${localAccounts.size}",
@@ -1978,10 +1999,11 @@ private fun YimuAccountSectionCard(
                     Box(
                         modifier = Modifier
                             .size(24.dp)
+                            .liquidGlassPress(maxScale = 1.06f)
                             .clip(CircleShape)
                             .then(
                                 if (isGlass) {
-                                    Modifier.liquidGlassPill(selected = false)
+                                    Modifier.liquidGlassWithin(shape = CircleShape)
                                 } else {
                                     Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f))
                                 }
@@ -2367,10 +2389,25 @@ private fun AccountStatusMiniTag(
 ) {
     val glass = KairoTheme.semantic.glass
     val isGlass = KairoTheme.semantic.isLiquidGlass && glass != null
+    val tagShape = RoundedCornerShape(4.dp)
+    val isAccent = isGlass && containerColor != glass!!.chipFill
     Surface(
-        shape = RoundedCornerShape(4.dp),
-        color = containerColor,
-        border = if (isGlass) BorderStroke(0.5.dp, glass!!.hairline) else null
+        shape = tagShape,
+        color = if (isGlass) Color.Transparent else containerColor,
+        border = null,
+        modifier = if (isGlass) {
+            Modifier.liquidGlassWithin(
+                shape = tagShape,
+                active = isAccent,
+                accentTint = if (isAccent) {
+                    contentColor.copy(alpha = if (glass!!.isDark) 0.20f else 0.12f)
+                } else {
+                    null
+                }
+            )
+        } else {
+            Modifier
+        }
     ) {
         Text(
             text = text,
@@ -2444,7 +2481,7 @@ private fun ArchivedAccountsSectionCard(
                     Surface(
                         shape = CircleShape,
                         color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHighest,
-                        modifier = if (isGlass) Modifier.liquidGlassPill(selected = false) else Modifier
+                        modifier = if (isGlass) Modifier.liquidGlassWithin(shape = CircleShape) else Modifier
                     ) {
                         Text(
                             text = "${accounts.size}",
@@ -2590,22 +2627,32 @@ private fun ArchivedInlineActionChip(
     containerColor: Color,
     onClick: () -> Unit
 ) {
-    val isGlass = KairoTheme.semantic.isLiquidGlass
+    val glass = KairoTheme.semantic.glass
+    val isGlass = KairoTheme.semantic.isLiquidGlass && glass != null
     val isNeutral = containerColor == MaterialTheme.colorScheme.surfaceContainerHighest
     Surface(
         modifier = Modifier
+            .liquidGlassPress(maxScale = 1.045f)
             .clip(CircleShape)
             .then(
-                if (isGlass && isNeutral) {
-                    Modifier.liquidGlassPill(selected = false)
+                if (isGlass) {
+                    Modifier.liquidGlassWithin(
+                        shape = CircleShape,
+                        active = !isNeutral,
+                        accentTint = if (!isNeutral) {
+                            tint.copy(alpha = if (glass!!.isDark) 0.20f else 0.12f)
+                        } else {
+                            null
+                        }
+                    )
                 } else {
                     Modifier
                 }
             )
             .clickable(onClick = onClick),
         shape = CircleShape,
-        color = if (isGlass && isNeutral) Color.Transparent else containerColor,
-        border = if (isGlass && !isNeutral) BorderStroke(0.5.dp, tint.copy(alpha = 0.25f)) else null
+        color = if (isGlass) Color.Transparent else containerColor,
+        border = null
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -3175,13 +3222,14 @@ private fun ReorderQuickStepButton(
     Box(
         modifier = Modifier
             .size(26.dp)
+            .liquidGlassPress(enabled = enabled, maxScale = 1.06f)
             .clip(CircleShape)
             .then(
                 if (enabled) {
                     Modifier
                         .then(
                             if (isGlass) {
-                                Modifier.liquidGlassPill(selected = false)
+                                Modifier.liquidGlassWithin(shape = CircleShape)
                             } else {
                                 Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f))
                             }
@@ -3599,7 +3647,7 @@ internal fun CalibrateBalanceDialog(
                     border = if (isGlass) null else BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .then(if (isGlass) Modifier.liquidGlassSurface(shape = deltaShape) else Modifier)
+                        .then(if (isGlass) Modifier.liquidGlassWithin(shape = deltaShape) else Modifier)
                 ) {
                     Row(
                         modifier = Modifier
@@ -3641,8 +3689,9 @@ internal fun CalibrateBalanceDialog(
                 border = if (isGlass) null else BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .liquidGlassPress(maxScale = 1.02f)
                     .clip(toggleShape)
-                    .then(if (isGlass) Modifier.liquidGlassSurface(shape = toggleShape) else Modifier)
+                    .then(if (isGlass) Modifier.liquidGlassWithin(shape = toggleShape) else Modifier)
                     .clickable { createRecord = !createRecord }
             ) {
                 Row(

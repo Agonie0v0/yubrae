@@ -100,7 +100,10 @@ import com.yubrae.app.ui.components.kairoOutlinedTextFieldColors
 import com.yubrae.app.ui.components.liquidGlassFabHighlight
 import com.yubrae.app.ui.components.rememberLiquidGlassTopAppBarScrollBehavior
 import com.yubrae.app.ui.theme.KairoTheme
+import com.yubrae.app.ui.theme.LiquidGlassSegmentedControl
+import com.yubrae.app.ui.theme.liquidGlassPress
 import com.yubrae.app.ui.theme.liquidGlassTopAppBarColors
+import com.yubrae.app.ui.theme.liquidGlassWithin
 import com.yubrae.app.ui.theme.tabular
 import java.time.Instant
 import java.time.LocalDate
@@ -229,7 +232,9 @@ fun DebtCenterScreen(
                 } else {
                     FloatingActionButtonDefaults.elevation()
                 },
-                modifier = Modifier.liquidGlassFabHighlight(CircleShape)
+                modifier = Modifier
+                    .liquidGlassPress(maxScale = 1.05f)
+                    .liquidGlassFabHighlight(CircleShape)
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(20.dp))
                 Spacer(modifier = Modifier.width(6.dp))
@@ -263,45 +268,60 @@ fun DebtCenterScreen(
 
             // 状态筛选胶囊
             item(key = "status_filter_row") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                val statusOptions = remember {
                     listOf(
                         "ALL" to "全部",
                         DebtStatus.OPEN to "未结清",
                         DebtStatus.SETTLED to "已结清"
-                    ).forEach { (code, label) ->
-                        val active = statusFilter == code
-                        GlassAdaptivePill(
-                            selected = active,
-                            fallbackColor = if (active) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerLowest
-                            },
-                            fallbackBorder = BorderStroke(
-                                0.5.dp,
-                                if (active) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                    )
+                }
+                if (isGlass) {
+                    val selectedStatusIdx = statusOptions.indexOfFirst { it.first == statusFilter }.coerceAtLeast(0)
+                    LiquidGlassSegmentedControl(
+                        items = statusOptions,
+                        selectedIndex = selectedStatusIdx,
+                        onSelect = { idx -> statusFilter = statusOptions[idx].first },
+                        itemLabel = { it.second },
+                        accentColor = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        statusOptions.forEach { (code, label) ->
+                            val active = statusFilter == code
+                            GlassAdaptivePill(
+                                selected = active,
+                                fallbackColor = if (active) {
+                                    MaterialTheme.colorScheme.primaryContainer
                                 } else {
-                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                                }
-                            ),
-                            onClick = { statusFilter = code }
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (active) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                    MaterialTheme.colorScheme.surfaceContainerLowest
                                 },
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                            )
+                                fallbackBorder = BorderStroke(
+                                    0.5.dp,
+                                    if (active) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                    } else {
+                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                    }
+                                ),
+                                onClick = { statusFilter = code }
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (active) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -478,21 +498,37 @@ private fun DebtNetSummaryCard(
                         style = MaterialTheme.typography.labelMedium,
                         color = titleColor.copy(alpha = 0.78f)
                     )
-                    GlassAdaptivePill(
-                        selected = false,
-                        accentTint = if (netMicros >= 0L) semantic.income else semantic.expense,
-                        fallbackColor = if (netMicros >= 0L) {
-                            semantic.incomeContainer.copy(alpha = 0.85f)
-                        } else {
-                            semantic.expenseContainer.copy(alpha = 0.85f)
-                        }
-                    ) {
+                    val netBadgeColor = if (netMicros >= 0L) semantic.income else semantic.expense
+                    val netBadgeContent: @Composable () -> Unit = {
                         Text(
                             text = if (netMicros >= 0L) "净应收" else "净应付",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (netMicros >= 0L) semantic.income else semantic.expense,
+                            color = netBadgeColor,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                    if (glass != null) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Transparent,
+                            modifier = Modifier.liquidGlassWithin(
+                                shape = CircleShape,
+                                active = true,
+                                accentTint = netBadgeColor.copy(alpha = if (glass.isDark) 0.20f else 0.14f)
+                            ),
+                            content = netBadgeContent
+                        )
+                    } else {
+                        GlassAdaptivePill(
+                            selected = false,
+                            accentTint = netBadgeColor,
+                            fallbackColor = if (netMicros >= 0L) {
+                                semantic.incomeContainer.copy(alpha = 0.85f)
+                            } else {
+                                semantic.expenseContainer.copy(alpha = 0.85f)
+                            },
+                            content = netBadgeContent
                         )
                     }
                 }
@@ -564,67 +600,52 @@ private fun DebtNetSummaryCard(
                 }
 
                 // 借出(应收) | 借入(应付) 切换 Tab
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(CircleShape)
-                        .background(pillBg)
-                        .then(
-                            if (glass != null) {
-                                Modifier.border(0.75.dp, glass.rimMid.copy(alpha = 0.6f), CircleShape)
-                            } else {
-                                Modifier
-                            }
-                        )
-                        .padding(2.5.dp),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    val tabs = listOf(
+                val directionTabs = remember(openLendCount, openBorrowCount) {
+                    listOf(
                         DebtDirection.LEND to "借出 · $openLendCount",
                         DebtDirection.BORROW to "借入 · $openBorrowCount"
                     )
-                    tabs.forEach { (dir, label) ->
-                        val active = selectedDirection == dir
-                        val activeGlassBrush = if (active && glass != null) {
-                            Brush.linearGradient(glass.fabGradient)
-                        } else {
-                            null
-                        }
-                        Surface(
-                            shape = CircleShape,
-                            color = when {
-                                activeGlassBrush != null -> Color.Transparent
-                                active -> MaterialTheme.colorScheme.primary
-                                else -> Color.Transparent
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(CircleShape)
-                                .then(
-                                    if (activeGlassBrush != null && glass != null) {
-                                        Modifier
-                                            .background(activeGlassBrush, CircleShape)
-                                            .border(
-                                                0.85.dp,
-                                                glass.rimTopStart.copy(alpha = 0.78f),
-                                                CircleShape
-                                            )
-                                    } else {
-                                        Modifier
-                                    }
-                                )
-                                .clickable { onSelectDirection(dir) }
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(vertical = 6.dp)
+                }
+                if (glass != null) {
+                    val selectedDirIdx = directionTabs.indexOfFirst { it.first == selectedDirection }.coerceAtLeast(0)
+                    LiquidGlassSegmentedControl(
+                        items = directionTabs,
+                        selectedIndex = selectedDirIdx,
+                        onSelect = { idx -> onSelectDirection(directionTabs[idx].first) },
+                        itemLabel = { it.second },
+                        accentColor = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(CircleShape)
+                            .background(pillBg)
+                            .padding(2.5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        directionTabs.forEach { (dir, label) ->
+                            val active = selectedDirection == dir
+                            Surface(
+                                shape = CircleShape,
+                                color = if (active) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(CircleShape)
+                                    .clickable { onSelectDirection(dir) }
                             ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }
@@ -686,17 +707,13 @@ private fun PersonDebtGroupCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
+                val isGlass = semantic.isLiquidGlass
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    GlassAdaptiveSurface(
-                        shape = CircleShape,
-                        tintColor = avatarColor.copy(alpha = 0.16f),
-                        fallbackColor = avatarColor.copy(alpha = 0.14f),
-                        modifier = Modifier.size(32.dp)
-                    ) {
+                    val avatarContent: @Composable () -> Unit = {
                         Box(
                             modifier = Modifier.fillMaxSize(),
                             contentAlignment = Alignment.Center
@@ -708,6 +725,28 @@ private fun PersonDebtGroupCard(
                                 color = avatarColor
                             )
                         }
+                    }
+                    if (isGlass) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Transparent,
+                            modifier = Modifier
+                                .size(32.dp)
+                                .liquidGlassWithin(
+                                    shape = CircleShape,
+                                    active = true,
+                                    accentTint = avatarColor
+                                ),
+                            content = avatarContent
+                        )
+                    } else {
+                        GlassAdaptiveSurface(
+                            shape = CircleShape,
+                            tintColor = avatarColor.copy(alpha = 0.16f),
+                            fallbackColor = avatarColor.copy(alpha = 0.14f),
+                            modifier = Modifier.size(32.dp),
+                            content = avatarContent
+                        )
                     }
                     Column {
                         Text(
@@ -740,10 +779,13 @@ private fun PersonDebtGroupCard(
                         )
                     }
                 } else {
-                    GlassAdaptiveSurface(
+                    DebtNestedBadge(
                         shape = RoundedCornerShape(6.dp),
-                        tintColor = semantic.incomeContainer.copy(alpha = 0.62f),
-                        fallbackColor = semantic.incomeContainer
+                        active = true,
+                        accentTint = semantic.income,
+                        fallbackTint = semantic.incomeContainer.copy(alpha = 0.62f),
+                        fallbackColor = semantic.incomeContainer,
+                        isGlass = isGlass
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
@@ -870,10 +912,13 @@ private fun DebtRecordRow(
                             modifier = Modifier.weight(1f, fill = false)
                         )
                     } else {
-                        GlassAdaptiveSurface(
+                        DebtNestedBadge(
                             shape = RoundedCornerShape(5.dp),
-                            tintColor = semantic.incomeContainer.copy(alpha = 0.62f),
-                            fallbackColor = semantic.incomeContainer
+                            active = true,
+                            accentTint = semantic.income,
+                            fallbackTint = semantic.incomeContainer.copy(alpha = 0.62f),
+                            fallbackColor = semantic.incomeContainer,
+                            isGlass = semantic.isLiquidGlass
                         ) {
                             Text(
                                 text = "已结清",
@@ -983,10 +1028,13 @@ private fun DebtRecordRow(
                         isSoon -> semantic.warning
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     }
-                    GlassAdaptiveSurface(
+                    DebtNestedBadge(
                         shape = RoundedCornerShape(5.dp),
-                        tintColor = if (isOverdue || isSoon) badgeBg.copy(alpha = 0.68f) else null,
-                        fallbackColor = badgeBg
+                        active = isOverdue || isSoon,
+                        accentTint = if (isOverdue || isSoon) badgeFg else null,
+                        fallbackTint = if (isOverdue || isSoon) badgeBg.copy(alpha = 0.68f) else null,
+                        fallbackColor = badgeBg,
+                        isGlass = semantic.isLiquidGlass
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -1019,10 +1067,13 @@ private fun DebtRecordRow(
                 }
 
                 if (debt.includeInNetWorth) {
-                    GlassAdaptiveSurface(
+                    DebtNestedBadge(
                         shape = RoundedCornerShape(5.dp),
-                        tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                        fallbackColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f)
+                        active = true,
+                        accentTint = MaterialTheme.colorScheme.primary,
+                        fallbackTint = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                        fallbackColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f),
+                        isGlass = semantic.isLiquidGlass
                     ) {
                         Text(
                             text = "计入净资产",
@@ -1054,6 +1105,37 @@ private fun DebtRecordRow(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun DebtNestedBadge(
+    shape: androidx.compose.ui.graphics.Shape,
+    active: Boolean,
+    accentTint: Color?,
+    fallbackTint: Color?,
+    fallbackColor: Color,
+    isGlass: Boolean,
+    content: @Composable () -> Unit
+) {
+    if (isGlass) {
+        Surface(
+            shape = shape,
+            color = Color.Transparent,
+            modifier = Modifier.liquidGlassWithin(
+                shape = shape,
+                active = active,
+                accentTint = accentTint
+            ),
+            content = content
+        )
+    } else {
+        GlassAdaptiveSurface(
+            shape = shape,
+            tintColor = fallbackTint,
+            fallbackColor = fallbackColor,
+            content = content
+        )
     }
 }
 

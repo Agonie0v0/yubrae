@@ -5,8 +5,12 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -19,6 +23,9 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -87,9 +94,18 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
@@ -135,11 +151,14 @@ import com.yubrae.app.ui.security.BiometricLockHelper
 import com.yubrae.app.ui.theme.KairoTheme
 import com.yubrae.app.ui.theme.LiquidGlassAmbientBackground
 import com.yubrae.app.ui.theme.YubraeTheme
+import com.yubrae.app.ui.theme.liquidGlassPress
+import com.yubrae.app.ui.theme.rememberReducedMotion
 import com.yubrae.app.ui.viewmodel.KairoMainViewModel
 import com.yubrae.app.ui.viewmodel.KairoViewModelFactory
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 internal fun shouldDisplayInRootSnackbarHost(
     latestShowQuickRecord: Boolean,
@@ -413,38 +432,80 @@ fun KairoAppRoot(
         CompositionLocalProvider(LocalPrivacyMasked provides settings.privacyMaskEnabled) {
             Box(modifier = Modifier.fillMaxSize()) {
                 LiquidGlassAmbientBackground(modifier = Modifier.fillMaxSize())
+                val reducedMotion = rememberReducedMotion()
+                val isGlass = KairoTheme.semantic.isLiquidGlass
+                val glassTokens = KairoTheme.semantic.glass
                 AnimatedContent(
                     targetState = currentLayer,
                     transitionSpec = {
-                        when {
-                            initialState is RootLayer.MainTabs && targetState !is RootLayer.MainTabs -> {
-                                ((slideInHorizontally(
-                                    animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
-                                    initialOffsetX = { fullWidth -> fullWidth / 4 }
-                                ) + fadeIn(animationSpec = tween(durationMillis = 150))) togetherWith
-                                    (slideOutHorizontally(
-                                        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
-                                        targetOffsetX = { fullWidth -> -fullWidth / 8 }
-                                    ) + fadeOut(animationSpec = tween(durationMillis = 120))))
-                                    .apply { targetContentZIndex = 1f }
-                                    .using(SizeTransform(clip = false))
+                        if (reducedMotion) {
+                            (fadeIn(animationSpec = tween(durationMillis = 120)) togetherWith
+                                fadeOut(animationSpec = tween(durationMillis = 100)))
+                                .using(SizeTransform(clip = false))
+                        } else if (isGlass) {
+                            val enterEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+                            when {
+                                initialState is RootLayer.MainTabs && targetState !is RootLayer.MainTabs -> {
+                                    ((slideInHorizontally(
+                                        animationSpec = tween(durationMillis = 210, easing = enterEasing),
+                                        initialOffsetX = { fullWidth -> fullWidth / 4 }
+                                    ) + fadeIn(animationSpec = tween(durationMillis = 160))) togetherWith
+                                        (slideOutHorizontally(
+                                            animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
+                                            targetOffsetX = { fullWidth -> -fullWidth / 8 }
+                                        ) + fadeOut(animationSpec = tween(durationMillis = 150))))
+                                        .apply { targetContentZIndex = 1f }
+                                        .using(SizeTransform(clip = false))
+                                }
+                                initialState !is RootLayer.MainTabs && targetState is RootLayer.MainTabs -> {
+                                    ((slideInHorizontally(
+                                        animationSpec = tween(durationMillis = 210, easing = enterEasing),
+                                        initialOffsetX = { fullWidth -> -fullWidth / 8 }
+                                    ) + fadeIn(animationSpec = tween(durationMillis = 160))) togetherWith
+                                        (slideOutHorizontally(
+                                            animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
+                                            targetOffsetX = { fullWidth -> fullWidth / 4 }
+                                        ) + fadeOut(animationSpec = tween(durationMillis = 150))))
+                                        .apply { targetContentZIndex = -1f }
+                                        .using(SizeTransform(clip = false))
+                                }
+                                else -> {
+                                    (fadeIn(animationSpec = tween(durationMillis = 210)) togetherWith
+                                        fadeOut(animationSpec = tween(durationMillis = 150)))
+                                        .using(SizeTransform(clip = false))
+                                }
                             }
-                            initialState !is RootLayer.MainTabs && targetState is RootLayer.MainTabs -> {
-                                ((slideInHorizontally(
-                                    animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
-                                    initialOffsetX = { fullWidth -> -fullWidth / 8 }
-                                ) + fadeIn(animationSpec = tween(durationMillis = 150))) togetherWith
-                                    (slideOutHorizontally(
+                        } else {
+                            when {
+                                initialState is RootLayer.MainTabs && targetState !is RootLayer.MainTabs -> {
+                                    ((slideInHorizontally(
                                         animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
-                                        targetOffsetX = { fullWidth -> fullWidth / 4 }
-                                    ) + fadeOut(animationSpec = tween(durationMillis = 150))))
-                                    .apply { targetContentZIndex = -1f }
-                                    .using(SizeTransform(clip = false))
-                            }
-                            else -> {
-                                (fadeIn(animationSpec = tween(durationMillis = 160)) togetherWith
-                                    fadeOut(animationSpec = tween(durationMillis = 140)))
-                                    .using(SizeTransform(clip = false))
+                                        initialOffsetX = { fullWidth -> fullWidth / 4 }
+                                    ) + fadeIn(animationSpec = tween(durationMillis = 150))) togetherWith
+                                        (slideOutHorizontally(
+                                            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                                            targetOffsetX = { fullWidth -> -fullWidth / 8 }
+                                        ) + fadeOut(animationSpec = tween(durationMillis = 120))))
+                                        .apply { targetContentZIndex = 1f }
+                                        .using(SizeTransform(clip = false))
+                                }
+                                initialState !is RootLayer.MainTabs && targetState is RootLayer.MainTabs -> {
+                                    ((slideInHorizontally(
+                                        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                                        initialOffsetX = { fullWidth -> -fullWidth / 8 }
+                                    ) + fadeIn(animationSpec = tween(durationMillis = 150))) togetherWith
+                                        (slideOutHorizontally(
+                                            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                                            targetOffsetX = { fullWidth -> fullWidth / 4 }
+                                        ) + fadeOut(animationSpec = tween(durationMillis = 150))))
+                                        .apply { targetContentZIndex = -1f }
+                                        .using(SizeTransform(clip = false))
+                                }
+                                else -> {
+                                    (fadeIn(animationSpec = tween(durationMillis = 160)) togetherWith
+                                        fadeOut(animationSpec = tween(durationMillis = 140)))
+                                        .using(SizeTransform(clip = false))
+                                }
                             }
                         }
                     },
@@ -599,8 +660,16 @@ fun KairoAppRoot(
                                 floatingActionButton = {
                                     AnimatedVisibility(
                                         visible = pagerState.currentPage == 0 && !isTxMultiSelect,
-                                        enter = fadeIn() + scaleIn(initialScale = 0.85f),
-                                        exit = fadeOut() + scaleOut(targetScale = 0.85f)
+                                        enter = if (reducedMotion) {
+                                            fadeIn(animationSpec = tween(durationMillis = 120))
+                                        } else {
+                                            fadeIn() + scaleIn(initialScale = 0.85f)
+                                        },
+                                        exit = if (reducedMotion) {
+                                            fadeOut(animationSpec = tween(durationMillis = 100))
+                                        } else {
+                                            fadeOut() + scaleOut(targetScale = 0.85f)
+                                        }
                                     ) {
                                         HomeAiRecordFab(
                                             onSmartInput = {
@@ -615,6 +684,10 @@ fun KairoAppRoot(
                                         selectedTab = selectedTab,
                                         pendingCount = pendingCount,
                                         hasUpdateBadge = hasAvailableUpdate,
+                                        pagerOffsetProvider = {
+                                            (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+                                                .coerceIn(0f, bottomTabs.lastIndex.toFloat())
+                                        },
                                         onSelectTab = { index ->
                                             val currentPage = pagerState.currentPage
                                             if (index == 3 || index != currentPage) {
@@ -622,7 +695,9 @@ fun KairoAppRoot(
                                             }
                                             if (index != currentPage) {
                                                 scope.launch {
-                                                    if (abs(index - currentPage) == 1) {
+                                                    if (reducedMotion) {
+                                                        pagerState.scrollToPage(index)
+                                                    } else if (abs(index - currentPage) == 1) {
                                                         pagerState.animateScrollToPage(
                                                             page = index,
                                                             animationSpec = tween(
@@ -791,8 +866,6 @@ fun KairoAppRoot(
                 }
 
                 // 全局 SnackBar 宿主（覆盖主 Tab、设置二级页与全屏业务中心；Tab 0 显示右下角 FAB 时抬高并避让 FAB）
-                val isGlass = KairoTheme.semantic.isLiquidGlass
-                val glassTokens = KairoTheme.semantic.glass
                 val showHomeFab = !hasOverlayScreen &&
                     !isInsideSettingsSubScreen &&
                     pagerState.currentPage == 0 &&
@@ -1171,44 +1244,51 @@ private fun HomeAiRecordFab(
                             drawCircle(brush = glowBrush, radius = glowRadius)
                         }
                     }
-                }
-                .clip(CircleShape)
-                .drawWithCache {
-                    val fabBgBrush = Brush.linearGradient(colors = glass.fabGradient)
-                    val topHighlightBrush = Brush.verticalGradient(
-                        0.0f to Color.White.copy(alpha = 0.32f),
-                        0.52f to Color.Transparent
-                    )
-                    val rimBrush = Brush.linearGradient(
-                        0.0f to Color.White.copy(alpha = 0.74f),
-                        0.52f to glass.rimMid,
-                        1.0f to Color.White.copy(alpha = 0.34f)
-                    )
-                    val strokeWidth = 1.dp.toPx()
-                    val halfStroke = strokeWidth * 0.5f
-                    val circleRadius = (size.minDimension * 0.5f - halfStroke).coerceAtLeast(0f)
-                    onDrawWithContent {
-                        drawRect(brush = fabBgBrush)
-                        drawContent()
-                        drawCircle(brush = topHighlightBrush)
-                        if (circleRadius > 0f) {
-                            drawCircle(
-                                brush = rimBrush,
-                                radius = circleRadius,
-                                style = Stroke(width = strokeWidth)
-                            )
-                        }
-                    }
-                }
-                .clickable(onClick = onSmartInput),
+                },
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = Icons.Rounded.AutoAwesome,
-                contentDescription = "AI 快速记账",
-                tint = Color.White,
-                modifier = Modifier.size(22.dp)
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .liquidGlassPress(
+                        maxScale = 1.065f,
+                        enableGlow = true,
+                        enableStretch = true
+                    )
+                    .clip(CircleShape)
+                    .drawWithCache {
+                        val fabBgBrush = Brush.linearGradient(colors = glass.fabGradient)
+                        val topHighlightBrush = Brush.verticalGradient(
+                            0.0f to Color.White.copy(alpha = 0.32f),
+                            0.52f to Color.Transparent
+                        )
+                        val rimBrush = Brush.linearGradient(colors = glass.chromaticRimColors)
+                        val strokeWidth = 1.dp.toPx()
+                        val halfStroke = strokeWidth * 0.5f
+                        val circleRadius = (size.minDimension * 0.5f - halfStroke).coerceAtLeast(0f)
+                        onDrawWithContent {
+                            drawRect(brush = fabBgBrush)
+                            drawContent()
+                            drawCircle(brush = topHighlightBrush)
+                            if (circleRadius > 0f) {
+                                drawCircle(
+                                    brush = rimBrush,
+                                    radius = circleRadius,
+                                    style = Stroke(width = strokeWidth)
+                                )
+                            }
+                        }
+                    }
+                    .clickable(onClick = onSmartInput),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = "AI 快速记账",
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
         }
         return
     }
@@ -1237,12 +1317,36 @@ private fun HomeAiRecordFab(
     }
 }
 
+private fun pageOffsetToPhysicalSlot(pageOffset: Float): Float {
+    val p = pageOffset.coerceIn(0f, 3f)
+    return when {
+        p <= 1f -> p
+        p < 2f -> 1f + (p - 1f) * 2f
+        else -> 3f + (p - 2f)
+    }
+}
+
+private fun tabToPhysicalSlot(tabIndex: Int): Float = when (tabIndex.coerceIn(0, 3)) {
+    0 -> 0f
+    1 -> 1f
+    2 -> 3f
+    else -> 4f
+}
+
+private fun dockRawSlotToTab(rawSlot: Float): Int = when {
+    rawSlot < 1f -> 0
+    rawSlot < 2.5f -> 1
+    rawSlot < 4f -> 2
+    else -> 3
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun YubraeBottomBar(
     selectedTab: Int,
     pendingCount: Int,
     hasUpdateBadge: Boolean = false,
+    pagerOffsetProvider: () -> Float = { selectedTab.toFloat() },
     onSelectTab: (Int) -> Unit,
     onQuickRecord: () -> Unit,
     onSmartInput: () -> Unit
@@ -1252,6 +1356,40 @@ private fun YubraeBottomBar(
     val glass = semantic.glass
     if (semantic.isLiquidGlass && glass != null) {
         val dockShape = RoundedCornerShape(30.dp)
+        val reducedMotion = rememberReducedMotion()
+        val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+        val scope = rememberCoroutineScope()
+        val latestSelectedTab by rememberUpdatedState(selectedTab)
+        val latestOnSelectTab by rememberUpdatedState(onSelectTab)
+
+        var isDockGestureActive by remember { mutableStateOf(false) }
+        var dockHoveredTab by remember { mutableIntStateOf(-1) }
+        val dockSlotAnim = remember { Animatable(tabToPhysicalSlot(selectedTab)) }
+        val dockLiftAnim = remember { Animatable(0f) }
+        val dockInnerWidthHolder = remember { FloatArray(1) }
+        var lastNonDragTab by remember { mutableIntStateOf(selectedTab) }
+        var dockAnimJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
+        LaunchedEffect(selectedTab, reducedMotion) {
+            val prevTab = lastNonDragTab
+            lastNonDragTab = selectedTab
+            if (!isDockGestureActive && !reducedMotion && abs(selectedTab - prevTab) > 1) {
+                dockAnimJob?.cancel()
+                dockAnimJob = launch {
+                    isDockGestureActive = true
+                    dockSlotAnim.snapTo(tabToPhysicalSlot(prevTab))
+                    dockSlotAnim.animateTo(
+                        targetValue = tabToPhysicalSlot(selectedTab),
+                        animationSpec = spring(
+                            dampingRatio = 0.78f,
+                            stiffness = Spring.StiffnessMediumLow
+                        )
+                    )
+                    isDockGestureActive = false
+                }
+            }
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1282,111 +1420,396 @@ private fun YubraeBottomBar(
                             0.5f to glass.rimMid,
                             1.0f to glass.rimBottomEnd
                         )
+                        val outerStroke = 0.5.dp.toPx()
+                        val halfOuter = outerStroke * 0.5f
+                        val outerRadius = CornerRadius((30.dp.toPx() - halfOuter).coerceAtLeast(0f))
                         val strokeWidth = 1.dp.toPx()
                         val halfStroke = strokeWidth * 0.5f
-                        val innerRadius = CornerRadius((30.dp.toPx() - halfStroke).coerceAtLeast(0f))
+                        val rimInset = outerStroke * 0.55f + halfStroke
+                        val rimDiameterInset = rimInset * 2f
+                        val innerRadius = CornerRadius((30.dp.toPx() - rimInset).coerceAtLeast(0f))
                         onDrawWithContent {
                             drawRect(brush = topSpecularBrush)
                             drawContent()
-                            if (size.width > strokeWidth && size.height > strokeWidth) {
+                            if (size.width > rimDiameterInset && size.height > rimDiameterInset) {
                                 drawRoundRect(
                                     brush = rimBrush,
-                                    topLeft = Offset(halfStroke, halfStroke),
-                                    size = Size(size.width - strokeWidth, size.height - strokeWidth),
+                                    topLeft = Offset(rimInset, rimInset),
+                                    size = Size(size.width - rimDiameterInset, size.height - rimDiameterInset),
                                     cornerRadius = innerRadius,
                                     style = Stroke(width = strokeWidth)
+                                )
+                            }
+                            if (size.width > outerStroke && size.height > outerStroke) {
+                                drawRoundRect(
+                                    color = glass.outerHairline,
+                                    topLeft = Offset(halfOuter, halfOuter),
+                                    size = Size(size.width - outerStroke, size.height - outerStroke),
+                                    cornerRadius = outerRadius,
+                                    style = Stroke(width = outerStroke)
                                 )
                             }
                         }
                     }
             ) {
-                Row(
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    bottomTabs.take(2).forEach { tab ->
-                        YubraeNavTabItem(
-                            tab = tab,
-                            selected = selectedTab == tab.index,
-                            pendingCount = if (tab.index == 0) pendingCount else 0,
-                            showDotBadge = false,
-                            onClick = { onSelectTab(tab.index) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
+                        .padding(horizontal = 6.dp)
+                        .onSizeChanged { dockInnerWidthHolder[0] = it.width.toFloat() }
+                        .pointerInput(reducedMotion, isRtl) {
+                            val touchSlop = viewConfiguration.touchSlop
 
-                    // 中央棱镜 + 记账按钮（单击手动记账，长按直达 AI 速记）
+                            fun rawXToSlotFloat(rawX: Float, innerWidth: Float): Float {
+                                val slotWidth = innerWidth / 5f
+                                val logicalX = if (isRtl) innerWidth - rawX else rawX
+                                return (logicalX / slotWidth).coerceIn(0f, 5f)
+                            }
+
+                            awaitEachGesture {
+                                val down = awaitFirstDown(
+                                    requireUnconsumed = false,
+                                    pass = PointerEventPass.Initial
+                                )
+                                val innerWidth = dockInnerWidthHolder[0]
+                                if (innerWidth <= 0f) return@awaitEachGesture
+                                val downSlotFloat = rawXToSlotFloat(down.position.x, innerWidth)
+                                // 中央 '+' 槽位（slot 2，含微缓冲）严禁被底栏横向手势拦截，确保单击记账/长按 AI 速记 100% 灵敏
+                                if (downSlotFloat in 1.92f..3.08f) {
+                                    return@awaitEachGesture
+                                }
+
+                                var dragStarted = false
+                                var finishedNormally = false
+                                var pointerId = down.id
+                                var totalDx = 0f
+                                var totalDy = 0f
+                                var lastHapticTab = -1
+
+                                try {
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        val change = event.changes.firstOrNull { it.id == pointerId }
+                                            ?: event.changes.firstOrNull()
+                                            ?: break
+                                        pointerId = change.id
+
+                                        if (change.changedToUpIgnoreConsumed() || !change.pressed) {
+                                            if (dragStarted) {
+                                                change.consume()
+                                                finishedNormally = true
+                                                val rawSlot = rawXToSlotFloat(change.position.x, innerWidth)
+                                                val targetTab = dockRawSlotToTab(rawSlot)
+                                                val targetPhysical = tabToPhysicalSlot(targetTab)
+                                                dockHoveredTab = targetTab
+                                                latestOnSelectTab(targetTab)
+                                                dockAnimJob?.cancel()
+                                                dockAnimJob = scope.launch {
+                                                    isDockGestureActive = true
+                                                    if (reducedMotion) {
+                                                        dockSlotAnim.snapTo(targetPhysical)
+                                                        dockLiftAnim.snapTo(0f)
+                                                    } else {
+                                                        launch {
+                                                            dockLiftAnim.animateTo(
+                                                                0f,
+                                                                spring(
+                                                                    dampingRatio = 0.62f,
+                                                                    stiffness = Spring.StiffnessMedium
+                                                                )
+                                                            )
+                                                        }
+                                                        dockSlotAnim.animateTo(
+                                                            targetPhysical,
+                                                            spring(
+                                                                dampingRatio = 0.68f,
+                                                                stiffness = Spring.StiffnessMedium
+                                                            )
+                                                        )
+                                                    }
+                                                    isDockGestureActive = false
+                                                    dockHoveredTab = -1
+                                                }
+                                            }
+                                            break
+                                        }
+
+                                        val delta = change.positionChange()
+                                        if (!dragStarted) {
+                                            totalDx += delta.x
+                                            totalDy += delta.y
+                                            if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx)) {
+                                                break
+                                            }
+                                            if (abs(totalDx) > touchSlop && abs(totalDx) >= abs(totalDy)) {
+                                                dragStarted = true
+                                                change.consume()
+                                                dockAnimJob?.cancel()
+                                                val rawSlot = rawXToSlotFloat(change.position.x, innerWidth)
+                                                val initialPhysical = (rawSlot - 0.5f).coerceIn(0f, 4f)
+                                                val initialTab = dockRawSlotToTab(rawSlot)
+                                                lastHapticTab = initialTab
+                                                dockHoveredTab = initialTab
+                                                isDockGestureActive = true
+                                                scope.launch {
+                                                    dockSlotAnim.snapTo(initialPhysical)
+                                                    if (!reducedMotion) {
+                                                        dockLiftAnim.animateTo(
+                                                            1f,
+                                                            spring(
+                                                                dampingRatio = 0.65f,
+                                                                stiffness = Spring.StiffnessMedium
+                                                            )
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            change.consume()
+                                            val rawSlot = rawXToSlotFloat(change.position.x, innerWidth)
+                                            val physicalSlot = (rawSlot - 0.5f).coerceIn(0f, 4f)
+                                            val hoveredTab = dockRawSlotToTab(rawSlot)
+                                            if (hoveredTab != lastHapticTab) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                lastHapticTab = hoveredTab
+                                                dockHoveredTab = hoveredTab
+                                            }
+                                            scope.launch {
+                                                dockSlotAnim.snapTo(physicalSlot)
+                                            }
+                                        }
+                                    }
+                                } finally {
+                                    if (dragStarted && !finishedNormally) {
+                                        val fallbackTab = lastHapticTab.takeIf { it in 0..3 } ?: latestSelectedTab
+                                        val fallbackPhysical = tabToPhysicalSlot(fallbackTab)
+                                        dockAnimJob?.cancel()
+                                        dockAnimJob = scope.launch {
+                                            if (reducedMotion) {
+                                                dockSlotAnim.snapTo(fallbackPhysical)
+                                                dockLiftAnim.snapTo(0f)
+                                            } else {
+                                                launch {
+                                                    dockLiftAnim.animateTo(
+                                                        0f,
+                                                        spring(
+                                                            dampingRatio = 0.65f,
+                                                            stiffness = Spring.StiffnessMedium
+                                                        )
+                                                    )
+                                                }
+                                                dockSlotAnim.animateTo(
+                                                    fallbackPhysical,
+                                                    spring(
+                                                        dampingRatio = 0.72f,
+                                                        stiffness = Spring.StiffnessMedium
+                                                    )
+                                                )
+                                            }
+                                            isDockGestureActive = false
+                                            dockHoveredTab = -1
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                ) {
+                    // 单实例连续悬浮液态透镜胶囊：仅在 graphicsLayer Lambda 内读取 pagerOffsetProvider()，确保 Pager 滑动 0 次重组
                     Box(
-                        modifier = Modifier.weight(1f),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(width = 50.dp, height = 42.dp)
-                                .clip(CircleShape)
-                                .drawWithCache {
-                                    val fabBgBrush = Brush.linearGradient(colors = glass.fabGradient)
-                                    val topHighlightBrush = Brush.verticalGradient(
-                                        0.0f to Color.White.copy(alpha = 0.34f),
-                                        0.52f to Color.Transparent
-                                    )
-                                    val rimBrush = Brush.linearGradient(
-                                        0.0f to Color.White.copy(alpha = 0.72f),
-                                        0.55f to glass.rimMid,
-                                        1.0f to Color.White.copy(alpha = 0.30f)
-                                    )
-                                    val strokeWidth = 0.9.dp.toPx()
-                                    val halfStroke = strokeWidth * 0.5f
-                                    val innerRadius = CornerRadius((size.minDimension * 0.5f - halfStroke).coerceAtLeast(0f))
-                                    onDrawWithContent {
-                                        drawRect(brush = fabBgBrush)
-                                        drawContent()
+                        modifier = Modifier
+                            .layout { measurable, constraints ->
+                                val slotWidth = (constraints.maxWidth / 5f).roundToInt().coerceAtLeast(1)
+                                val vPad = 5.dp.roundToPx()
+                                val lensHeight = (constraints.maxHeight - vPad * 2).coerceAtLeast(1)
+                                val placeable = measurable.measure(
+                                    Constraints.fixed(width = slotWidth, height = lensHeight)
+                                )
+                                layout(placeable.width, placeable.height) {
+                                    placeable.placeRelative(0, vPad)
+                                }
+                            }
+                            .graphicsLayer {
+                                val slotStepPx = size.width
+                                val rawPage = pagerOffsetProvider().coerceIn(0f, 3f)
+                                val physicalSlot = if (isDockGestureActive) {
+                                    dockSlotAnim.value.coerceIn(0f, 4f)
+                                } else {
+                                    pageOffsetToPhysicalSlot(rawPage)
+                                }
+                                val distFromCenter = abs(physicalSlot - 2f)
+                                val passWeight = (1f - distFromCenter).coerceIn(0f, 1f)
+                                val smoothPass = passWeight * passWeight * (3f - 2f * passWeight)
+                                val lift = if (reducedMotion) 0f else dockLiftAnim.value
+                                val dirSign = if (isRtl) -1f else 1f
+
+                                translationX = physicalSlot * slotStepPx * dirSign
+                                scaleX = if (reducedMotion) {
+                                    1f
+                                } else {
+                                    (1f - 0.24f * smoothPass) * (1f + 0.08f * lift)
+                                }
+                                scaleY = if (reducedMotion) {
+                                    1f
+                                } else {
+                                    (1f - 0.16f * smoothPass) * (1f + 0.08f * lift)
+                                }
+                                alpha = if (reducedMotion) {
+                                    1f - 0.45f * smoothPass
+                                } else {
+                                    1f - 0.34f * smoothPass
+                                }
+                            }
+                            .drawWithCache {
+                                val cornerRadius = CornerRadius(22.dp.toPx())
+                                val strokeWidth = 0.85.dp.toPx()
+                                val halfStroke = strokeWidth * 0.5f
+                                val liftStrokeWidth = 1.15.dp.toPx()
+                                val halfLiftStroke = liftStrokeWidth * 0.5f
+                                val innerRadius = CornerRadius((cornerRadius.x - halfStroke).coerceAtLeast(0f))
+                                val liftInnerRadius = CornerRadius((cornerRadius.x - halfLiftStroke).coerceAtLeast(0f))
+
+                                val specularBrush = Brush.verticalGradient(
+                                    0.0f to glass.cardSpecularTop.copy(alpha = if (glass.isDark) 0.22f else 0.68f),
+                                    0.55f to Color.Transparent
+                                )
+                                val restingRimBrush = Brush.linearGradient(
+                                    0.0f to glass.rimTopStart.copy(alpha = 0.78f),
+                                    0.55f to glass.rimMid,
+                                    1.0f to Color.Transparent
+                                )
+                                val chromaticRimBrush = Brush.linearGradient(colors = glass.chromaticRimColors)
+                                val lensLiftWash = if (glass.isDark) {
+                                    Color.White.copy(alpha = 0.08f)
+                                } else {
+                                    Color.White.copy(alpha = 0.34f)
+                                }
+
+                                onDrawBehind {
+                                    drawRoundRect(color = glass.dockPillActiveFill, cornerRadius = cornerRadius)
+                                    val lift = if (reducedMotion) 0f else dockLiftAnim.value
+                                    if (lift > 0.01f) {
                                         drawRoundRect(
-                                            brush = topHighlightBrush,
-                                            cornerRadius = CornerRadius(size.minDimension * 0.5f)
+                                            color = lensLiftWash,
+                                            cornerRadius = cornerRadius,
+                                            alpha = lift
                                         )
-                                        if (size.width > strokeWidth && size.height > strokeWidth) {
+                                    }
+                                    drawRoundRect(brush = specularBrush, cornerRadius = cornerRadius)
+                                    if (size.width > strokeWidth && size.height > strokeWidth) {
+                                        val restAlpha = (1f - lift * 0.85f).coerceIn(0f, 1f)
+                                        if (restAlpha > 0.01f) {
                                             drawRoundRect(
-                                                brush = rimBrush,
+                                                brush = restingRimBrush,
                                                 topLeft = Offset(halfStroke, halfStroke),
                                                 size = Size(size.width - strokeWidth, size.height - strokeWidth),
                                                 cornerRadius = innerRadius,
+                                                alpha = restAlpha,
                                                 style = Stroke(width = strokeWidth)
                                             )
                                         }
                                     }
+                                    if (lift > 0.01f && size.width > liftStrokeWidth && size.height > liftStrokeWidth) {
+                                        drawRoundRect(
+                                            brush = chromaticRimBrush,
+                                            topLeft = Offset(halfLiftStroke, halfLiftStroke),
+                                            size = Size(size.width - liftStrokeWidth, size.height - liftStrokeWidth),
+                                            cornerRadius = liftInnerRadius,
+                                            alpha = lift,
+                                            style = Stroke(width = liftStrokeWidth)
+                                        )
+                                    }
                                 }
-                                .combinedClickable(
-                                    onClick = onQuickRecord,
-                                    onClickLabel = "手动记一笔",
-                                    onLongClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onSmartInput()
-                                    },
-                                    onLongClickLabel = "AI速记"
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Add,
-                                contentDescription = "记一笔",
-                                tint = Color.White,
-                                modifier = Modifier.size(23.dp)
+                            }
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val effectiveSelectedTab = if (dockHoveredTab in 0..3) dockHoveredTab else selectedTab
+                        bottomTabs.take(2).forEach { tab ->
+                            YubraeNavTabItem(
+                                tab = tab,
+                                selected = effectiveSelectedTab == tab.index,
+                                pendingCount = if (tab.index == 0) pendingCount else 0,
+                                showDotBadge = false,
+                                onClick = { onSelectTab(tab.index) },
+                                modifier = Modifier.weight(1f)
                             )
                         }
-                    }
 
-                    bottomTabs.drop(2).forEach { tab ->
-                        YubraeNavTabItem(
-                            tab = tab,
-                            selected = selectedTab == tab.index,
-                            pendingCount = 0,
-                            showDotBadge = tab.index == 3 && hasUpdateBadge,
-                            onClick = { onSelectTab(tab.index) },
-                            modifier = Modifier.weight(1f)
-                        )
+                        // 中央棱镜 + 记账按钮（单击手动记账，长按直达 AI 速记）
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 50.dp, height = 42.dp)
+                                    .liquidGlassPress(
+                                        maxScale = 1.07f,
+                                        enableGlow = true,
+                                        enableStretch = true
+                                    )
+                                    .clip(CircleShape)
+                                    .drawWithCache {
+                                        val fabBgBrush = Brush.linearGradient(colors = glass.fabGradient)
+                                        val topHighlightBrush = Brush.verticalGradient(
+                                            0.0f to Color.White.copy(alpha = 0.34f),
+                                            0.52f to Color.Transparent
+                                        )
+                                        val rimBrush = Brush.linearGradient(colors = glass.chromaticRimColors)
+                                        val strokeWidth = 0.95.dp.toPx()
+                                        val halfStroke = strokeWidth * 0.5f
+                                        val innerRadius = CornerRadius((size.minDimension * 0.5f - halfStroke).coerceAtLeast(0f))
+                                        onDrawWithContent {
+                                            drawRect(brush = fabBgBrush)
+                                            drawContent()
+                                            drawRoundRect(
+                                                brush = topHighlightBrush,
+                                                cornerRadius = CornerRadius(size.minDimension * 0.5f)
+                                            )
+                                            if (size.width > strokeWidth && size.height > strokeWidth) {
+                                                drawRoundRect(
+                                                    brush = rimBrush,
+                                                    topLeft = Offset(halfStroke, halfStroke),
+                                                    size = Size(size.width - strokeWidth, size.height - strokeWidth),
+                                                    cornerRadius = innerRadius,
+                                                    style = Stroke(width = strokeWidth)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    .combinedClickable(
+                                        onClick = onQuickRecord,
+                                        onClickLabel = "手动记一笔",
+                                        onLongClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onSmartInput()
+                                        },
+                                        onLongClickLabel = "AI速记"
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = "记一笔",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(23.dp)
+                                )
+                            }
+                        }
+
+                        bottomTabs.drop(2).forEach { tab ->
+                            YubraeNavTabItem(
+                                tab = tab,
+                                selected = effectiveSelectedTab == tab.index,
+                                pendingCount = 0,
+                                showDotBadge = tab.index == 3 && hasUpdateBadge,
+                                onClick = { onSelectTab(tab.index) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                 }
             }
@@ -1490,55 +1913,21 @@ private fun YubraeNavTabItem(
         animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
         label = "nav_tab_tint"
     )
-    val pillProgressState = animateFloatAsState(
-        targetValue = if (selected) 1f else 0f,
-        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
-        label = "nav_tab_pill"
-    )
 
     if (semantic.isLiquidGlass && glass != null) {
+        val interactionSource = remember { MutableInteractionSource() }
         Box(
             modifier = modifier
                 .fillMaxHeight()
                 .padding(vertical = 5.dp, horizontal = 2.dp)
                 .clip(RoundedCornerShape(22.dp))
-                .clickable(onClick = onClick),
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onClick = onClick
+                ),
             contentAlignment = Alignment.Center
         ) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .graphicsLayer {
-                        val progress = pillProgressState.value
-                        alpha = progress
-                        scaleX = 0.78f + 0.22f * progress
-                        scaleY = 0.85f + 0.15f * progress
-                    }
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(glass.dockPillActiveFill)
-                    .drawWithCache {
-                        val rimBrush = Brush.linearGradient(
-                            0.0f to glass.rimTopStart.copy(alpha = 0.75f),
-                            0.55f to glass.rimMid,
-                            1.0f to Color.Transparent
-                        )
-                        val strokeWidth = 0.8.dp.toPx()
-                        val halfStroke = strokeWidth * 0.5f
-                        val innerRadius = CornerRadius((22.dp.toPx() - halfStroke).coerceAtLeast(0f))
-                        onDrawWithContent {
-                            drawContent()
-                            if (size.width > strokeWidth && size.height > strokeWidth) {
-                                drawRoundRect(
-                                    brush = rimBrush,
-                                    topLeft = Offset(halfStroke, halfStroke),
-                                    size = Size(size.width - strokeWidth, size.height - strokeWidth),
-                                    cornerRadius = innerRadius,
-                                    style = Stroke(width = strokeWidth)
-                                )
-                            }
-                        }
-                    }
-            )
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
@@ -1562,6 +1951,12 @@ private fun YubraeNavTabItem(
         }
         return
     }
+
+    val pillProgressState = animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
+        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
+        label = "nav_tab_pill"
+    )
 
     val primaryContainer = MaterialTheme.colorScheme.primaryContainer
     val pillColor = remember(primaryContainer) { primaryContainer.copy(alpha = 0.65f) }

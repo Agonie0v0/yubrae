@@ -79,11 +79,19 @@ class LiquidGlassThemeTest {
         assertFalse(lightTokens.isOledPureBlack)
         assertTrue(lightTokens.cardFill.alpha in 0.55f..0.85f)
         assertTrue(lightTokens.fabGradient.size >= 2)
+        assertEquals(Color(0x0F000000), lightTokens.outerHairline)
+        assertEquals(Color(0x0D000000), lightTokens.withinFill)
+        assertEquals(Color(0x1A000000), lightTokens.withinActiveFill)
+        assertEquals(3, lightTokens.chromaticRimColors.size)
 
         val darkTokens = resolveLiquidGlassTokens(darkTheme = true, oledPureBlack = false)
         assertTrue(darkTokens.isDark)
         assertFalse(darkTokens.isOledPureBlack)
         assertTrue(darkTokens.cardFill.alpha in 0.55f..0.85f)
+        assertEquals(Color(0x1AFFFFFF), darkTokens.outerHairline)
+        assertEquals(Color(0x16FFFFFF), darkTokens.withinFill)
+        assertEquals(Color(0x26FFFFFF), darkTokens.withinActiveFill)
+        assertEquals(3, darkTokens.chromaticRimColors.size)
 
         val oledTokens = resolveLiquidGlassTokens(darkTheme = true, oledPureBlack = true)
         assertTrue(oledTokens.isDark)
@@ -92,6 +100,31 @@ class LiquidGlassThemeTest {
         assertTrue(oledTokens.orbPrimary.alpha <= 0.12f)
         assertTrue(oledTokens.rimTopStart.blue > oledTokens.rimTopStart.red)
         assertTrue(oledTokens.rimTopStart.alpha in 0.18f..0.36f)
+        assertEquals(Color(0x20FFFFFF), oledTokens.outerHairline)
+        assertTrue(oledTokens.withinActiveFill.alpha > oledTokens.withinFill.alpha)
+        assertEquals(3, oledTokens.chromaticRimColors.size)
+    }
+
+    @Test
+    fun liquidGlass_chromaticRimAndWithinTokensMaintainOpticalHierarchy() {
+        listOf(
+            false to false,
+            true to false,
+            true to true
+        ).forEach { (dark, oled) ->
+            val tokens = resolveLiquidGlassTokens(darkTheme = dark, oledPureBlack = oled)
+            assertTrue(
+                "withinActiveFill alpha should exceed withinFill alpha for ($dark,$oled)",
+                tokens.withinActiveFill.alpha > tokens.withinFill.alpha
+            )
+            val cyanStop = tokens.chromaticRimColors[0]
+            val highlightStop = tokens.chromaticRimColors[1]
+            val violetStop = tokens.chromaticRimColors[2]
+            assertTrue(cyanStop.blue > cyanStop.red)
+            assertTrue(highlightStop.red > 0.95f && highlightStop.green > 0.95f && highlightStop.blue > 0.95f)
+            assertTrue(highlightStop.alpha > cyanStop.alpha)
+            assertTrue(violetStop.blue > violetStop.green)
+        }
     }
 
     @Test
