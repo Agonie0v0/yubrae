@@ -93,7 +93,26 @@ public struct SmartInputSheet: View {
                             Spacer()
                         }
                         .padding(12)
-                        .background(RoundedRectangle(cornerRadius: 12).fill(palette.accentSoftFill))
+                        .background {
+                            if palette.isLiquidGlass {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(.ultraThinMaterial)
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(palette.accentSoftFill.opacity(0.55))
+                                }
+                            } else {
+                                RoundedRectangle(cornerRadius: 12)
+                                    .fill(palette.accentSoftFill)
+                            }
+                        }
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(
+                                    palette.isLiquidGlass ? palette.primary.opacity(0.28) : Color.clear,
+                                    lineWidth: 0.8
+                                )
+                        )
                     }
 
                     if let errorBanner {
@@ -106,7 +125,26 @@ public struct SmartInputSheet: View {
                             Spacer()
                         }
                         .padding(12)
-                        .background(RoundedRectangle(cornerRadius: 12).fill(palette.dangerColor.opacity(0.10)))
+                        .background {
+                            if palette.isLiquidGlass {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(.ultraThinMaterial)
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(palette.dangerColor.opacity(0.14))
+                                }
+                            } else {
+                                RoundedRectangle(cornerRadius: 12)
+                                    .fill(palette.dangerColor.opacity(0.10))
+                            }
+                        }
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(
+                                    palette.isLiquidGlass ? palette.dangerColor.opacity(0.34) : Color.clear,
+                                    lineWidth: 0.9
+                                )
+                        )
                     }
 
                     if !draftItems.isEmpty {
@@ -115,7 +153,7 @@ public struct SmartInputSheet: View {
                 }
                 .padding(16)
             }
-            .background(palette.background.ignoresSafeArea())
+            .yubraeScreenBackground(palette: palette)
             .navigationTitle("智能记账")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -204,7 +242,7 @@ public struct SmartInputSheet: View {
                         .scrollContentBackground(.hidden)
                 }
                 .padding(8)
-                .background(RoundedRectangle(cornerRadius: 12).fill(palette.surfaceSecondary))
+                .modifier(SmartInputFieldStyleModifier(palette: palette, cornerRadius: 12))
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -218,7 +256,7 @@ public struct SmartInputSheet: View {
                                     .lineLimit(1)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 6)
-                                    .background(Capsule().fill(palette.surfaceSecondary))
+                                    .modifier(SmartPillStyleModifier(palette: palette))
                             }
                         }
                     }
@@ -240,7 +278,7 @@ public struct SmartInputSheet: View {
                     .foregroundColor(palette.onPrimary)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 12)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.primary))
+                    .modifier(SmartPrimaryButtonStyleModifier(palette: palette, cornerRadius: 12))
                 }
                 .disabled(isParsing || inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
@@ -269,6 +307,12 @@ public struct SmartInputSheet: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
                         .background(Capsule().fill(palette.accentSoftFill))
+                        .overlay(
+                            Capsule().strokeBorder(
+                                palette.isLiquidGlass ? palette.primary.opacity(0.26) : Color.clear,
+                                lineWidth: 0.7
+                            )
+                        )
                 }
 
                 Text("支持购物小票、微信/支付宝付款截图、外币刷卡单。已配置视觉大模型（如 gpt-4o-mini / Qwen2.5-VL）时优先云端识别；未配置或调用失败时自动无缝回退本机 Apple Vision 离线 OCR。")
@@ -282,10 +326,15 @@ public struct SmartInputSheet: View {
                         .frame(maxHeight: 220)
                         .frame(maxWidth: .infinity)
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(palette.outline, lineWidth: 1)
-                        )
+                        .overlay {
+                            if palette.isLiquidGlass {
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(palette.glassRimGradient, lineWidth: 1)
+                            } else {
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(palette.outline, lineWidth: 1)
+                            }
+                        }
                 }
 
                 HStack(spacing: 10) {
@@ -298,7 +347,26 @@ public struct SmartInputSheet: View {
                             .frame(maxWidth: .infinity)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 11)
-                            .background(RoundedRectangle(cornerRadius: 12).fill(palette.accentSoftFill))
+                            .background {
+                                if palette.isLiquidGlass {
+                                    ZStack {
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .fill(.ultraThinMaterial)
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .fill(palette.accentSoftFill.opacity(0.65))
+                                    }
+                                } else {
+                                    RoundedRectangle(cornerRadius: 12)
+                                        .fill(palette.accentSoftFill)
+                                }
+                            }
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(
+                                        palette.isLiquidGlass ? palette.primary.opacity(0.28) : Color.clear,
+                                        lineWidth: 0.8
+                                    )
+                            )
                     }
 
                     Button {
@@ -316,7 +384,7 @@ public struct SmartInputSheet: View {
                             .foregroundColor(palette.textPrimary)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 11)
-                            .background(RoundedRectangle(cornerRadius: 12).fill(palette.surfaceSecondary))
+                            .modifier(SmartInputFieldStyleModifier(palette: palette, cornerRadius: 12))
                     }
                     .buttonStyle(.plain)
                 }
@@ -337,7 +405,7 @@ public struct SmartInputSheet: View {
                     .foregroundColor(palette.onPrimary)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 12)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.primary))
+                    .modifier(SmartPrimaryButtonStyleModifier(palette: palette, cornerRadius: 12))
                 }
                 .disabled(isParsing || pickedImageData == nil)
             }
@@ -392,6 +460,12 @@ public struct SmartInputSheet: View {
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 6)
                                 .background(Capsule().fill(palette.accentSoftFill))
+                                .overlay(
+                                    Capsule().strokeBorder(
+                                        palette.isLiquidGlass ? palette.primary.opacity(0.26) : Color.clear,
+                                        lineWidth: 0.7
+                                    )
+                                )
 
                             TextField("0.00", text: $item.amountText)
                                 .keyboardType(.decimalPad)
@@ -400,7 +474,7 @@ public struct SmartInputSheet: View {
                                 .frame(maxWidth: .infinity)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 7)
-                                .background(RoundedRectangle(cornerRadius: 8).fill(palette.surfaceSecondary))
+                                .modifier(SmartInputFieldStyleModifier(palette: palette, cornerRadius: 8))
                         }
 
                         HStack(spacing: 8) {
@@ -408,7 +482,7 @@ public struct SmartInputSheet: View {
                                 .font(.subheadline)
                                 .frame(minWidth: 80)
                                 .padding(8)
-                                .background(RoundedRectangle(cornerRadius: 8).fill(palette.surfaceSecondary))
+                                .modifier(SmartInputFieldStyleModifier(palette: palette, cornerRadius: 8))
 
                             Menu {
                                 ForEach(store.activeAccounts) { acc in
@@ -429,7 +503,7 @@ public struct SmartInputSheet: View {
                                 .foregroundColor(palette.textPrimary)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 8)
-                                .background(RoundedRectangle(cornerRadius: 8).fill(palette.surfaceSecondary))
+                                .modifier(SmartInputFieldStyleModifier(palette: palette, cornerRadius: 8))
                             }
                         }
 
@@ -452,6 +526,12 @@ public struct SmartInputSheet: View {
                                         .padding(.horizontal, 10)
                                         .padding(.vertical, 5)
                                         .background(Capsule().fill(palette.accentSoftFill))
+                                        .overlay(
+                                            Capsule().strokeBorder(
+                                                palette.isLiquidGlass ? palette.primary.opacity(0.26) : Color.clear,
+                                                lineWidth: 0.7
+                                            )
+                                        )
                                 }
 
                                 Spacer(minLength: 6)
@@ -467,14 +547,14 @@ public struct SmartInputSheet: View {
                             .font(.caption)
                             .foregroundColor(palette.textPrimary)
                             .padding(8)
-                            .background(RoundedRectangle(cornerRadius: 8).fill(palette.surfaceSecondary))
+                            .modifier(SmartInputFieldStyleModifier(palette: palette, cornerRadius: 8))
 
                         VStack(alignment: .leading, spacing: 6) {
                             TextField("标签（逗号或空格分隔，如 淘宝,刚需）", text: $item.draft.tags)
                                 .font(.caption)
                                 .foregroundColor(palette.textPrimary)
                                 .padding(8)
-                                .background(RoundedRectangle(cornerRadius: 8).fill(palette.surfaceSecondary))
+                                .modifier(SmartInputFieldStyleModifier(palette: palette, cornerRadius: 8))
 
                             let parsedTags = TagTextCodec.parse(ExternalBillUrlParser.normalizeTags(item.draft.tags))
                             if !parsedTags.isEmpty {
@@ -497,6 +577,12 @@ public struct SmartInputSheet: View {
                                             .padding(.horizontal, 8)
                                             .padding(.vertical, 4)
                                             .background(Capsule().fill(palette.accentSoftFill))
+                                            .overlay(
+                                                Capsule().strokeBorder(
+                                                    palette.isLiquidGlass ? palette.primary.opacity(0.25) : Color.clear,
+                                                    lineWidth: 0.65
+                                                )
+                                            )
                                         }
                                     }
                                 }
@@ -514,7 +600,7 @@ public struct SmartInputSheet: View {
                     .foregroundColor(palette.onPrimary)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 14)
-                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.primary))
+                    .modifier(SmartPrimaryButtonStyleModifier(palette: palette, cornerRadius: 14))
             }
             .disabled(selectedCount == 0)
         }
@@ -644,6 +730,83 @@ public struct SmartInputSheet: View {
         if savedCount > 0 {
             store.toastMessage = "已成功入账 \(savedCount) 笔智能账单"
             dismiss()
+        }
+    }
+}
+
+private struct SmartInputFieldStyleModifier: ViewModifier {
+    let palette: YubraePalette
+    let cornerRadius: CGFloat
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content.yubraeGlassInputStyle(palette: palette, cornerRadius: cornerRadius)
+        } else {
+            content.background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(palette.surfaceSecondary)
+            )
+        }
+    }
+}
+
+private struct SmartPillStyleModifier: ViewModifier {
+    let palette: YubraePalette
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content.yubraeGlassPill(palette: palette, selected: false)
+        } else {
+            content.background(Capsule().fill(palette.surfaceSecondary))
+        }
+    }
+}
+
+private struct SmartPrimaryButtonStyleModifier: ViewModifier {
+    let palette: YubraePalette
+    let cornerRadius: CGFloat
+
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content
+                .background(
+                    ZStack {
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [palette.primary, palette.primary.opacity(0.84)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.28), Color.clear],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+                    }
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    Color.white.opacity(palette.isDark ? 0.42 : 0.65),
+                                    Color.white.opacity(0.12)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 0.9
+                        )
+                )
+                .shadow(color: palette.primary.opacity(palette.isDark ? 0.34 : 0.22), radius: 8, x: 0, y: 4)
+        } else {
+            content
+                .background(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).fill(palette.primary))
         }
     }
 }

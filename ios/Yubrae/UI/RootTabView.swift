@@ -101,61 +101,95 @@ public struct RootTabView: View {
         return update.tagName != store.settings.ignoredUpdateTag
     }
 
+    private var hardwareBottomSafeArea: CGFloat {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let activeScene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+        let keyWindow = activeScene?.windows.first(where: \.isKeyWindow) ?? activeScene?.windows.first
+        return keyWindow?.safeAreaInsets.bottom ?? 0
+    }
+
+    private var mainTabView: some View {
+        TabView(selection: $selectedTab) {
+            TransactionsView(
+                store: store,
+                onOpenQuickRecord: { tx in
+                    quickRecordContext = QuickRecordContext(editingTransaction: tx)
+                },
+                onOpenSmartInput: {
+                    smartInputLaunch = SmartInputLaunchRequest(initialMode: .text)
+                }
+            )
+            .tag(YubraeTab.transactions)
+
+            AssetsView(store: store)
+                .tag(YubraeTab.assets)
+
+            StatsView(store: store)
+                .tag(YubraeTab.stats)
+
+            MineView(
+                store: store,
+                availableUpdate: availableUpdate,
+                isCheckingUpdate: isCheckingUpdate,
+                onCheckUpdate: {
+                    Task { await performUpdateCheck(manual: true) }
+                },
+                onPresentUpdateSheet: {
+                    if availableUpdate != nil {
+                        showUpdateSheet = true
+                    }
+                }
+            )
+            .tag(YubraeTab.mine)
+        }
+        .tabViewStyle(.page(indexDisplayMode: .never))
+        .tint(palette.primary)
+    }
+
     public var body: some View {
+        let floatingTabInset: CGFloat = palette.isLiquidGlass ? (hardwareBottomSafeArea + 82) : 0
+
         ZStack(alignment: .top) {
-            ZStack(alignment: .bottomTrailing) {
-                TabView(selection: $selectedTab) {
-                    TransactionsView(
-                        store: store,
-                        onOpenQuickRecord: { tx in
-                            quickRecordContext = QuickRecordContext(editingTransaction: tx)
-                        },
-                        onOpenSmartInput: {
-                            smartInputLaunch = SmartInputLaunchRequest(initialMode: .text)
+            YubraeAmbientBackground(palette: palette)
+                .ignoresSafeArea()
+
+            if palette.isLiquidGlass {
+                ZStack(alignment: .bottom) {
+                    mainTabView
+                        .ignoresSafeArea(.container, edges: .bottom)
+                        .environment(\.yubraeFloatingTabBottomInset, floatingTabInset)
+
+                    VStack(alignment: .trailing, spacing: 12) {
+                        if selectedTab == .transactions {
+                            floatingAiButton
+                                .padding(.trailing, 18)
+                                .transition(.scale(scale: 0.85).combined(with: .opacity))
                         }
-                    )
-                    .tag(YubraeTab.transactions)
 
-                    AssetsView(store: store)
-                        .tag(YubraeTab.assets)
-
-                    StatsView(store: store)
-                        .tag(YubraeTab.stats)
-
-                    MineView(
-                        store: store,
-                        availableUpdate: availableUpdate,
-                        isCheckingUpdate: isCheckingUpdate,
-                        onCheckUpdate: {
-                            Task { await performUpdateCheck(manual: true) }
-                        },
-                        onPresentUpdateSheet: {
-                            if availableUpdate != nil {
-                                showUpdateSheet = true
-                            }
-                        }
-                    )
-                    .tag(YubraeTab.mine)
+                        yubraeBottomTabBar
+                    }
                 }
-                .tabViewStyle(.page(indexDisplayMode: .never))
-                .tint(palette.primary)
-                .background(palette.background.ignoresSafeArea())
+            } else {
+                ZStack(alignment: .bottomTrailing) {
+                    mainTabView
+                        .background(palette.background.ignoresSafeArea())
 
-                // 仅在明细页保留精致 AI 速记悬浮圆钮（避开底栏高度，不与中央 + 按钮冲突）
-                if selectedTab == .transactions {
-                    floatingAiButton
-                        .padding(.trailing, 18)
-                        .padding(.bottom, 16)
-                        .transition(.scale(scale: 0.85).combined(with: .opacity))
+                    // 仅在明细页保留精致 AI 速记悬浮圆钮（避开底栏高度，不与中央 + 按钮冲突）
+                    if selectedTab == .transactions {
+                        floatingAiButton
+                            .padding(.trailing, 18)
+                            .padding(.bottom, 16)
+                            .transition(.scale(scale: 0.85).combined(with: .opacity))
+                    }
                 }
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                yubraeBottomTabBar
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    yubraeBottomTabBar
+                }
             }
 
             // 全局 Toast 提示条
             if let toastText = activeToastText {
-                YubraeToastBanner(text: toastText, isError: activeToastIsError)
+                YubraeToastBanner(text: toastText, isError: activeToastIsError, palette: palette)
                     .padding(.top, 10)
                     .transition(.move(edge: .top).combined(with: .opacity))
                     .zIndex(50)
@@ -233,29 +267,109 @@ public struct RootTabView: View {
 
     // MARK: - Bottom Tab Bar & Floating AI Button
 
+    @ViewBuilder
     private var yubraeBottomTabBar: some View {
-        VStack(spacing: 0) {
-            Rectangle()
-                .fill(palette.outline)
-                .frame(height: 0.5)
-
-            HStack(spacing: 0) {
+        if palette.isLiquidGlass {
+            HStack(spacing: 4) {
                 bottomTabItem(.transactions)
                 bottomTabItem(.assets)
                 centerQuickRecordButton
                 bottomTabItem(.stats)
                 bottomTabItem(.mine)
             }
-            .padding(.horizontal, 6)
-            .frame(height: 58)
+            .padding(.horizontal, 8)
+            .frame(height: 62)
+            .background {
+                ZStack {
+                    Capsule(style: .continuous)
+                        .fill(.ultraThinMaterial)
+                    Capsule(style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: palette.dockGradientColors,
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                    Capsule(style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    palette.glassHighlight.opacity(palette.isDark ? 0.24 : 0.52),
+                                    Color.clear
+                                ],
+                                startPoint: .top,
+                                endPoint: .center
+                            )
+                        )
+                }
+            }
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                palette.glassBorderTop,
+                                palette.glassHighlight.opacity(0.32),
+                                palette.glassBorderBottom
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 1.15
+                    )
+                    .allowsHitTesting(false)
+            )
+            .shadow(color: palette.glassShadowColor, radius: 18, x: 0, y: 8)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 6)
+            .animation(.spring(response: 0.28, dampingFraction: 0.82), value: selectedTab)
+        } else {
+            VStack(spacing: 0) {
+                Rectangle()
+                    .fill(palette.outline)
+                    .frame(height: 0.5)
+
+                HStack(spacing: 0) {
+                    bottomTabItem(.transactions)
+                    bottomTabItem(.assets)
+                    centerQuickRecordButton
+                    bottomTabItem(.stats)
+                    bottomTabItem(.mine)
+                }
+                .padding(.horizontal, 6)
+                .frame(height: 58)
+            }
+            .background(
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                    .overlay(palette.surface.opacity(palette.isDark ? 0.78 : 0.84))
+                    .ignoresSafeArea(edges: .bottom)
+            )
+            .animation(.easeOut(duration: 0.18), value: selectedTab)
         }
-        .background(
-            Rectangle()
-                .fill(.ultraThinMaterial)
-                .overlay(palette.surface.opacity(palette.isDark ? 0.78 : 0.84))
-                .ignoresSafeArea(edges: .bottom)
-        )
-        .animation(.easeOut(duration: 0.18), value: selectedTab)
+    }
+
+    @ViewBuilder
+    private func tabBadgeOverlay(pendingCount: Int, showUpdateDot: Bool) -> some View {
+        let ringColor = palette.isLiquidGlass ? Color.white.opacity(0.84) : palette.surface
+        if pendingCount > 0 {
+            Text(pendingCount > 99 ? "99+" : "\(pendingCount)")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 4.5)
+                .padding(.vertical, 1.5)
+                .background(Capsule().fill(palette.dangerColor))
+                .overlay(Capsule().strokeBorder(ringColor, lineWidth: 1))
+                .fixedSize()
+                .offset(x: 11, y: -5)
+        } else if showUpdateDot {
+            Circle()
+                .fill(palette.dangerColor)
+                .frame(width: 7, height: 7)
+                .overlay(Circle().strokeBorder(ringColor, lineWidth: 1))
+                .offset(x: 5, y: -3)
+        }
     }
 
     private func bottomTabItem(_ tab: YubraeTab) -> some View {
@@ -276,47 +390,79 @@ public struct RootTabView: View {
                 triggerImpactFeedback(.light)
             }
         } label: {
-            VStack(spacing: 3) {
-                ZStack {
-                    Capsule(style: .continuous)
-                        .fill(palette.accentSoftFill)
-                        .frame(width: isSelected ? 48 : 26, height: 28)
-                        .opacity(isSelected ? 1 : 0)
-
+            if palette.isLiquidGlass {
+                VStack(spacing: 2.5) {
                     Image(systemName: isSelected ? tab.selectedSystemImage : tab.systemImage)
                         .font(.system(size: 17, weight: isSelected ? .semibold : .regular))
                         .foregroundColor(isSelected ? palette.primary : palette.textSecondary)
-                        .scaleEffect(isSelected ? 1.04 : 1.0)
+                        .scaleEffect(isSelected ? 1.05 : 1.0)
                         .overlay(alignment: .topTrailing) {
-                            if pendingCount > 0 {
-                                Text(pendingCount > 99 ? "99+" : "\(pendingCount)")
-                                    .font(.system(size: 9, weight: .bold))
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 4.5)
-                                    .padding(.vertical, 1.5)
-                                    .background(Capsule().fill(palette.dangerColor))
-                                    .overlay(Capsule().strokeBorder(palette.surface, lineWidth: 1))
-                                    .fixedSize()
-                                    .offset(x: 11, y: -5)
-                            } else if showUpdateDot {
-                                Circle()
-                                    .fill(palette.dangerColor)
-                                    .frame(width: 7, height: 7)
-                                    .overlay(Circle().strokeBorder(palette.surface, lineWidth: 1))
-                                    .offset(x: 5, y: -3)
-                            }
+                            tabBadgeOverlay(pendingCount: pendingCount, showUpdateDot: showUpdateDot)
                         }
-                }
-                .frame(height: 28)
+                        .frame(height: 22)
 
-                Text(tab.title)
-                    .font(.system(size: 10.5, weight: isSelected ? .semibold : .regular))
-                    .foregroundColor(isSelected ? palette.primary : palette.textSecondary)
-                    .lineLimit(1)
+                    Text(tab.title)
+                        .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
+                        .foregroundColor(isSelected ? palette.primary : palette.textSecondary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: 50)
+                .background {
+                    if isSelected {
+                        ZStack {
+                            Capsule(style: .continuous)
+                                .fill(palette.dockActivePillFill)
+                            Capsule(style: .continuous)
+                                .fill(
+                                    LinearGradient(
+                                        colors: [
+                                            Color.white.opacity(palette.isDark ? 0.16 : 0.48),
+                                            Color.clear
+                                        ],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    )
+                                )
+                        }
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .strokeBorder(
+                                    Color.white.opacity(palette.isDark ? 0.24 : 0.65),
+                                    lineWidth: 0.8
+                                )
+                        )
+                        .shadow(color: palette.primary.opacity(palette.isDark ? 0.25 : 0.16), radius: 6, x: 0, y: 2)
+                    }
+                }
+                .contentShape(Rectangle())
+            } else {
+                VStack(spacing: 3) {
+                    ZStack {
+                        Capsule(style: .continuous)
+                            .fill(palette.accentSoftFill)
+                            .frame(width: isSelected ? 48 : 26, height: 28)
+                            .opacity(isSelected ? 1 : 0)
+
+                        Image(systemName: isSelected ? tab.selectedSystemImage : tab.systemImage)
+                            .font(.system(size: 17, weight: isSelected ? .semibold : .regular))
+                            .foregroundColor(isSelected ? palette.primary : palette.textSecondary)
+                            .scaleEffect(isSelected ? 1.04 : 1.0)
+                            .overlay(alignment: .topTrailing) {
+                                tabBadgeOverlay(pendingCount: pendingCount, showUpdateDot: showUpdateDot)
+                            }
+                    }
+                    .frame(height: 28)
+
+                    Text(tab.title)
+                        .font(.system(size: 10.5, weight: isSelected ? .semibold : .regular))
+                        .foregroundColor(isSelected ? palette.primary : palette.textSecondary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: 52)
+                .contentShape(Rectangle())
             }
-            .frame(maxWidth: .infinity)
-            .frame(height: 52)
-            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(tab.title)
@@ -325,16 +471,58 @@ public struct RootTabView: View {
 
     private var centerQuickRecordButton: some View {
         ZStack {
-            Circle()
-                .fill(
-                    LinearGradient(
-                        colors: [palette.primary, palette.primary.opacity(0.84)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
+            if palette.isLiquidGlass {
+                Capsule(style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                palette.isDark ? Color(argbHex: 0xFF56B2FF) : Color(argbHex: 0xFF3399FF),
+                                palette.primary,
+                                Color(argbHex: 0xFF0055CC)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
                     )
-                )
-                .frame(width: 44, height: 44)
-                .shadow(color: palette.primary.opacity(0.28), radius: 8, x: 0, y: 4)
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.46), Color.clear],
+                                    startPoint: .topLeading,
+                                    endPoint: .center
+                                )
+                            )
+                    )
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [
+                                        Color.white.opacity(0.82),
+                                        Color.white.opacity(0.20),
+                                        Color(argbHex: 0xFF8FD0FF).opacity(0.45)
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 1.0
+                            )
+                    )
+                    .frame(width: 50, height: 42)
+                    .shadow(color: palette.primary.opacity(palette.isDark ? 0.44 : 0.34), radius: 10, x: 0, y: 4)
+            } else {
+                Circle()
+                    .fill(
+                        LinearGradient(
+                            colors: [palette.primary, palette.primary.opacity(0.84)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .frame(width: 44, height: 44)
+                    .shadow(color: palette.primary.opacity(0.28), radius: 8, x: 0, y: 4)
+            }
 
             Image(systemName: "plus")
                 .font(.system(size: 19, weight: .bold))
@@ -370,17 +558,54 @@ public struct RootTabView: View {
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundColor(palette.onPrimary)
                 .frame(width: 48, height: 48)
-                .background(
-                    Circle()
-                        .fill(
-                            LinearGradient(
-                                colors: [palette.primary, palette.primary.opacity(0.86)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
+                .background {
+                    if palette.isLiquidGlass {
+                        Circle()
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        palette.isDark ? Color(argbHex: 0xFF5AB6FF) : Color(argbHex: 0xFF369BFF),
+                                        palette.primary,
+                                        Color(argbHex: 0xFF0055CC)
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
                             )
-                        )
-                        .shadow(color: palette.primary.opacity(0.30), radius: 10, x: 0, y: 5)
-                )
+                            .overlay(
+                                Circle()
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [Color.white.opacity(0.45), Color.clear],
+                                            startPoint: .topLeading,
+                                            endPoint: .center
+                                        )
+                                    )
+                            )
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(
+                                        LinearGradient(
+                                            colors: [Color.white.opacity(0.80), Color.white.opacity(0.18)],
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        ),
+                                        lineWidth: 1.0
+                                    )
+                            )
+                            .shadow(color: palette.primary.opacity(palette.isDark ? 0.42 : 0.34), radius: 12, x: 0, y: 5)
+                    } else {
+                        Circle()
+                            .fill(
+                                LinearGradient(
+                                    colors: [palette.primary, palette.primary.opacity(0.86)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                            .shadow(color: palette.primary.opacity(0.30), radius: 10, x: 0, y: 5)
+                    }
+                }
         }
         .buttonStyle(.plain)
         .accessibilityLabel("AI 智能记账")
@@ -396,7 +621,14 @@ public struct RootTabView: View {
 
     private var biometricLockOverlay: some View {
         ZStack {
-            palette.background.ignoresSafeArea()
+            YubraeAmbientBackground(palette: palette)
+                .ignoresSafeArea()
+            if palette.isLiquidGlass {
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                    .opacity(palette.isDark ? 0.48 : 0.35)
+                    .ignoresSafeArea()
+            }
             VStack(spacing: 20) {
                 YubraeBrandMark(size: 72, primaryColor: palette.primary)
                 VStack(spacing: 6) {
@@ -407,14 +639,14 @@ public struct RootTabView: View {
                         .font(.subheadline)
                         .foregroundColor(palette.textSecondary)
                         .multilineTextAlignment(.center)
-                        .padding(.horizontal, 32)
+                        .padding(.horizontal, 16)
                 }
                 if let err = biometricErrorText {
                     Text(err)
                         .font(.footnote)
                         .foregroundColor(palette.dangerColor)
                         .multilineTextAlignment(.center)
-                        .padding(.horizontal, 32)
+                        .padding(.horizontal, 16)
                 }
                 Button {
                     authenticateBiometrics()
@@ -424,10 +656,14 @@ public struct RootTabView: View {
                         .foregroundColor(palette.onPrimary)
                         .padding(.horizontal, 28)
                         .padding(.vertical, 12)
-                        .background(Capsule().fill(palette.primary))
+                        .yubraeGlassPill(palette: palette, selected: true)
                 }
+                .buttonStyle(.plain)
                 .padding(.top, 8)
             }
+            .padding(28)
+            .modifier(OptionalBiometricGlassCardModifier(palette: palette))
+            .padding(.horizontal, 24)
         }
     }
 
@@ -441,9 +677,17 @@ public struct RootTabView: View {
                 VStack(spacing: 18) {
                     VStack(spacing: 10) {
                         ZStack {
-                            Circle()
-                                .fill(palette.accentSoftFill)
-                                .frame(width: 58, height: 58)
+                            if palette.isLiquidGlass {
+                                Circle()
+                                    .fill(.ultraThinMaterial)
+                                    .overlay(Circle().fill(palette.accentSoftFill.opacity(0.65)))
+                                    .overlay(Circle().strokeBorder(palette.glassRimGradient, lineWidth: 1.0))
+                                    .frame(width: 58, height: 58)
+                            } else {
+                                Circle()
+                                    .fill(palette.accentSoftFill)
+                                    .frame(width: 58, height: 58)
+                            }
                             Image(systemName: "key.fill")
                                 .font(.system(size: 24, weight: .semibold))
                                 .foregroundColor(palette.primary)
@@ -478,14 +722,7 @@ public struct RootTabView: View {
                             }
                             .padding(.horizontal, 12)
                             .padding(.vertical, 11)
-                            .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(palette.surfaceSecondary)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .strokeBorder(palette.outline, lineWidth: 0.8)
-                            )
+                            .yubraeGlassInputStyle(palette: palette, cornerRadius: 12)
                         }
                     }
 
@@ -516,6 +753,15 @@ public struct RootTabView: View {
                                         )
                                     )
                             )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(
+                                        palette.isLiquidGlass
+                                            ? Color.white.opacity(palette.isDark ? 0.36 : 0.60)
+                                            : Color.clear,
+                                        lineWidth: 0.9
+                                    )
+                            )
                             .opacity(isPassphraseEmpty ? 0.48 : 1.0)
                     }
                     .buttonStyle(.plain)
@@ -523,7 +769,7 @@ public struct RootTabView: View {
                 }
                 .padding(18)
             }
-            .background(palette.background.ignoresSafeArea())
+            .yubraeScreenBackground(palette: palette)
             .navigationTitle("导入加密备份")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -772,10 +1018,7 @@ public struct UpdateReleaseSheet: View {
                         Spacer()
                     }
                     .padding(16)
-                    .background(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(palette.accentSoftFill)
-                    )
+                    .modifier(UpdateBannerCardBackgroundModifier(palette: palette))
 
                     // IPA 安装包信息
                     YubraeCard(palette: palette) {
@@ -848,7 +1091,7 @@ public struct UpdateReleaseSheet: View {
                                     .keyboardType(.URL)
                                     .font(.subheadline)
                                     .padding(10)
-                                    .background(RoundedRectangle(cornerRadius: 10).fill(palette.surfaceSecondary))
+                                    .yubraeGlassInputStyle(palette: palette, cornerRadius: 10)
                                 Button {
                                     saveMirrorPrefix()
                                 } label: {
@@ -895,10 +1138,7 @@ public struct UpdateReleaseSheet: View {
                                     .foregroundColor(palette.primary)
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 13)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                            .fill(palette.accentSoftFill)
-                                    )
+                                    .modifier(UpdateSecondaryButtonBackgroundModifier(palette: palette))
                             }
                         }
 
@@ -915,7 +1155,7 @@ public struct UpdateReleaseSheet: View {
                 }
                 .padding(16)
             }
-            .background(palette.background.ignoresSafeArea())
+            .yubraeScreenBackground(palette: palette)
             .navigationTitle("发现新版本")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -935,6 +1175,56 @@ public struct UpdateReleaseSheet: View {
             store.toastMessage = normalized.isEmpty ? "已清除镜像加速前缀" : "已保存镜像加速前缀"
         case .invalid(let reason):
             mirrorValidationError = reason
+        }
+    }
+}
+
+private struct OptionalBiometricGlassCardModifier: ViewModifier {
+    let palette: YubraePalette
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content
+                .yubraeGlassCard(palette: palette, cornerRadius: 28, elevated: true)
+        } else {
+            content
+        }
+    }
+}
+
+private struct UpdateBannerCardBackgroundModifier: ViewModifier {
+    let palette: YubraePalette
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content
+                .yubraeGlassCard(palette: palette, cornerRadius: 16, elevated: true)
+        } else {
+            content
+                .background(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(palette.accentSoftFill)
+                )
+        }
+    }
+}
+
+private struct UpdateSecondaryButtonBackgroundModifier: ViewModifier {
+    let palette: YubraePalette
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content
+                .yubraeGlassInputStyle(palette: palette, cornerRadius: 14)
+        } else {
+            content
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(palette.accentSoftFill)
+                )
         }
     }
 }

@@ -88,6 +88,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -112,6 +113,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.drawText
@@ -149,6 +151,10 @@ import com.yubrae.app.ui.components.YimuCard
 import com.yubrae.app.ui.components.YubraeDialog
 import com.yubrae.app.ui.components.formatPrivacyAmount
 import com.yubrae.app.ui.theme.KairoTheme
+import com.yubrae.app.ui.theme.LiquidGlassAmbientBackground
+import com.yubrae.app.ui.theme.liquidGlassPill
+import com.yubrae.app.ui.theme.liquidGlassSurface
+import com.yubrae.app.ui.theme.liquidGlassTopAppBarColors
 import com.yubrae.app.ui.theme.tabular
 import java.math.BigDecimal
 import java.math.RoundingMode
@@ -396,128 +402,150 @@ fun AccountDetailScreen(
     }
 
     val hasActiveFilter = searchQuery.isNotBlank() || typeFilter != AccountTxTypeFilter.ALL
+    val semantic = KairoTheme.semantic
+    val glass = semantic.glass
+    val isGlass = semantic.isLiquidGlass && glass != null
+    val pinnedScrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+    val topAppBarScrollBehavior = if (isGlass) pinnedScrollBehavior else null
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = if (isMultiSelectMode) "批量管理 (${selectedTxIds.size})" else account.name,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        if (!isMultiSelectMode && account.archived) {
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = MaterialTheme.colorScheme.errorContainer
+    Box(modifier = Modifier.fillMaxSize()) {
+        LiquidGlassAmbientBackground()
+        Scaffold(
+            modifier = if (topAppBarScrollBehavior != null) {
+                Modifier.nestedScroll(topAppBarScrollBehavior.nestedScrollConnection)
+            } else {
+                Modifier
+            },
+            containerColor = KairoTheme.screenContainerColor,
+            topBar = {
+                Column {
+                    TopAppBar(
+                        colors = liquidGlassTopAppBarColors(),
+                        scrollBehavior = topAppBarScrollBehavior,
+                        title = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
-                                    text = "已归档",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    text = if (isMultiSelectMode) "批量管理 (${selectedTxIds.size})" else account.name,
                                     maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
                                 )
-                            }
-                        }
-                    }
-                },
-                navigationIcon = {
-                    IconButton(
-                        onClick = {
-                            if (isMultiSelectMode) {
-                                isMultiSelectMode = false
-                                selectedTxIds = emptySet()
-                            } else {
-                                onBack()
-                            }
-                        }
-                    ) {
-                        Icon(
-                            imageVector = if (isMultiSelectMode) Icons.Rounded.Close else Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = if (isMultiSelectMode) "退出多选" else "返回"
-                        )
-                    }
-                },
-                actions = {
-                    if (isMultiSelectMode) {
-                        val allSelected = visibleTxIds.isNotEmpty() && visibleTxIds.all { it in selectedTxIds }
-                        TextButton(
-                            onClick = {
-                                selectedTxIds = if (allSelected) emptySet() else visibleTxIds
-                            }
-                        ) {
-                            Text(
-                                text = if (allSelected) "取消全选" else "全选",
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    } else {
-                        IconButton(onClick = { showEditDialog = true }) {
-                            Icon(Icons.Rounded.Edit, contentDescription = "编辑账户")
-                        }
-                        Box {
-                            IconButton(onClick = { showTopMenu = true }) {
-                                Icon(Icons.Rounded.MoreVert, contentDescription = "更多操作")
-                            }
-                            DropdownMenu(
-                                expanded = showTopMenu,
-                                onDismissRequest = { showTopMenu = false }
-                            ) {
-                                DropdownMenuItem(
-                                    leadingIcon = { Icon(Icons.Rounded.Fingerprint, contentDescription = null) },
-                                    text = { Text("管理自动记账来源指纹") },
-                                    onClick = {
-                                        showTopMenu = false
-                                        onOpenAccountAliases()
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = if (account.archived) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
-                                            contentDescription = null
-                                        )
-                                    },
-                                    text = { Text(if (account.archived) "恢复归档" else "归档账户") },
-                                    onClick = {
-                                        showTopMenu = false
-                                        onToggleArchive(!account.archived)
-                                    }
-                                )
-                                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
-                                DropdownMenuItem(
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Delete,
-                                            contentDescription = null,
-                                            tint = KairoTheme.semantic.expense
-                                        )
-                                    },
-                                    text = {
+                                if (!isMultiSelectMode && account.archived) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = MaterialTheme.colorScheme.errorContainer
+                                    ) {
                                         Text(
-                                            text = "删除账户",
-                                            color = KairoTheme.semantic.expense
+                                            text = "已归档",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                         )
-                                    },
-                                    onClick = {
-                                        showTopMenu = false
-                                        showDeleteDialog = true
                                     }
+                                }
+                            }
+                        },
+                        navigationIcon = {
+                            IconButton(
+                                onClick = {
+                                    if (isMultiSelectMode) {
+                                        isMultiSelectMode = false
+                                        selectedTxIds = emptySet()
+                                    } else {
+                                        onBack()
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = if (isMultiSelectMode) Icons.Rounded.Close else Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = if (isMultiSelectMode) "退出多选" else "返回"
                                 )
                             }
+                        },
+                        actions = {
+                            if (isMultiSelectMode) {
+                                val allSelected = visibleTxIds.isNotEmpty() && visibleTxIds.all { it in selectedTxIds }
+                                TextButton(
+                                    onClick = {
+                                        selectedTxIds = if (allSelected) emptySet() else visibleTxIds
+                                    }
+                                ) {
+                                    Text(
+                                        text = if (allSelected) "取消全选" else "全选",
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            } else {
+                                IconButton(onClick = { showEditDialog = true }) {
+                                    Icon(Icons.Rounded.Edit, contentDescription = "编辑账户")
+                                }
+                                Box {
+                                    IconButton(onClick = { showTopMenu = true }) {
+                                        Icon(Icons.Rounded.MoreVert, contentDescription = "更多操作")
+                                    }
+                                    DropdownMenu(
+                                        expanded = showTopMenu,
+                                        onDismissRequest = { showTopMenu = false },
+                                        containerColor = assetGlassDropdownContainerColor(),
+                                        border = assetGlassDropdownBorder()
+                                    ) {
+                                        DropdownMenuItem(
+                                            leadingIcon = { Icon(Icons.Rounded.Fingerprint, contentDescription = null) },
+                                            text = { Text("管理自动记账来源指纹") },
+                                            onClick = {
+                                                showTopMenu = false
+                                                onOpenAccountAliases()
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = if (account.archived) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
+                                                    contentDescription = null
+                                                )
+                                            },
+                                            text = { Text(if (account.archived) "恢复归档" else "归档账户") },
+                                            onClick = {
+                                                showTopMenu = false
+                                                onToggleArchive(!account.archived)
+                                            }
+                                        )
+                                        HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                                        DropdownMenuItem(
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Delete,
+                                                    contentDescription = null,
+                                                    tint = KairoTheme.semantic.expense
+                                                )
+                                            },
+                                            text = {
+                                                Text(
+                                                    text = "删除账户",
+                                                    color = KairoTheme.semantic.expense
+                                                )
+                                            },
+                                            onClick = {
+                                                showTopMenu = false
+                                                showDeleteDialog = true
+                                            }
+                                        )
+                                    }
+                                }
+                            }
                         }
+                    )
+                    if (isGlass && (topAppBarScrollBehavior?.state?.overlappedFraction ?: 0f) > 0.01f) {
+                        HorizontalDivider(thickness = 0.6.dp, color = glass!!.rimMid)
                     }
                 }
-            )
-        },
+            },
         bottomBar = {
             AnimatedVisibility(
                 visible = isMultiSelectMode,
@@ -746,6 +774,7 @@ fun AccountDetailScreen(
             }
         }
     }
+    }
 
     // 编辑账户弹窗
     if (showEditDialog) {
@@ -924,10 +953,27 @@ private fun AccountDetailHeroCard(
     onCalibrate: () -> Unit
 ) {
     val semantic = KairoTheme.semantic
+    val glass = semantic.glass
+    val isGlass = semantic.isLiquidGlass && glass != null
     val accentColor = Color(account.colorHex)
     val surfaceContainerHigh = MaterialTheme.colorScheme.surfaceContainerHigh
-    val heroGradientBrush = remember(accentColor, semantic.isDark, surfaceContainerHigh) {
-        val gradientColors = if (semantic.isDark) {
+    val heroGradientBrush = remember(accentColor, semantic.isDark, surfaceContainerHigh, isGlass, glass) {
+        val gradientColors = if (isGlass && glass != null) {
+            when {
+                glass.isOledPureBlack -> listOf(
+                    accentColor.copy(alpha = 0.16f),
+                    Color.Transparent
+                )
+                glass.isDark -> listOf(
+                    accentColor.copy(alpha = 0.24f),
+                    glass.orbSecondary.copy(alpha = 0.14f)
+                )
+                else -> listOf(
+                    accentColor.copy(alpha = 0.18f),
+                    glass.orbPrimary.copy(alpha = 0.12f)
+                )
+            }
+        } else if (semantic.isDark) {
             listOf(
                 accentColor.copy(alpha = 0.28f),
                 surfaceContainerHigh
@@ -940,21 +986,35 @@ private fun AccountDetailHeroCard(
         }
         Brush.linearGradient(colors = gradientColors)
     }
-    val pillColor = if (semantic.isDark) {
-        MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.74f)
-    } else {
-        Color.White.copy(alpha = 0.86f)
+    val pillColor = when {
+        isGlass -> glass!!.chipFill
+        semantic.isDark -> MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.74f)
+        else -> Color.White.copy(alpha = 0.86f)
     }
     val isForeign = !account.currencyCode.equals(displayCurrency, ignoreCase = true)
     val periodNetMicros = periodInflowMicros - periodOutflowMicros
     val isCredit = account.groupType == AccountGroup.CREDIT
     val trimmedNote = account.note.trim()
+    val heroShape = RoundedCornerShape(24.dp)
 
     Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.28f)),
-        modifier = Modifier.fillMaxWidth()
+        shape = heroShape,
+        color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = if (isGlass) null else BorderStroke(1.dp, accentColor.copy(alpha = 0.28f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (isGlass) {
+                    Modifier.liquidGlassSurface(
+                        shape = heroShape,
+                        elevated = true,
+                        tintColor = null,
+                        borderWidth = 1.05.dp
+                    )
+                } else {
+                    Modifier
+                }
+            )
     ) {
         Box(
             modifier = Modifier
@@ -1004,7 +1064,7 @@ private fun AccountDetailHeroCard(
                                 if (!account.includeInNetWorth) {
                                     HeroStatusBadge(
                                         text = "不计净资产",
-                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        containerColor = if (isGlass) glass!!.chipFill else MaterialTheme.colorScheme.surfaceContainerHigh,
                                         contentColor = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
@@ -1061,11 +1121,20 @@ private fun AccountDetailHeroCard(
 
                 // 清爽只读账户备注徽条（仅在备注非空时展示，修改统一走顶栏铅笔「编辑账户」）
                 if (trimmedNote.isNotEmpty()) {
+                    val noteShape = RoundedCornerShape(12.dp)
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = pillColor,
-                        border = BorderStroke(0.5.dp, accentColor.copy(alpha = 0.22f)),
-                        modifier = Modifier.fillMaxWidth()
+                        shape = noteShape,
+                        color = if (isGlass) Color.Transparent else pillColor,
+                        border = if (isGlass) null else BorderStroke(0.5.dp, accentColor.copy(alpha = 0.22f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (isGlass) {
+                                    Modifier.liquidGlassSurface(shape = noteShape, borderWidth = 0.65.dp)
+                                } else {
+                                    Modifier
+                                }
+                            )
                     ) {
                         Row(
                             modifier = Modifier
@@ -1093,10 +1162,19 @@ private fun AccountDetailHeroCard(
                 }
 
                 // 当前选定时间范围 3 列紧凑汇总：期间流入 / 期间流出 / 净变动
+                val periodSummaryShape = RoundedCornerShape(14.dp)
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = pillColor,
-                    modifier = Modifier.fillMaxWidth()
+                    shape = periodSummaryShape,
+                    color = if (isGlass) Color.Transparent else pillColor,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (isGlass) {
+                                Modifier.liquidGlassSurface(shape = periodSummaryShape, borderWidth = 0.75.dp)
+                            } else {
+                                Modifier
+                            }
+                        )
                 ) {
                     Row(
                         modifier = Modifier
@@ -1243,12 +1321,22 @@ private fun HeroQuickActionTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isGlass = KairoTheme.semantic.isLiquidGlass
+    val tileShape = RoundedCornerShape(14.dp)
+    val useGlassTile = isGlass && borderColor != null
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = containerColor,
-        border = borderColor?.let { BorderStroke(0.6.dp, it) },
+        shape = tileShape,
+        color = if (useGlassTile) Color.Transparent else containerColor,
+        border = if (useGlassTile) null else borderColor?.let { BorderStroke(0.6.dp, it) },
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
+            .clip(tileShape)
+            .then(
+                if (useGlassTile) {
+                    Modifier.liquidGlassSurface(shape = tileShape, borderWidth = 0.75.dp)
+                } else {
+                    Modifier
+                }
+            )
             .clickable(onClick = onClick)
     ) {
         Column(
@@ -1295,6 +1383,8 @@ private fun AccountBalanceTrendCard(
     onChangeDays: (Int) -> Unit
 ) {
     val semantic = KairoTheme.semantic
+    val glass = semantic.glass
+    val isGlass = semantic.isLiquidGlass && glass != null
     val lineColor = if (accentColor.alpha > 0.1f) accentColor else MaterialTheme.colorScheme.primary
     var selectedIdx by remember(trendDays, points.size) {
         mutableIntStateOf((points.size - 1).coerceAtLeast(0))
@@ -1309,8 +1399,16 @@ private fun AccountBalanceTrendCard(
         fontWeight = FontWeight.SemiBold,
         fontSize = 10.sp
     )
-    val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-    val surfaceBgColor = MaterialTheme.colorScheme.surfaceContainerLowest
+    val gridColor = if (isGlass) {
+        glass!!.hairline.copy(alpha = if (glass.isDark) 0.48f else 0.60f)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+    }
+    val surfaceBgColor = if (isGlass) {
+        glass!!.cardElevatedFill.copy(alpha = 1f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLowest
+    }
 
     YimuCard(cornerRadius = 20.dp) {
         Column(
@@ -1334,10 +1432,25 @@ private fun AccountBalanceTrendCard(
                         val active = trendDays == days
                         Surface(
                             shape = CircleShape,
-                            color = if (active) lineColor.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = if (active) BorderStroke(0.8.dp, lineColor.copy(alpha = 0.55f)) else null,
+                            color = when {
+                                isGlass -> Color.Transparent
+                                active -> lineColor.copy(alpha = 0.16f)
+                                else -> MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
+                            border = when {
+                                isGlass -> null
+                                active -> BorderStroke(0.8.dp, lineColor.copy(alpha = 0.55f))
+                                else -> null
+                            },
                             modifier = Modifier
                                 .clip(CircleShape)
+                                .then(
+                                    if (isGlass) {
+                                        Modifier.liquidGlassPill(selected = active, accentTint = lineColor)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                                 .clickable { onChangeDays(days) }
                         ) {
                             Text(
@@ -1400,11 +1513,24 @@ private fun AccountBalanceTrendCard(
                 val safeIdx = selectedIdx.coerceIn(0, points.lastIndex)
                 val activePoint = points[safeIdx]
                 val dayWeek = activePoint.date.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.SIMPLIFIED_CHINESE)
+                val pointBannerShape = RoundedCornerShape(12.dp)
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = lineColor.copy(alpha = 0.08f),
-                    border = BorderStroke(0.5.dp, lineColor.copy(alpha = 0.25f)),
-                    modifier = Modifier.fillMaxWidth()
+                    shape = pointBannerShape,
+                    color = if (isGlass) Color.Transparent else lineColor.copy(alpha = 0.08f),
+                    border = if (isGlass) null else BorderStroke(0.5.dp, lineColor.copy(alpha = 0.25f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (isGlass) {
+                                Modifier.liquidGlassSurface(
+                                    shape = pointBannerShape,
+                                    tintColor = lineColor.copy(alpha = 0.10f),
+                                    borderWidth = 0.75.dp
+                                )
+                            } else {
+                                Modifier
+                            }
+                        )
                 ) {
                     Row(
                         modifier = Modifier
@@ -1629,10 +1755,14 @@ private fun TrendMetricChip(
     valueColor: Color,
     modifier: Modifier = Modifier
 ) {
+    val isGlass = KairoTheme.semantic.isLiquidGlass
+    val chipShape = RoundedCornerShape(12.dp)
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = modifier
+        shape = chipShape,
+        color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = modifier.then(
+            if (isGlass) Modifier.liquidGlassSurface(shape = chipShape, borderWidth = 0.75.dp) else Modifier
+        )
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
@@ -1668,6 +1798,8 @@ private fun CreditAccountSummaryCard(
     privacyMasked: Boolean
 ) {
     val semantic = KairoTheme.semantic
+    val glass = semantic.glass
+    val isGlass = semantic.isLiquidGlass && glass != null
     val limitMicros = account.creditLimitMicros.coerceAtLeast(0L)
     val usedMicros = (-account.balanceMicros).coerceAtLeast(0L)
     val availableMicros = (account.creditLimitMicros + account.balanceMicros).coerceAtLeast(0L)
@@ -1718,7 +1850,12 @@ private fun CreditAccountSummaryCard(
                 if (countdownText.isNotEmpty()) {
                     Surface(
                         shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                        color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                        modifier = if (isGlass) {
+                            Modifier.liquidGlassPill(selected = true, accentTint = MaterialTheme.colorScheme.primary)
+                        } else {
+                            Modifier
+                        }
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -1745,11 +1882,16 @@ private fun CreditAccountSummaryCard(
             }
 
             // 真实本期账单周期面板
+            val cyclePanelShape = RoundedCornerShape(14.dp)
             Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-                modifier = Modifier.fillMaxWidth()
+                shape = cyclePanelShape,
+                color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+                border = if (isGlass) null else BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (isGlass) Modifier.liquidGlassSurface(shape = cyclePanelShape, borderWidth = 0.75.dp) else Modifier
+                    )
             ) {
                 Column(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -1772,7 +1914,8 @@ private fun CreditAccountSummaryCard(
                             Spacer(modifier = Modifier.width(6.dp))
                             Surface(
                                 shape = RoundedCornerShape(6.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh
+                                color = if (isGlass) glass!!.chipFill else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = if (isGlass) BorderStroke(0.5.dp, glass!!.hairline) else null
                             ) {
                                 Text(
                                     text = "自然月",
@@ -1908,10 +2051,14 @@ private fun CreditStatCell(
     valueColor: Color,
     modifier: Modifier = Modifier
 ) {
+    val isGlass = KairoTheme.semantic.isLiquidGlass
+    val cellShape = RoundedCornerShape(12.dp)
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = modifier
+        shape = cellShape,
+        color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = modifier.then(
+            if (isGlass) Modifier.liquidGlassSurface(shape = cellShape, borderWidth = 0.75.dp) else Modifier
+        )
     ) {
         Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
             Text(
@@ -1945,6 +2092,8 @@ private fun InstallmentsManagementCard(
     onRequestDelete: (InstallmentPlanEntity) -> Unit
 ) {
     val semantic = KairoTheme.semantic
+    val glass = semantic.glass
+    val isGlass = semantic.isLiquidGlass && glass != null
     val activePlans = remember(installments) {
         installments.filter { it.completedPeriods < it.totalPeriods.coerceAtLeast(1) }
     }
@@ -2013,10 +2162,15 @@ private fun InstallmentsManagementCard(
                     val periodTotal = periodPrincipal + plan.feePerPeriodMicros
                     val category = plan.categoryId?.let { categoryMap[it] }
 
+                    val planShape = RoundedCornerShape(14.dp)
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        modifier = Modifier.fillMaxWidth()
+                        shape = planShape,
+                        color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (isGlass) Modifier.liquidGlassSurface(shape = planShape, borderWidth = 0.75.dp) else Modifier
+                            )
                     ) {
                         Column(
                             modifier = Modifier.padding(12.dp),
@@ -2056,7 +2210,8 @@ private fun InstallmentsManagementCard(
                                         if (category != null) {
                                             Surface(
                                                 shape = RoundedCornerShape(6.dp),
-                                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                color = if (isGlass) glass!!.chipFill else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                border = if (isGlass) BorderStroke(0.5.dp, glass!!.hairline) else null,
                                                 modifier = Modifier.widthIn(max = 96.dp)
                                             ) {
                                                 Text(
@@ -2115,7 +2270,7 @@ private fun InstallmentsManagementCard(
                                 LinearProgressIndicator(
                                     progress = { progressRatio },
                                     color = if (isCompleted) semantic.income else MaterialTheme.colorScheme.primary,
-                                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    trackColor = if (isGlass) glass!!.hairline else MaterialTheme.colorScheme.surfaceContainerHighest,
                                     strokeCap = StrokeCap.Round,
                                     modifier = Modifier
                                         .weight(1f)
@@ -2201,6 +2356,8 @@ private fun AccountHistoryWorkbenchCard(
     val currentMonth = remember { YearMonth.now() }
     val currentYear = remember { YearMonth.now().year }
     val hasActiveFilter = searchQuery.isNotBlank() || selectedType != AccountTxTypeFilter.ALL
+    val glass = KairoTheme.semantic.glass
+    val isGlass = KairoTheme.semantic.isLiquidGlass && glass != null
 
     YimuCard(cornerRadius = 20.dp) {
         Column(
@@ -2217,7 +2374,8 @@ private fun AccountHistoryWorkbenchCard(
             ) {
                 Surface(
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh
+                    color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = if (isGlass) Modifier.liquidGlassPill(selected = false) else Modifier
                 ) {
                     Row(
                         modifier = Modifier.padding(3.dp),
@@ -2249,18 +2407,28 @@ private fun AccountHistoryWorkbenchCard(
 
                 Surface(
                     shape = CircleShape,
-                    color = if (isMultiSelectMode) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    color = when {
+                        isGlass -> Color.Transparent
+                        isMultiSelectMode -> MaterialTheme.colorScheme.primaryContainer
+                        else -> MaterialTheme.colorScheme.surfaceContainerHigh
                     },
-                    border = if (isMultiSelectMode) {
-                        BorderStroke(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f))
-                    } else {
-                        null
+                    border = when {
+                        isGlass -> null
+                        isMultiSelectMode -> BorderStroke(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f))
+                        else -> null
                     },
                     modifier = Modifier
                         .clip(CircleShape)
+                        .then(
+                            if (isGlass) {
+                                Modifier.liquidGlassPill(
+                                    selected = isMultiSelectMode,
+                                    accentTint = MaterialTheme.colorScheme.primary
+                                )
+                            } else {
+                                Modifier
+                            }
+                        )
                         .clickable(onClick = onToggleMultiSelect)
                 ) {
                     Row(
@@ -2315,9 +2483,10 @@ private fun AccountHistoryWorkbenchCard(
                         ) {
                             Surface(
                                 shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
                                 modifier = Modifier
                                     .clip(CircleShape)
+                                    .then(if (isGlass) Modifier.liquidGlassPill(selected = false) else Modifier)
                                     .clickable(onClick = onOpenMonthPicker)
                             ) {
                                 Row(
@@ -2342,9 +2511,16 @@ private fun AccountHistoryWorkbenchCard(
                             if (!isCurrentMonth) {
                                 Surface(
                                     shape = CircleShape,
-                                    color = activeAccent.copy(alpha = 0.14f),
+                                    color = if (isGlass) Color.Transparent else activeAccent.copy(alpha = 0.14f),
                                     modifier = Modifier
                                         .clip(CircleShape)
+                                        .then(
+                                            if (isGlass) {
+                                                Modifier.liquidGlassPill(selected = true, accentTint = activeAccent)
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
                                         .clickable(onClick = onResetCurrentMonth)
                                 ) {
                                     Text(
@@ -2386,9 +2562,10 @@ private fun AccountHistoryWorkbenchCard(
                         ) {
                             Surface(
                                 shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
                                 modifier = Modifier
                                     .clip(CircleShape)
+                                    .then(if (isGlass) Modifier.liquidGlassPill(selected = false) else Modifier)
                                     .clickable(onClick = onOpenYearPicker)
                             ) {
                                 Row(
@@ -2413,9 +2590,16 @@ private fun AccountHistoryWorkbenchCard(
                             if (!isCurrentYear) {
                                 Surface(
                                     shape = CircleShape,
-                                    color = activeAccent.copy(alpha = 0.14f),
+                                    color = if (isGlass) Color.Transparent else activeAccent.copy(alpha = 0.14f),
                                     modifier = Modifier
                                         .clip(CircleShape)
+                                        .then(
+                                            if (isGlass) {
+                                                Modifier.liquidGlassPill(selected = true, accentTint = activeAccent)
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
                                         .clickable(onClick = onResetCurrentYear)
                                 ) {
                                     Text(
@@ -2465,13 +2649,25 @@ private fun AccountHistoryWorkbenchCard(
             }
 
             // 第三行：轻量实时搜索框
+            val searchBoxShape = RoundedCornerShape(12.dp)
             Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
-                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                shape = searchBoxShape,
+                color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
+                border = if (isGlass) null else BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(38.dp)
+                    .then(
+                        if (isGlass) {
+                            Modifier.liquidGlassSurface(
+                                shape = searchBoxShape,
+                                tintColor = glass!!.inputFill,
+                                borderWidth = 0.75.dp
+                            )
+                        } else {
+                            Modifier
+                        }
+                    )
             ) {
                 Row(
                     modifier = Modifier
@@ -2535,21 +2731,32 @@ private fun AccountHistoryWorkbenchCard(
                     val active = selectedType == typeKey
                     Surface(
                         shape = CircleShape,
-                        color = if (active) {
-                            activeAccent.copy(alpha = 0.16f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerLow
+                        color = when {
+                            isGlass -> Color.Transparent
+                            active -> activeAccent.copy(alpha = 0.16f)
+                            else -> MaterialTheme.colorScheme.surfaceContainerLow
                         },
-                        border = BorderStroke(
-                            width = if (active) 1.dp else 0.5.dp,
-                            color = if (active) {
-                                activeAccent.copy(alpha = 0.72f)
-                            } else {
-                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                            }
-                        ),
+                        border = if (isGlass) {
+                            null
+                        } else {
+                            BorderStroke(
+                                width = if (active) 1.dp else 0.5.dp,
+                                color = if (active) {
+                                    activeAccent.copy(alpha = 0.72f)
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                }
+                            )
+                        },
                         modifier = Modifier
                             .clip(CircleShape)
+                            .then(
+                                if (isGlass) {
+                                    Modifier.liquidGlassPill(selected = active, accentTint = activeAccent)
+                                } else {
+                                    Modifier
+                                }
+                            )
                             .clickable { onSelectType(typeKey) }
                     ) {
                         Row(
@@ -2626,11 +2833,27 @@ private fun AccountBatchActionBottomBar(
     onBatchDelete: () -> Unit,
     onExit: () -> Unit
 ) {
+    val glass = KairoTheme.semantic.glass
+    val isGlass = KairoTheme.semantic.isLiquidGlass && glass != null
+    val barShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        shadowElevation = 10.dp,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-        modifier = Modifier.fillMaxWidth()
+        color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLowest,
+        shape = if (isGlass) barShape else RoundedCornerShape(0.dp),
+        shadowElevation = if (isGlass) 0.dp else 10.dp,
+        border = if (isGlass) null else BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (isGlass) {
+                    Modifier.liquidGlassSurface(
+                        shape = barShape,
+                        elevated = true,
+                        tintColor = glass!!.dockFill
+                    )
+                } else {
+                    Modifier
+                }
+            )
     ) {
         Column(
             modifier = Modifier
@@ -3158,7 +3381,9 @@ private fun AccountDayTransactionGroupCard(
                                 }
                                 DropdownMenu(
                                     expanded = showRowMenu,
-                                    onDismissRequest = { showRowMenu = false }
+                                    onDismissRequest = { showRowMenu = false },
+                                    containerColor = assetGlassDropdownContainerColor(),
+                                    border = assetGlassDropdownBorder()
                                 ) {
                                     DropdownMenuItem(
                                         leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
@@ -3250,9 +3475,11 @@ private fun AccountInlineTagPill(
     colorHex: Long
 ) {
     val tagColor = Color(colorHex)
+    val isGlass = KairoTheme.semantic.isLiquidGlass
     Surface(
         shape = AccountInlineTagShape,
-        color = tagColor.copy(alpha = 0.10f)
+        color = tagColor.copy(alpha = if (isGlass) 0.14f else 0.10f),
+        border = if (isGlass) BorderStroke(0.5.dp, tagColor.copy(alpha = 0.25f)) else null
     ) {
         Text(
             text = name,
@@ -3292,6 +3519,8 @@ private fun AccountBatchCategoryDialog(
         treeList + orphans
     }
 
+    val isGlass = KairoTheme.semantic.isLiquidGlass
+
     YubraeDialog(
         onDismissRequest = onDismiss,
         title = "批量改分类 ($selectedCount 笔)",
@@ -3311,14 +3540,20 @@ private fun AccountBatchCategoryDialog(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val isExpense = filterType == TransactionType.EXPENSE
+                val isIncome = filterType == TransactionType.INCOME
                 FilterChip(
-                    selected = filterType == TransactionType.EXPENSE,
+                    selected = isExpense,
                     onClick = { filterType = TransactionType.EXPENSE },
+                    colors = assetGlassFilterChipColors(),
+                    border = assetGlassFilterChipBorder(isExpense),
                     label = { Text("支出", maxLines = 1, softWrap = false) }
                 )
                 FilterChip(
-                    selected = filterType == TransactionType.INCOME,
+                    selected = isIncome,
                     onClick = { filterType = TransactionType.INCOME },
+                    colors = assetGlassFilterChipColors(),
+                    border = assetGlassFilterChipBorder(isIncome),
                     label = { Text("收入", maxLines = 1, softWrap = false) }
                 )
                 Spacer(modifier = Modifier.weight(1f))
@@ -3337,12 +3572,20 @@ private fun AccountBatchCategoryDialog(
             ) {
                 items(filteredCats, key = { it.id }) { cat ->
                     val isSub = cat.parentId != null
+                    val catRowShape = RoundedCornerShape(12.dp)
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = catRowShape,
+                        color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(catRowShape)
+                            .then(
+                                if (isGlass) {
+                                    Modifier.liquidGlassSurface(shape = catRowShape, borderWidth = 0.7.dp)
+                                } else {
+                                    Modifier
+                                }
+                            )
                             .clickable { onPickCategory(cat.id) }
                     ) {
                         Row(
@@ -3412,11 +3655,25 @@ private fun AccountBatchMoveAccountDialog(
             }
         }
     ) {
+        val isGlass = KairoTheme.semantic.isLiquidGlass
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            val infoBannerShape = RoundedCornerShape(12.dp)
             Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                modifier = Modifier.fillMaxWidth()
+                shape = infoBannerShape,
+                color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (isGlass) {
+                            Modifier.liquidGlassSurface(
+                                shape = infoBannerShape,
+                                tintColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                                borderWidth = 0.75.dp
+                            )
+                        } else {
+                            Modifier
+                        }
+                    )
             ) {
                 Text(
                     text = "迁移后将自动精确重算双边账户余额（跨币种按汇率换算，涉及同账户自转的转账记录会自动跳过）。",
@@ -3442,21 +3699,36 @@ private fun AccountBatchMoveAccountDialog(
                 ) {
                     items(targetAccounts, key = { it.id }) { target ->
                         val selected = target.id == selectedTargetId
+                        val targetItemShape = RoundedCornerShape(12.dp)
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerLow
+                            shape = targetItemShape,
+                            color = when {
+                                isGlass -> Color.Transparent
+                                selected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                else -> MaterialTheme.colorScheme.surfaceContainerLow
                             },
-                            border = if (selected) {
+                            border = if (isGlass) {
+                                null
+                            } else if (selected) {
                                 BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f))
                             } else {
                                 null
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(targetItemShape)
+                                .then(
+                                    if (isGlass) {
+                                        Modifier.liquidGlassSurface(
+                                            shape = targetItemShape,
+                                            elevated = selected,
+                                            tintColor = if (selected) MaterialTheme.colorScheme.primaryContainer else null,
+                                            borderWidth = if (selected) 1.dp else 0.7.dp
+                                        )
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                                 .clickable { selectedTargetId = target.id }
                         ) {
                             Row(
@@ -3594,6 +3866,7 @@ private fun InstallmentEditorDialog(
                 placeholder = { Text("如：手机分期") },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
+                colors = assetGlassOutlinedTextFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
             OutlinedTextField(
@@ -3603,6 +3876,7 @@ private fun InstallmentEditorDialog(
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
+                colors = assetGlassOutlinedTextFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
             OutlinedTextField(
@@ -3612,6 +3886,7 @@ private fun InstallmentEditorDialog(
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
+                colors = assetGlassOutlinedTextFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -3621,9 +3896,12 @@ private fun InstallmentEditorDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 listOf(3, 6, 12, 24).forEach { p ->
+                    val periodSelected = periodsInput == p.toString()
                     FilterChip(
-                        selected = periodsInput == p.toString(),
+                        selected = periodSelected,
                         onClick = { periodsInput = p.toString() },
+                        colors = assetGlassFilterChipColors(),
+                        border = assetGlassFilterChipBorder(periodSelected),
                         label = { Text("${p}期", maxLines = 1, softWrap = false) }
                     )
                 }
@@ -3636,6 +3914,7 @@ private fun InstallmentEditorDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
+                    colors = assetGlassOutlinedTextFieldColors(),
                     modifier = Modifier.weight(1f)
                 )
                 OutlinedTextField(
@@ -3646,6 +3925,7 @@ private fun InstallmentEditorDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
+                    colors = assetGlassOutlinedTextFieldColors(),
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -3657,9 +3937,12 @@ private fun InstallmentEditorDialog(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     rootExpenseCategories.forEach { cat ->
+                        val catSelected = selectedCategoryId == cat.id
                         FilterChip(
-                            selected = selectedCategoryId == cat.id,
+                            selected = catSelected,
                             onClick = { selectedCategoryId = cat.id },
+                            colors = assetGlassFilterChipColors(),
+                            border = assetGlassFilterChipBorder(catSelected),
                             label = { Text(cat.name, maxLines = 1, softWrap = false) }
                         )
                     }

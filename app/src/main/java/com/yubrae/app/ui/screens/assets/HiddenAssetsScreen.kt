@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Handshake
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -38,6 +39,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +52,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,6 +71,10 @@ import com.yubrae.app.ui.components.LocalPrivacyMasked
 import com.yubrae.app.ui.components.YimuCard
 import com.yubrae.app.ui.components.formatPrivacyAmount
 import com.yubrae.app.ui.theme.KairoTheme
+import com.yubrae.app.ui.theme.LiquidGlassAmbientBackground
+import com.yubrae.app.ui.theme.liquidGlassPill
+import com.yubrae.app.ui.theme.liquidGlassSurface
+import com.yubrae.app.ui.theme.liquidGlassTopAppBarColors
 import com.yubrae.app.ui.theme.tabular
 import com.yubrae.app.ui.viewmodel.KairoMainViewModel
 
@@ -156,6 +163,10 @@ fun HiddenAssetsScreen(
     val privacyMasked = LocalPrivacyMasked.current
     val haptic = LocalHapticFeedback.current
     val semantic = KairoTheme.semantic
+    val glass = semantic.glass
+    val isGlass = semantic.isLiquidGlass && glass != null
+    val pinnedScrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+    val topAppBarScrollBehavior = if (isGlass) pinnedScrollBehavior else null
     var collapsedSections by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     val orderedSections = remember(settings.assetGroupOrder) {
@@ -169,49 +180,64 @@ fun HiddenAssetsScreen(
     }
     val hasAnyHidden = uiState.hiddenAccountIds.isNotEmpty() || uiState.hiddenModules.isNotEmpty()
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "返回"
-                        )
-                    }
-                },
-                title = {
-                    Text(
-                        text = "资产隐藏",
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                actions = {
-                    if (hasAnyHidden) {
-                        TextButton(
-                            onClick = {
-                                viewModel.updateSettings {
-                                    it.copy(
-                                        hiddenAssetAccountIds = emptySet(),
-                                        hiddenAssetModules = emptySet()
+    Box(modifier = Modifier.fillMaxSize()) {
+        LiquidGlassAmbientBackground()
+        Scaffold(
+            modifier = if (topAppBarScrollBehavior != null) {
+                Modifier.nestedScroll(topAppBarScrollBehavior.nestedScrollConnection)
+            } else {
+                Modifier
+            },
+            containerColor = KairoTheme.screenContainerColor,
+            topBar = {
+                Column {
+                    TopAppBar(
+                        colors = liquidGlassTopAppBarColors(),
+                        scrollBehavior = topAppBarScrollBehavior,
+                        navigationIcon = {
+                            IconButton(onClick = onBack) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = "返回"
+                                )
+                            }
+                        },
+                        title = {
+                            Text(
+                                text = "资产隐藏",
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        actions = {
+                            if (hasAnyHidden) {
+                                TextButton(
+                                    onClick = {
+                                        viewModel.updateSettings {
+                                            it.copy(
+                                                hiddenAssetAccountIds = emptySet(),
+                                                hiddenAssetModules = emptySet()
+                                            )
+                                        }
+                                        viewModel.showMessage("已全部恢复显示")
+                                    }
+                                ) {
+                                    Text(
+                                        text = "全部显示",
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
-                                viewModel.showMessage("已全部恢复显示")
                             }
-                        ) {
-                            Text(
-                                text = "全部显示",
-                                maxLines = 1,
-                                softWrap = false
-                            )
                         }
+                    )
+                    if (isGlass && (topAppBarScrollBehavior?.state?.overlappedFraction ?: 0f) > 0.01f) {
+                        HorizontalDivider(thickness = 0.6.dp, color = glass!!.rimMid)
                     }
                 }
-            )
-        }
-    ) { innerPadding ->
+            }
+        ) { innerPadding ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -382,7 +408,8 @@ fun HiddenAssetsScreen(
                                             )
                                             Surface(
                                                 shape = CircleShape,
-                                                color = MaterialTheme.colorScheme.surfaceContainerHigh
+                                                color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                modifier = if (isGlass) Modifier.liquidGlassPill(selected = false) else Modifier
                                             ) {
                                                 Text(
                                                     text = "${sectionAccounts.size}",
@@ -447,6 +474,7 @@ fun HiddenAssetsScreen(
             }
         }
     }
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -463,27 +491,44 @@ private fun HiddenModuleCard(
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isGlass = KairoTheme.semantic.isLiquidGlass
+    val cardShape = RoundedCornerShape(14.dp)
     Surface(
         modifier = modifier
             .alpha(if (hidden) 0.52f else 1f)
+            .then(
+                if (isGlass) {
+                    Modifier.liquidGlassSurface(
+                        shape = cardShape,
+                        elevated = !hidden,
+                        borderWidth = if (hidden) 0.65.dp else 0.85.dp
+                    )
+                } else {
+                    Modifier
+                }
+            )
             .combinedClickable(
                 onClick = {},
                 onLongClick = onLongClick
             ),
-        shape = RoundedCornerShape(14.dp),
-        color = if (hidden) {
-            MaterialTheme.colorScheme.surfaceContainerHigh
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerLowest
+        shape = cardShape,
+        color = when {
+            isGlass -> Color.Transparent
+            hidden -> MaterialTheme.colorScheme.surfaceContainerHigh
+            else -> MaterialTheme.colorScheme.surfaceContainerLowest
         },
-        border = BorderStroke(
-            width = 0.5.dp,
-            color = if (hidden) {
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
-            } else {
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
-            }
-        )
+        border = if (isGlass) {
+            null
+        } else {
+            BorderStroke(
+                width = 0.5.dp,
+                color = if (hidden) {
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+                } else {
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
+                }
+            )
+        }
     ) {
         Row(
             modifier = Modifier
@@ -592,6 +637,8 @@ private fun HiddenAccountRow(
     onLongClick: () -> Unit
 ) {
     val semantic = KairoTheme.semantic
+    val glass = semantic.glass
+    val isGlass = semantic.isLiquidGlass && glass != null
     val isForeign = !account.currencyCode.equals(displayCurrency, ignoreCase = true)
     val formattedAmount = formatPrivacyAmount(
         privacyMasked,
@@ -644,7 +691,8 @@ private fun HiddenAccountRow(
                 if (hidden) {
                     Surface(
                         shape = RoundedCornerShape(4.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest
+                        color = if (isGlass) glass!!.chipFill else MaterialTheme.colorScheme.surfaceContainerHighest,
+                        border = if (isGlass) BorderStroke(0.5.dp, glass!!.hairline) else null
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
@@ -670,7 +718,8 @@ private fun HiddenAccountRow(
                 if (!account.includeInNetWorth) {
                     Surface(
                         shape = RoundedCornerShape(4.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh
+                        color = if (isGlass) glass!!.chipFill else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = if (isGlass) BorderStroke(0.5.dp, glass!!.hairline) else null
                     ) {
                         Text(
                             text = "不计净资产",

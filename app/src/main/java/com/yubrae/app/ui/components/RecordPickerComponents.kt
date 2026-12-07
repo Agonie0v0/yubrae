@@ -49,10 +49,19 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SelectableChipColors
 import androidx.compose.material3.Surface
+import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextFieldColors
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -64,7 +73,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
@@ -85,6 +96,9 @@ import com.yubrae.app.data.db.TransactionEntity
 import com.yubrae.app.data.db.TransactionType
 import com.yubrae.app.domain.RecordUsageRanker
 import com.yubrae.app.domain.TagDisplayItem
+import com.yubrae.app.ui.theme.KairoTheme
+import com.yubrae.app.ui.theme.liquidGlassPill
+import com.yubrae.app.ui.theme.liquidGlassSurface
 import com.yubrae.app.ui.theme.tabular
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -269,14 +283,14 @@ internal fun CategoryExplorerPanel(
                         modifier = Modifier.weight(1f)
                     )
 
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-                        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
-                        modifier = Modifier
-                            .height(if (compactMode) 32.dp else 35.dp)
-                            .clip(CircleShape)
-                            .clickable { openInlineCreate("", null) }
+                    GlassAdaptivePill(
+                        selected = true,
+                        accentTint = MaterialTheme.colorScheme.primary,
+                        fallbackColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                        fallbackBorder = BorderStroke(0.6.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+                        contentColor = MaterialTheme.colorScheme.primary,
+                        onClick = { openInlineCreate("", null) },
+                        modifier = Modifier.height(if (compactMode) 32.dp else 35.dp)
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp),
@@ -301,13 +315,12 @@ internal fun CategoryExplorerPanel(
                     }
 
                     if (onOpenCategoryManager != null) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.75f),
-                            modifier = Modifier
-                                .size(if (compactMode) 32.dp else 35.dp)
-                                .clip(CircleShape)
-                                .clickable(onClick = onOpenCategoryManager)
+                        GlassAdaptivePill(
+                            selected = false,
+                            fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.75f),
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            onClick = onOpenCategoryManager,
+                            modifier = Modifier.size(if (compactMode) 32.dp else 35.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
@@ -354,27 +367,27 @@ internal fun CategoryExplorerPanel(
                             results.forEach { item ->
                                 val isSelected = selectedCategoryId == item.category.id
                                 val catColor = Color(item.category.colorHex)
-                                Surface(
+                                GlassAdaptiveSurface(
                                     shape = RoundedCornerShape(12.dp),
-                                    color = if (isSelected) {
+                                    elevated = isSelected,
+                                    tintColor = if (isSelected) catColor.copy(alpha = 0.14f) else null,
+                                    fallbackColor = if (isSelected) {
                                         catColor.copy(alpha = 0.13f)
                                     } else {
                                         MaterialTheme.colorScheme.surfaceContainerLow
                                     },
-                                    border = if (isSelected) {
+                                    fallbackBorder = if (isSelected) {
                                         BorderStroke(1.dp, catColor.copy(alpha = 0.7f))
                                     } else {
                                         BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
                                     },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable {
-                                            focusManager.clearFocus()
-                                            onReleaseImeFocus()
-                                            searchQuery = ""
-                                            onSelectCategory(item.category.id)
-                                        }
+                                    onClick = {
+                                        focusManager.clearFocus()
+                                        onReleaseImeFocus()
+                                        searchQuery = ""
+                                        onSelectCategory(item.category.id)
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Row(
                                         modifier = Modifier
@@ -448,14 +461,15 @@ internal fun CategoryExplorerPanel(
                                     items(frequentCats, key = { "freq_${it.id}" }) { cat ->
                                         val isSelected = selectedCategoryId == cat.id
                                         val catColor = Color(cat.colorHex)
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = if (isSelected) {
+                                        GlassAdaptivePill(
+                                            selected = isSelected,
+                                            accentTint = catColor,
+                                            fallbackColor = if (isSelected) {
                                                 catColor.copy(alpha = 0.16f)
                                             } else {
                                                 MaterialTheme.colorScheme.surfaceContainerLow
                                             },
-                                            border = BorderStroke(
+                                            fallbackBorder = BorderStroke(
                                                 width = if (isSelected) 1.dp else 0.5.dp,
                                                 color = if (isSelected) {
                                                     catColor.copy(alpha = 0.85f)
@@ -463,10 +477,8 @@ internal fun CategoryExplorerPanel(
                                                     MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
                                                 }
                                             ),
-                                            modifier = Modifier
-                                                .height(if (compactMode) 30.dp else 32.dp)
-                                                .clip(CircleShape)
-                                                .clickable { onSelectCategory(cat.id) }
+                                            onClick = { onSelectCategory(cat.id) },
+                                            modifier = Modifier.height(if (compactMode) 30.dp else 32.dp)
                                         ) {
                                             Row(
                                                 modifier = Modifier.padding(horizontal = 9.dp),
@@ -553,10 +565,11 @@ internal fun CategoryExplorerPanel(
                                     val rowContainsActiveParent = activeParentId != null &&
                                         rowSlots.any { it?.id == activeParentId }
                                     if (rowContainsActiveParent && activeParent != null && subCategories.isNotEmpty()) {
-                                        Surface(
+                                        GlassAdaptiveSurface(
                                             shape = RoundedCornerShape(12.dp),
-                                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                            border = BorderStroke(
+                                            tintColor = Color(activeParent.colorHex).copy(alpha = 0.08f),
+                                            fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                            fallbackBorder = BorderStroke(
                                                 0.6.dp,
                                                 Color(activeParent.colorHex).copy(alpha = 0.28f)
                                             ),
@@ -604,16 +617,16 @@ internal fun CategoryExplorerPanel(
                                                             }
                                                         )
                                                     }
-                                                    Surface(
-                                                        shape = CircleShape,
-                                                        color = Color.Transparent,
-                                                        border = BorderStroke(
+                                                    GlassAdaptivePill(
+                                                        selected = false,
+                                                        accentTint = MaterialTheme.colorScheme.primary,
+                                                        fallbackColor = Color.Transparent,
+                                                        fallbackBorder = BorderStroke(
                                                             0.7.dp,
                                                             MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
                                                         ),
-                                                        modifier = Modifier
-                                                            .clip(CircleShape)
-                                                            .clickable { openInlineCreate("", activeParent.id) }
+                                                        contentColor = MaterialTheme.colorScheme.primary,
+                                                        onClick = { openInlineCreate("", activeParent.id) }
                                                     ) {
                                                         Row(
                                                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
@@ -658,10 +671,23 @@ private fun CategoryGridCellTile(
     modifier: Modifier = Modifier
 ) {
     val catColor = Color(category.colorHex)
+    val isGlass = KairoTheme.semantic.isLiquidGlass
+    val tileShape = RoundedCornerShape(11.dp)
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(11.dp))
-            .background(if (selected) catColor.copy(alpha = 0.10f) else Color.Transparent)
+            .clip(tileShape)
+            .then(
+                when {
+                    isGlass && selected -> Modifier.liquidGlassSurface(
+                        shape = tileShape,
+                        elevated = true,
+                        tintColor = catColor.copy(alpha = 0.14f),
+                        borderWidth = 0.8.dp
+                    )
+                    selected -> Modifier.background(catColor.copy(alpha = 0.10f))
+                    else -> Modifier
+                }
+            )
             .clickable(onClick = onClick)
             .padding(vertical = if (compactMode) 4.dp else 5.dp, horizontal = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -716,10 +742,12 @@ private fun AddCategoryGridCell(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        Surface(
-            shape = CircleShape,
-            color = primary.copy(alpha = 0.10f),
-            border = BorderStroke(0.9.dp, primary.copy(alpha = 0.35f)),
+        GlassAdaptivePill(
+            selected = false,
+            accentTint = primary,
+            fallbackColor = primary.copy(alpha = 0.10f),
+            fallbackBorder = BorderStroke(0.9.dp, primary.copy(alpha = 0.35f)),
+            contentColor = primary,
             modifier = Modifier.size(if (compactMode) 34.dp else 38.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
@@ -752,13 +780,12 @@ private fun SubCategoryCartoonPill(
     onClick: () -> Unit
 ) {
     val catColor = Color(category.colorHex)
-    Surface(
-        shape = CircleShape,
-        color = if (selected) catColor.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = if (selected) BorderStroke(1.dp, catColor.copy(alpha = 0.85f)) else null,
-        modifier = Modifier
-            .clip(CircleShape)
-            .clickable(onClick = onClick)
+    GlassAdaptivePill(
+        selected = selected,
+        accentTint = catColor,
+        fallbackColor = if (selected) catColor.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+        fallbackBorder = if (selected) BorderStroke(1.dp, catColor.copy(alpha = 0.85f)) else null,
+        onClick = onClick
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
@@ -828,13 +855,11 @@ private fun QuickCreateCategoryInline(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onBack)
+            GlassAdaptivePill(
+                selected = false,
+                fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                onClick = onBack,
+                modifier = Modifier.size(30.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
@@ -1188,9 +1213,11 @@ internal fun GroupedTagPickerPanel(
                     fontWeight = FontWeight.Bold
                 )
                 if (selectedTagNames.isNotEmpty()) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primaryContainer
+                    GlassAdaptivePill(
+                        selected = true,
+                        accentTint = MaterialTheme.colorScheme.primary,
+                        fallbackColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                     ) {
                         Text(
                             text = "已选 ${selectedTagNames.size}",
@@ -1267,10 +1294,12 @@ internal fun GroupedTagPickerPanel(
         // 搜索词尚不存在时：立即呈现高亮「一键新建并选中」卡片 + 可选样式展开
         AnimatedVisibility(visible = browserData.canQuickCreate) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Surface(
+                GlassAdaptiveSurface(
                     shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-                    border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    elevated = true,
+                    tintColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.68f),
+                    fallbackColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                    fallbackBorder = BorderStroke(0.7.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -1310,12 +1339,11 @@ internal fun GroupedTagPickerPanel(
                                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
                             )
                         }
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable { showCreateStyleDrawer = !showCreateStyleDrawer }
+                        GlassAdaptivePill(
+                            selected = showCreateStyleDrawer,
+                            accentTint = MaterialTheme.colorScheme.primary,
+                            fallbackColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
+                            onClick = { showCreateStyleDrawer = !showCreateStyleDrawer }
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -1340,10 +1368,10 @@ internal fun GroupedTagPickerPanel(
                 }
 
                 AnimatedVisibility(visible = showCreateStyleDrawer) {
-                    Surface(
+                    GlassAdaptiveSurface(
                         shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                        fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        fallbackBorder = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -1393,18 +1421,17 @@ internal fun GroupedTagPickerPanel(
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 items(QUICK_TAG_ICON_KEYS, key = { "ti_$it" }) { key ->
                                     val selected = newTagIcon == key
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = if (selected) {
+                                    GlassAdaptivePill(
+                                        selected = selected,
+                                        accentTint = Color(newTagColor),
+                                        fallbackColor = if (selected) {
                                             Color(newTagColor).copy(alpha = 0.16f)
                                         } else {
                                             MaterialTheme.colorScheme.surfaceContainerHigh
                                         },
-                                        border = if (selected) BorderStroke(1.dp, Color(newTagColor)) else null,
-                                        modifier = Modifier
-                                            .size(28.dp)
-                                            .clip(CircleShape)
-                                            .clickable { newTagIcon = key }
+                                        fallbackBorder = if (selected) BorderStroke(1.dp, Color(newTagColor)) else null,
+                                        onClick = { newTagIcon = key },
+                                        modifier = Modifier.size(28.dp)
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
                                             if (key.isEmpty()) {
@@ -1440,13 +1467,12 @@ internal fun GroupedTagPickerPanel(
                     val meta = tagMetaMap[tagName]
                     val colorHex = meta?.colorHex ?: RecordUsageRanker.stableFallbackColorHex(tagName)
                     val color = Color(colorHex)
-                    Surface(
+                    GlassAdaptiveSurface(
                         shape = RoundedCornerShape(7.dp),
-                        color = color.copy(alpha = 0.16f),
-                        border = BorderStroke(0.9.dp, color.copy(alpha = 0.75f)),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(7.dp))
-                            .clickable { onToggleTag(tagName) }
+                        tintColor = color.copy(alpha = 0.18f),
+                        fallbackColor = color.copy(alpha = 0.16f),
+                        fallbackBorder = BorderStroke(0.9.dp, color.copy(alpha = 0.75f)),
+                        onClick = { onToggleTag(tagName) }
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -1613,22 +1639,22 @@ internal fun GroupedAccountPickerPanel(
             items(groupAccounts, key = { "acc_${it.id}" }) { acc ->
                 val isSelected = acc.id == selectedAccountId
                 val accColor = Color(acc.colorHex)
-                Surface(
+                GlassAdaptiveSurface(
                     shape = RoundedCornerShape(12.dp),
-                    color = if (isSelected) {
+                    elevated = isSelected,
+                    tintColor = if (isSelected) accColor.copy(alpha = 0.14f) else null,
+                    fallbackColor = if (isSelected) {
                         accColor.copy(alpha = 0.12f)
                     } else {
                         MaterialTheme.colorScheme.surfaceContainerLow
                     },
-                    border = if (isSelected) {
+                    fallbackBorder = if (isSelected) {
                         BorderStroke(1.dp, accColor.copy(alpha = 0.7f))
                     } else {
                         BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
                     },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { onSelect(acc) }
+                    onClick = { onSelect(acc) },
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
                         modifier = Modifier
@@ -1691,22 +1717,22 @@ internal fun CurrencyInlinePickerPanel(
         items(ordered, key = { "cur_$it" }) { code ->
             val info = CurrencyCatalog.find(code)
             val isSelected = code.equals(selectedCode, ignoreCase = true)
-            Surface(
+            GlassAdaptiveSurface(
                 shape = RoundedCornerShape(12.dp),
-                color = if (isSelected) {
+                elevated = isSelected,
+                tintColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else null,
+                fallbackColor = if (isSelected) {
                     MaterialTheme.colorScheme.primaryContainer
                 } else {
                     MaterialTheme.colorScheme.surfaceContainerLow
                 },
-                border = if (isSelected) {
+                fallbackBorder = if (isSelected) {
                     BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
                 } else {
                     BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
                 },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable { onSelect(info.code) }
+                onClick = { onSelect(info.code) },
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
                     modifier = Modifier
@@ -1769,10 +1795,19 @@ internal fun CompactCalculatorKeypad(
     modifier: Modifier = Modifier
 ) {
     val gap = 5.dp
+    val semantic = KairoTheme.semantic
+    val isGlass = semantic.isLiquidGlass
+    val glass = semantic.glass
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+            .then(
+                if (isGlass && glass != null) {
+                    Modifier.background(glass.cardFill.copy(alpha = if (glass.isOledPureBlack) 0.28f else 0.18f))
+                } else {
+                    Modifier.background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                }
+            )
             .padding(horizontal = 10.dp, vertical = 6.dp)
     ) {
         val colWidth = (maxWidth - gap * 3) / 4
@@ -1829,15 +1864,17 @@ internal fun CompactCalculatorKeypad(
                         modifier = Modifier.width(colWidth),
                         verticalArrangement = Arrangement.spacedBy(gap)
                     ) {
-                        Surface(
+                        GlassAdaptiveSurface(
                             shape = RoundedCornerShape(11.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                            elevated = true,
+                            tintColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                            fallbackColor = MaterialTheme.colorScheme.primaryContainer,
+                            fallbackBorder = BorderStroke(0.6.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            onClick = onSaveAndContinue,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(keyHeight)
-                                .clip(RoundedCornerShape(11.dp))
-                                .clickable(onClick = onSaveAndContinue)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Text(
@@ -1849,48 +1886,81 @@ internal fun CompactCalculatorKeypad(
                                 )
                             }
                         }
-                        Button(
+                        CalcPadPrimarySaveKey(
+                            label = saveLabel,
+                            textStyle = MaterialTheme.typography.titleSmall,
                             onClick = onSave,
-                            shape = RoundedCornerShape(11.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
-                            ),
-                            contentPadding = PaddingValues(0.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(keyHeight)
-                        ) {
-                            Text(
-                                text = saveLabel,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1
-                            )
-                        }
+                        )
                     }
                 } else {
-                    Button(
+                    CalcPadPrimarySaveKey(
+                        label = saveLabel,
+                        textStyle = MaterialTheme.typography.titleMedium,
                         onClick = onSave,
-                        shape = RoundedCornerShape(11.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        ),
-                        contentPadding = PaddingValues(0.dp),
                         modifier = Modifier
                             .width(colWidth)
                             .height(keyHeight * 2 + gap)
-                    ) {
-                        Text(
-                            text = saveLabel,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1
-                        )
-                    }
+                    )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun CalcPadPrimarySaveKey(
+    label: String,
+    textStyle: androidx.compose.ui.text.TextStyle,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val semantic = KairoTheme.semantic
+    val glass = semantic.glass
+    if (semantic.isLiquidGlass && glass != null) {
+        val shape = RoundedCornerShape(11.dp)
+        val rimBrush = Brush.linearGradient(
+            listOf(
+                Color.White.copy(alpha = if (glass.isDark) 0.48f else 0.85f),
+                glass.rimMid,
+                Color.White.copy(alpha = 0.28f)
+            )
+        )
+        Box(
+            modifier = modifier
+                .clip(shape)
+                .background(Brush.linearGradient(glass.fabGradient))
+                .border(BorderStroke(0.95.dp, rimBrush), shape)
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                style = textStyle,
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
+        }
+    } else {
+        Button(
+            onClick = onClick,
+            shape = RoundedCornerShape(11.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary
+            ),
+            contentPadding = PaddingValues(0.dp),
+            modifier = modifier
+        ) {
+            Text(
+                text = label,
+                style = textStyle,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
         }
     }
 }
@@ -1904,6 +1974,8 @@ private fun CalcPadKey(
     isSecondary: Boolean = false,
     onClick: () -> Unit
 ) {
+    val semantic = KairoTheme.semantic
+    val glass = semantic.glass
     val bg = when {
         isOperator -> MaterialTheme.colorScheme.secondaryContainer
         isSecondary -> MaterialTheme.colorScheme.surfaceContainerHigh
@@ -1914,13 +1986,21 @@ private fun CalcPadKey(
         isSecondary -> MaterialTheme.colorScheme.onSurfaceVariant
         else -> MaterialTheme.colorScheme.onSurface
     }
-    Surface(
+    val glassTint = when {
+        isOperator && glass != null -> MaterialTheme.colorScheme.secondaryContainer.copy(
+            alpha = if (glass.isDark) 0.56f else 0.68f
+        )
+        isSecondary && glass != null -> glass.chipFill
+        else -> null
+    }
+    GlassAdaptiveSurface(
         shape = RoundedCornerShape(11.dp),
-        color = bg,
-        modifier = modifier
-            .height(height)
-            .clip(RoundedCornerShape(11.dp))
-            .clickable(onClick = onClick)
+        elevated = !isSecondary,
+        tintColor = glassTint,
+        fallbackColor = bg,
+        contentColor = fg,
+        onClick = onClick,
+        modifier = modifier.height(height)
     ) {
         Box(contentAlignment = Alignment.Center) {
             Text(
@@ -1946,13 +2026,15 @@ private fun CalcPadIconKey(
     height: Dp = 44.dp,
     onClick: () -> Unit
 ) {
-    Surface(
+    val glass = KairoTheme.semantic.glass
+    GlassAdaptiveSurface(
         shape = RoundedCornerShape(11.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = modifier
-            .height(height)
-            .clip(RoundedCornerShape(11.dp))
-            .clickable(onClick = onClick)
+        elevated = false,
+        tintColor = glass?.chipFill,
+        fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        onClick = onClick,
+        modifier = modifier.height(height)
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
@@ -1977,10 +2059,16 @@ internal fun InlineSearchInputBar(
     onDone: () -> Unit = {},
     height: Dp = 35.dp
 ) {
+    val semantic = KairoTheme.semantic
+    val isGlass = semantic.isLiquidGlass
+    val glass = semantic.glass
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+        color = if (isGlass && glass != null) glass.inputFill else MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(
+            width = if (isGlass) 0.75.dp else 0.5.dp,
+            color = if (isGlass && glass != null) glass.rimMid else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+        ),
         modifier = modifier.height(height)
     ) {
         Row(
@@ -2050,14 +2138,14 @@ private fun InlineQuickCreateBanner(
     subtitle: String,
     onClick: () -> Unit
 ) {
-    Surface(
+    GlassAdaptiveSurface(
         shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-        border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
+        elevated = true,
+        tintColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.68f),
+        fallbackColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+        fallbackBorder = BorderStroke(0.7.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
@@ -2103,21 +2191,20 @@ private fun FilterPillSmall(
     leadingIconKey: String? = null,
     onClick: () -> Unit
 ) {
-    Surface(
-        shape = CircleShape,
-        color = if (selected) {
+    GlassAdaptivePill(
+        selected = selected,
+        accentTint = accentColor,
+        fallbackColor = if (selected) {
             accentColor.copy(alpha = 0.14f)
         } else {
             MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f)
         },
-        border = if (selected) {
+        fallbackBorder = if (selected) {
             BorderStroke(0.9.dp, accentColor.copy(alpha = 0.75f))
         } else {
             null
         },
-        modifier = Modifier
-            .clip(CircleShape)
-            .clickable(onClick = onClick)
+        onClick = onClick
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -2139,5 +2226,165 @@ private fun FilterPillSmall(
                 maxLines = 1
             )
         }
+    }
+}
+
+@Composable
+internal fun GlassAdaptiveSurface(
+    shape: Shape,
+    modifier: Modifier = Modifier,
+    elevated: Boolean = false,
+    tintColor: Color? = null,
+    fallbackColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
+    fallbackBorder: BorderStroke? = null,
+    contentColor: Color = MaterialTheme.colorScheme.onSurface,
+    tonalElevation: Dp = 0.dp,
+    shadowElevation: Dp = 0.dp,
+    onClick: (() -> Unit)? = null,
+    content: @Composable () -> Unit
+) {
+    val isGlass = KairoTheme.semantic.isLiquidGlass
+    val glassModifier = modifier
+        .clip(shape)
+        .then(
+            if (isGlass) {
+                Modifier.liquidGlassSurface(
+                    shape = shape,
+                    elevated = elevated,
+                    tintColor = tintColor
+                )
+            } else {
+                Modifier
+            }
+        )
+        .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+
+    Surface(
+        modifier = glassModifier,
+        shape = shape,
+        color = if (isGlass) Color.Transparent else fallbackColor,
+        contentColor = contentColor,
+        border = if (isGlass) null else fallbackBorder,
+        tonalElevation = if (isGlass) 0.dp else tonalElevation,
+        shadowElevation = if (isGlass) 0.dp else shadowElevation,
+        content = content
+    )
+}
+
+@Composable
+internal fun GlassAdaptivePill(
+    selected: Boolean = false,
+    accentTint: Color? = null,
+    modifier: Modifier = Modifier,
+    fallbackColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    fallbackBorder: BorderStroke? = null,
+    contentColor: Color = MaterialTheme.colorScheme.onSurface,
+    onClick: (() -> Unit)? = null,
+    content: @Composable () -> Unit
+) {
+    val isGlass = KairoTheme.semantic.isLiquidGlass
+    val pillModifier = modifier
+        .clip(CircleShape)
+        .then(
+            if (isGlass) {
+                Modifier.liquidGlassPill(selected = selected, accentTint = accentTint)
+            } else {
+                Modifier
+            }
+        )
+        .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+
+    Surface(
+        modifier = pillModifier,
+        shape = CircleShape,
+        color = if (isGlass) Color.Transparent else fallbackColor,
+        contentColor = contentColor,
+        border = if (isGlass) null else fallbackBorder,
+        content = content
+    )
+}
+
+@Composable
+internal fun kairoOutlinedTextFieldColors(): TextFieldColors {
+    val semantic = KairoTheme.semantic
+    val glass = semantic.glass
+    if (!semantic.isLiquidGlass || glass == null) {
+        return OutlinedTextFieldDefaults.colors()
+    }
+    return OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = glass.inputFill,
+        unfocusedContainerColor = glass.inputFill,
+        disabledContainerColor = glass.inputFill.copy(alpha = 0.55f),
+        focusedBorderColor = glass.accentColor,
+        unfocusedBorderColor = glass.rimMid
+    )
+}
+
+@Composable
+internal fun kairoFilterChipColors(): SelectableChipColors {
+    val semantic = KairoTheme.semantic
+    val glass = semantic.glass
+    if (!semantic.isLiquidGlass || glass == null) {
+        return FilterChipDefaults.filterChipColors()
+    }
+    return FilterChipDefaults.filterChipColors(
+        containerColor = glass.chipFill,
+        labelColor = MaterialTheme.colorScheme.onSurface,
+        iconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer.copy(
+            alpha = if (glass.isDark) 0.78f else 0.85f
+        ),
+        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        selectedLeadingIconColor = MaterialTheme.colorScheme.primary
+    )
+}
+
+@Composable
+internal fun kairoFilterChipBorder(
+    enabled: Boolean = true,
+    selected: Boolean
+): BorderStroke {
+    val semantic = KairoTheme.semantic
+    val glass = semantic.glass
+    if (!semantic.isLiquidGlass || glass == null) {
+        return FilterChipDefaults.filterChipBorder(enabled = enabled, selected = selected)
+    }
+    return FilterChipDefaults.filterChipBorder(
+        enabled = enabled,
+        selected = selected,
+        borderColor = glass.rimMid,
+        selectedBorderColor = glass.accentColor.copy(alpha = if (glass.isDark) 0.72f else 0.55f),
+        borderWidth = 0.75.dp,
+        selectedBorderWidth = 1.dp
+    )
+}
+
+@Composable
+internal fun kairoTabContainerColor(): Color =
+    if (KairoTheme.semantic.isLiquidGlass) Color.Transparent else TabRowDefaults.primaryContainerColor
+
+@Composable
+internal fun KairoTabDivider() {
+    HorizontalDivider(
+        thickness = 0.5.dp,
+        color = KairoTheme.semantic.glass?.hairline
+            ?: MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun rememberLiquidGlassTopAppBarScrollBehavior(): TopAppBarScrollBehavior? =
+    if (KairoTheme.semantic.isLiquidGlass) TopAppBarDefaults.pinnedScrollBehavior() else null
+
+@Composable
+internal fun Modifier.liquidGlassFabHighlight(
+    shape: Shape = CircleShape
+): Modifier {
+    val glass = KairoTheme.semantic.glass
+    return if (KairoTheme.semantic.isLiquidGlass && glass != null) {
+        this.border(0.95.dp, glass.rimTopStart.copy(alpha = 0.78f), shape)
+    } else {
+        this
     }
 }

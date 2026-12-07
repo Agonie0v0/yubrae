@@ -400,9 +400,14 @@ fun AppUpdateDialog(
                     } else {
                         "包名校验通过（未获取到校验文件）"
                     }
-                    Surface(
+                    GlassAdaptiveSurface(
                         shape = RoundedCornerShape(12.dp),
-                        color = if (canInstall) semantic.incomeContainer else semantic.warningContainer,
+                        tintColor = if (canInstall) {
+                            semantic.incomeContainer.copy(alpha = 0.72f)
+                        } else {
+                            semantic.warningContainer.copy(alpha = 0.72f)
+                        },
+                        fallbackColor = if (canInstall) semantic.incomeContainer else semantic.warningContainer,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -517,6 +522,7 @@ fun AppUpdateDialog(
                             isError = mirrorError != null,
                             supportingText = mirrorError?.let { err -> { Text(err) } },
                             singleLine = true,
+                            colors = kairoOutlinedTextFieldColors(),
                             modifier = Modifier.fillMaxWidth()
                         )
                         Row(
@@ -588,9 +594,9 @@ private fun ReleaseNotesBox(notes: String) {
             mutedColor = mutedColor
         )
     }
-    Surface(
+    GlassAdaptiveSurface(
         shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(

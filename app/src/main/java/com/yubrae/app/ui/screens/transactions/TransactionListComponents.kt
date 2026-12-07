@@ -44,14 +44,19 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SelectableChipColors
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextFieldColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -62,10 +67,12 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -93,6 +100,9 @@ import com.yubrae.app.ui.components.YimuCard
 import com.yubrae.app.ui.components.formatPrivacyAmount
 import com.yubrae.app.ui.components.transactionAmountColor
 import com.yubrae.app.ui.theme.KairoTheme
+import com.yubrae.app.ui.theme.LiquidGlassTokens
+import com.yubrae.app.ui.theme.liquidGlassPill
+import com.yubrae.app.ui.theme.liquidGlassSurface
 import com.yubrae.app.ui.theme.tabular
 import com.yubrae.app.ui.viewmodel.DayTransactionGroup
 import com.yubrae.app.ui.viewmodel.KairoMainViewModel
@@ -107,6 +117,7 @@ private val InlineTagShape = RoundedCornerShape(4.dp)
 private val BannerCardShape = RoundedCornerShape(12.dp)
 private val PendingItemShape = RoundedCornerShape(10.dp)
 private val HeaderActionShape = RoundedCornerShape(8.dp)
+private val HeaderGlassCardShape = RoundedCornerShape(20.dp)
 private val SummaryClickShape = RoundedCornerShape(10.dp)
 
 private data class RowMicroBadgeSpec(
@@ -192,16 +203,22 @@ internal fun TransactionsMinimalHeader(
         )
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(colorScheme.surface)
-    ) {
+    val glass = semantic.glass
+    val isGlass = semantic.isLiquidGlass && glass != null
+
+    val headerInnerContent: @Composable () -> Unit = {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (applyStatusBarPadding) Modifier.statusBarsPadding() else Modifier)
-                .padding(start = 14.dp, end = 10.dp, top = 6.dp, bottom = 10.dp),
+                .then(
+                    if (!isGlass && applyStatusBarPadding) Modifier.statusBarsPadding() else Modifier
+                )
+                .padding(
+                    start = 14.dp,
+                    end = if (isGlass) 12.dp else 10.dp,
+                    top = if (isGlass) 10.dp else 6.dp,
+                    bottom = if (isGlass) 12.dp else 10.dp
+                ),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             // 第 1 行：极简导航（左账本、中月份切换、右日历/搜索）
@@ -410,11 +427,49 @@ internal fun TransactionsMinimalHeader(
                 )
             }
         }
+    }
 
-        HorizontalDivider(
-            thickness = 0.5.dp,
-            color = colorScheme.outlineVariant.copy(alpha = 0.42f)
-        )
+    if (isGlass) {
+        val tint = if (glass!!.isOledPureBlack) {
+            null
+        } else {
+            semantic.heroGradient.firstOrNull()?.copy(alpha = if (glass.isDark) 0.24f else 0.30f)
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (applyStatusBarPadding) Modifier.statusBarsPadding() else Modifier)
+                .padding(
+                    start = 12.dp,
+                    end = 12.dp,
+                    top = if (applyStatusBarPadding) 8.dp else 4.dp
+                )
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .liquidGlassSurface(
+                        shape = HeaderGlassCardShape,
+                        elevated = true,
+                        tintColor = tint,
+                        borderWidth = 0.95.dp
+                    )
+            ) {
+                headerInnerContent()
+            }
+        }
+    } else {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(colorScheme.surface)
+        ) {
+            headerInnerContent()
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = colorScheme.outlineVariant.copy(alpha = 0.42f)
+            )
+        }
     }
 }
 
@@ -473,12 +528,17 @@ private fun MinimalHeaderIconButton(
     onClick: () -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    val isGlass = KairoTheme.semantic.isLiquidGlass
     Box(
         modifier = Modifier
             .size(32.dp)
             .clip(CircleShape)
             .then(
-                if (active) Modifier.background(colorScheme.primary.copy(alpha = 0.11f)) else Modifier
+                when {
+                    isGlass && active -> Modifier.liquidGlassPill(selected = true, accentTint = colorScheme.primary)
+                    active -> Modifier.background(colorScheme.primary.copy(alpha = 0.11f))
+                    else -> Modifier
+                }
             )
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
@@ -621,6 +681,152 @@ internal fun DaySectionHeader(
     }
 }
 
+private fun Modifier.glassDayCardSlice(
+    position: CardSlicePosition,
+    glass: LiquidGlassTokens,
+    isSelected: Boolean,
+    selectedTint: Color,
+    cornerRadius: Dp = 14.dp
+): Modifier = this.drawWithCache {
+    val w = size.width
+    val h = size.height
+    val strokePx = 0.85.dp.toPx()
+    val half = strokePx / 2f
+    if (w <= strokePx || h <= strokePx) {
+        return@drawWithCache onDrawWithContent { drawContent() }
+    }
+    val fillColor = if (isSelected) {
+        val blendWeight = if (glass.isDark) 0.38f else 0.44f
+        val targetAlpha = (glass.cardElevatedFill.alpha + 0.04f).coerceAtMost(0.95f)
+        lerp(glass.cardElevatedFill.copy(alpha = 1f), selectedTint, blendWeight).copy(alpha = targetAlpha)
+    } else {
+        glass.cardElevatedFill
+    }
+    val specularBrush = when (position) {
+        CardSlicePosition.TOP, CardSlicePosition.SINGLE -> Brush.verticalGradient(
+            0f to glass.cardSpecularTop.copy(alpha = glass.cardSpecularTop.alpha * 0.72f),
+            1f to glass.cardSpecularBottom,
+            startY = 0f,
+            endY = h
+        )
+        CardSlicePosition.MIDDLE, CardSlicePosition.BOTTOM -> Brush.verticalGradient(
+            0f to glass.cardSpecularBottom.copy(alpha = glass.cardSpecularBottom.alpha * 0.55f),
+            1f to Color.Transparent,
+            startY = 0f,
+            endY = h
+        )
+    }
+    val r = cornerRadius.toPx().coerceAtMost((minOf(w, h) - strokePx).coerceAtLeast(0f) / 2f)
+    val stroke = Stroke(width = strokePx)
+    when (position) {
+        CardSlicePosition.SINGLE -> {
+            val topLeft = Offset(half, half)
+            val rectSize = Size(w - strokePx, h - strokePx)
+            val corner = CornerRadius(r, r)
+            val rimBrush = Brush.linearGradient(
+                0f to glass.rimTopStart,
+                0.48f to glass.rimMid,
+                1f to glass.rimBottomEnd,
+                start = Offset.Zero,
+                end = Offset(w, h)
+            )
+            onDrawWithContent {
+                drawRoundRect(color = fillColor)
+                drawRoundRect(brush = specularBrush)
+                drawContent()
+                drawRoundRect(
+                    brush = rimBrush,
+                    topLeft = topLeft,
+                    size = rectSize,
+                    cornerRadius = corner,
+                    style = stroke
+                )
+            }
+        }
+        CardSlicePosition.TOP -> {
+            val path = Path().apply {
+                moveTo(half, h)
+                lineTo(half, half + r)
+                arcTo(
+                    rect = Rect(half, half, half + 2f * r, half + 2f * r),
+                    startAngleDegrees = 180f,
+                    sweepAngleDegrees = 90f,
+                    forceMoveTo = false
+                )
+                lineTo(w - half - r, half)
+                arcTo(
+                    rect = Rect(w - half - 2f * r, half, w - half, half + 2f * r),
+                    startAngleDegrees = 270f,
+                    sweepAngleDegrees = 90f,
+                    forceMoveTo = false
+                )
+                lineTo(w - half, h)
+            }
+            val rimBrush = Brush.linearGradient(
+                0f to glass.rimTopStart,
+                0.7f to glass.rimMid,
+                1f to glass.rimMid,
+                start = Offset.Zero,
+                end = Offset(w, h)
+            )
+            onDrawWithContent {
+                drawRect(color = fillColor)
+                drawRect(brush = specularBrush)
+                drawContent()
+                drawPath(path = path, brush = rimBrush, style = stroke)
+            }
+        }
+        CardSlicePosition.MIDDLE -> {
+            val leftStart = Offset(half, 0f)
+            val leftEnd = Offset(half, h)
+            val rightStart = Offset(w - half, 0f)
+            val rightEnd = Offset(w - half, h)
+            val leftColor = lerp(glass.rimTopStart, glass.rimMid, 0.45f)
+            val rightColor = glass.rimMid
+            onDrawWithContent {
+                drawRect(color = fillColor)
+                drawRect(brush = specularBrush)
+                drawContent()
+                drawLine(leftColor, leftStart, leftEnd, strokeWidth = strokePx)
+                drawLine(rightColor, rightStart, rightEnd, strokeWidth = strokePx)
+            }
+        }
+        CardSlicePosition.BOTTOM -> {
+            val path = Path().apply {
+                moveTo(half, 0f)
+                lineTo(half, h - half - r)
+                arcTo(
+                    rect = Rect(half, h - half - 2f * r, half + 2f * r, h - half),
+                    startAngleDegrees = 180f,
+                    sweepAngleDegrees = -90f,
+                    forceMoveTo = false
+                )
+                lineTo(w - half - r, h - half)
+                arcTo(
+                    rect = Rect(w - half - 2f * r, h - half - 2f * r, w - half, h - half),
+                    startAngleDegrees = 90f,
+                    sweepAngleDegrees = -90f,
+                    forceMoveTo = false
+                )
+                lineTo(w - half, 0f)
+            }
+            val rimBrush = Brush.linearGradient(
+                0f to glass.rimMid,
+                0.45f to glass.rimMid,
+                1f to glass.rimBottomEnd,
+                start = Offset.Zero,
+                end = Offset(w, h)
+            )
+            onDrawWithContent {
+                drawRect(color = fillColor)
+                drawRect(brush = specularBrush)
+                drawContent()
+                drawPath(path = path, brush = rimBrush, style = stroke)
+            }
+        }
+    }
+}
+
 private fun Modifier.dayCardSliceBorder(
     position: CardSlicePosition,
     borderColor: Color,
@@ -745,20 +951,49 @@ internal fun FlattenedTransactionRow(
         CardSlicePosition.MIDDLE -> RectangleShape
         CardSlicePosition.BOTTOM -> CardBottomShape
     }
-    val rowBg = if (isSelected) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.24f)
+    val semantic = KairoTheme.semantic
+    val glass = semantic.glass
+    val isGlass = semantic.isLiquidGlass && glass != null
+    val selectedColor = MaterialTheme.colorScheme.primaryContainer
+    val rowModifier = if (isGlass) {
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            .clip(rowShape)
+            .then(
+                if (slicePosition == CardSlicePosition.SINGLE) {
+                    Modifier.liquidGlassSurface(
+                        shape = CardSingleShape,
+                        elevated = true,
+                        tintColor = if (isSelected) selectedColor else null
+                    )
+                } else {
+                    Modifier.glassDayCardSlice(
+                        position = slicePosition,
+                        glass = glass!!,
+                        isSelected = isSelected,
+                        selectedTint = selectedColor,
+                        cornerRadius = 14.dp
+                    )
+                }
+            )
     } else {
-        MaterialTheme.colorScheme.surfaceContainerLowest
-    }
-    val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f)
-
-    Column(
-        modifier = Modifier
+        val rowBg = if (isSelected) {
+            selectedColor.copy(alpha = 0.24f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLowest
+        }
+        val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f)
+        Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp)
             .clip(rowShape)
             .background(rowBg)
             .dayCardSliceBorder(slicePosition, borderColor, 14.dp)
+    }
+
+    Column(
+        modifier = rowModifier
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick
@@ -1219,9 +1454,11 @@ private fun TxFlatMicroBadge(
     containerColor: Color,
     contentColor: Color
 ) {
+    val isGlass = KairoTheme.semantic.isLiquidGlass
     Surface(
         shape = MicroBadgeShape,
-        color = containerColor
+        color = containerColor,
+        border = if (isGlass) BorderStroke(0.5.dp, contentColor.copy(alpha = 0.24f)) else null
     ) {
         Text(
             text = text,
@@ -1244,9 +1481,11 @@ private fun TxInlineFlatTag(
     colorHex: Long
 ) {
     val tint = Color(colorHex)
+    val isGlass = KairoTheme.semantic.isLiquidGlass
     Surface(
         shape = InlineTagShape,
-        color = tint.copy(alpha = 0.11f)
+        color = tint.copy(alpha = if (isGlass) 0.14f else 0.11f),
+        border = if (isGlass) BorderStroke(0.5.dp, tint.copy(alpha = 0.26f)) else null
     ) {
         Text(
             text = name,
@@ -1285,12 +1524,26 @@ internal fun PendingInboxBanner(
     modifier: Modifier = Modifier
 ) {
     val semantic = KairoTheme.semantic
+    val glass = semantic.glass
+    val isGlass = semantic.isLiquidGlass && glass != null
     val colorScheme = MaterialTheme.colorScheme
     Surface(
         shape = BannerCardShape,
-        color = semantic.warningContainer.copy(alpha = 0.52f),
-        border = BorderStroke(0.5.dp, semantic.warning.copy(alpha = 0.30f)),
-        modifier = modifier.fillMaxWidth()
+        color = if (isGlass) Color.Transparent else semantic.warningContainer.copy(alpha = 0.52f),
+        border = if (isGlass) null else BorderStroke(0.5.dp, semantic.warning.copy(alpha = 0.30f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .then(
+                if (isGlass) {
+                    Modifier.liquidGlassSurface(
+                        shape = BannerCardShape,
+                        elevated = false,
+                        tintColor = semantic.warningContainer.copy(alpha = if (glass!!.isDark) 0.34f else 0.44f)
+                    )
+                } else {
+                    Modifier
+                }
+            )
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -1395,8 +1648,19 @@ internal fun PendingInboxBanner(
                         )
                         Surface(
                             shape = PendingItemShape,
-                            color = colorScheme.surfaceContainerLowest,
-                            modifier = Modifier.fillMaxWidth()
+                            color = if (isGlass) Color.Transparent else colorScheme.surfaceContainerLowest,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(
+                                    if (isGlass) {
+                                        Modifier.liquidGlassSurface(
+                                            shape = PendingItemShape,
+                                            elevated = true
+                                        )
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                         ) {
                             Column(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -1577,5 +1841,67 @@ internal fun BatchSelectionToolbar(
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun txGlassFilterChipColors(): SelectableChipColors {
+    val glass = KairoTheme.semantic.glass
+    if (!KairoTheme.semantic.isLiquidGlass || glass == null) {
+        return FilterChipDefaults.filterChipColors()
+    }
+    return FilterChipDefaults.filterChipColors(
+        containerColor = glass.chipFill,
+        labelColor = MaterialTheme.colorScheme.onSurface,
+        iconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        selectedContainerColor = glass.accentColor.copy(alpha = if (glass.isDark) 0.24f else 0.16f),
+        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        selectedLeadingIconColor = glass.accentColor,
+        selectedTrailingIconColor = glass.accentColor
+    )
+}
+
+@Composable
+internal fun txGlassFilterChipBorder(selected: Boolean): BorderStroke {
+    val glass = KairoTheme.semantic.glass
+    if (!KairoTheme.semantic.isLiquidGlass || glass == null) {
+        return FilterChipDefaults.filterChipBorder(enabled = true, selected = selected)
+    }
+    return FilterChipDefaults.filterChipBorder(
+        enabled = true,
+        selected = selected,
+        borderColor = glass.rimMid,
+        selectedBorderColor = glass.accentColor.copy(alpha = 0.65f),
+        borderWidth = 0.75.dp,
+        selectedBorderWidth = 1.dp
+    )
+}
+
+@Composable
+internal fun txGlassOutlinedTextFieldColors(): TextFieldColors {
+    val glass = KairoTheme.semantic.glass
+    if (!KairoTheme.semantic.isLiquidGlass || glass == null) {
+        return OutlinedTextFieldDefaults.colors()
+    }
+    return OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = glass.inputFill,
+        unfocusedContainerColor = glass.inputFill,
+        disabledContainerColor = glass.inputFill.copy(alpha = 0.55f),
+        focusedBorderColor = glass.accentColor,
+        unfocusedBorderColor = glass.rimMid
+    )
+}
+
+@Composable
+internal fun txGlassDropdownContainerColor(): Color =
+    if (KairoTheme.semantic.isLiquidGlass) KairoTheme.dialogContainerColor else MenuDefaults.containerColor
+
+@Composable
+internal fun txGlassDropdownBorder(): BorderStroke? {
+    val glass = KairoTheme.semantic.glass
+    return if (KairoTheme.semantic.isLiquidGlass && glass != null) {
+        BorderStroke(0.8.dp, glass.rimTopStart)
+    } else {
+        null
     }
 }

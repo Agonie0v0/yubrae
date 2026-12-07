@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -39,6 +40,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.yubrae.app.ui.theme.KairoTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -208,8 +210,12 @@ internal fun ReceiptThumbnailImage(
             modifier = modifier
         )
     } else {
+        val isGlass = KairoTheme.semantic.isLiquidGlass
+        val glass = KairoTheme.semantic.glass
         Box(
-            modifier = modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh),
+            modifier = modifier.background(
+                if (isGlass && glass != null) glass.cardFill else MaterialTheme.colorScheme.surfaceContainerHigh
+            ),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -227,6 +233,8 @@ internal fun ReceiptZoomPreviewDialog(
     imagePath: String,
     onDismiss: () -> Unit
 ) {
+    val glass = KairoTheme.semantic.glass
+    val isGlass = KairoTheme.semantic.isLiquidGlass && glass != null
     var bitmap by remember(imagePath) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(imagePath) {
         bitmap = ReceiptImageUtils.loadThumbnailBitmap(imagePath, maxSizePx = 1800)
@@ -272,7 +280,8 @@ internal fun ReceiptZoomPreviewDialog(
             }
             Surface(
                 shape = CircleShape,
-                color = Color.Black.copy(alpha = 0.6f),
+                color = if (isGlass) Color(0xFF102238).copy(alpha = 0.72f) else Color.Black.copy(alpha = 0.6f),
+                border = if (isGlass) BorderStroke(0.85.dp, Color.White.copy(alpha = 0.36f)) else null,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .statusBarsPadding()

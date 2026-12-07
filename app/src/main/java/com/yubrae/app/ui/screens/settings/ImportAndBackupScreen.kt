@@ -57,6 +57,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -68,10 +69,16 @@ import com.yubrae.app.core.contract.RemoteBackupFile
 import com.yubrae.app.ui.components.CompactHairlineDivider
 import com.yubrae.app.ui.components.CompactSwitchRow
 import com.yubrae.app.ui.components.ConfirmActionDialog
+import com.yubrae.app.ui.components.GlassAdaptiveSurface
 import com.yubrae.app.ui.components.KairoFormats
 import com.yubrae.app.ui.components.YimuCard
 import com.yubrae.app.ui.components.YubraeDialog
+import com.yubrae.app.ui.components.kairoFilterChipBorder
+import com.yubrae.app.ui.components.kairoFilterChipColors
+import com.yubrae.app.ui.components.kairoOutlinedTextFieldColors
+import com.yubrae.app.ui.components.rememberLiquidGlassTopAppBarScrollBehavior
 import com.yubrae.app.ui.theme.KairoTheme
+import com.yubrae.app.ui.theme.liquidGlassTopAppBarColors
 import com.yubrae.app.ui.viewmodel.KairoMainViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -189,7 +196,15 @@ fun ImportAndBackupScreen(
         onResult = handleKlbkUriPicked
     )
 
+    val topBarScrollBehavior = rememberLiquidGlassTopAppBarScrollBehavior()
+
     Scaffold(
+        modifier = if (topBarScrollBehavior != null) {
+            Modifier.nestedScroll(topBarScrollBehavior.nestedScrollConnection)
+        } else {
+            Modifier
+        },
+        containerColor = KairoTheme.screenContainerColor,
         topBar = {
             TopAppBar(
                 title = { Text("导入与备份") },
@@ -197,7 +212,9 @@ fun ImportAndBackupScreen(
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
                     }
-                }
+                },
+                colors = liquidGlassTopAppBarColors(),
+                scrollBehavior = topBarScrollBehavior
             )
         }
     ) { innerPadding ->
@@ -277,13 +294,16 @@ fun ImportAndBackupScreen(
                         }
 
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val isJianguoyun = webDavUrl.contains("jianguoyun", ignoreCase = true)
                             FilterChip(
-                                selected = webDavUrl.contains("jianguoyun", ignoreCase = true),
+                                selected = isJianguoyun,
                                 onClick = {
                                     webDavUrl = "https://dav.jianguoyun.com/dav/"
                                     if (webDavRemoteDir.isBlank()) webDavRemoteDir = "/Yubrae"
                                 },
-                                label = { Text("坚果云") }
+                                label = { Text("坚果云") },
+                                colors = kairoFilterChipColors(),
+                                border = kairoFilterChipBorder(selected = isJianguoyun)
                             )
                             FilterChip(
                                 selected = false,
@@ -291,7 +311,9 @@ fun ImportAndBackupScreen(
                                     webDavUrl = "https://nas.example.com:5006/"
                                     if (webDavRemoteDir.isBlank()) webDavRemoteDir = "/Yubrae"
                                 },
-                                label = { Text("群晖 / NAS") }
+                                label = { Text("群晖 / NAS") },
+                                colors = kairoFilterChipColors(),
+                                border = kairoFilterChipBorder(selected = false)
                             )
                         }
 
@@ -301,6 +323,7 @@ fun ImportAndBackupScreen(
                             label = { Text("服务器地址") },
                             placeholder = { Text("https://dav.jianguoyun.com/dav/") },
                             singleLine = true,
+                            colors = kairoOutlinedTextFieldColors(),
                             modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
@@ -308,6 +331,7 @@ fun ImportAndBackupScreen(
                             onValueChange = { webDavUsername = it },
                             label = { Text("用户名") },
                             singleLine = true,
+                            colors = kairoOutlinedTextFieldColors(),
                             modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
@@ -321,6 +345,7 @@ fun ImportAndBackupScreen(
                                     Icon(if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, null)
                                 }
                             },
+                            colors = kairoOutlinedTextFieldColors(),
                             modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
@@ -329,6 +354,7 @@ fun ImportAndBackupScreen(
                             label = { Text("远程目录") },
                             placeholder = { Text("/Yubrae") },
                             singleLine = true,
+                            colors = kairoOutlinedTextFieldColors(),
                             modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
@@ -342,6 +368,7 @@ fun ImportAndBackupScreen(
                                     Icon(if (showPassphrase) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, null)
                                 }
                             },
+                            colors = kairoOutlinedTextFieldColors(),
                             modifier = Modifier.fillMaxWidth()
                         )
 
@@ -648,9 +675,10 @@ fun ImportAndBackupScreen(
                             Spacer(modifier = Modifier.height(2.dp))
                             val displayWarnings = p.warnings.take(8)
                             val remainingCount = p.warnings.size - displayWarnings.size
-                            Surface(
+                            GlassAdaptiveSurface(
                                 shape = RoundedCornerShape(10.dp),
-                                color = semantic.warning.copy(alpha = 0.08f),
+                                tintColor = semantic.warning.copy(alpha = 0.14f),
+                                fallbackColor = semantic.warning.copy(alpha = 0.08f),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(
@@ -738,6 +766,7 @@ fun ImportAndBackupScreen(
                 label = { Text("输入 AES-256-GCM 加密口令") },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
+                colors = kairoOutlinedTextFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
         }
@@ -777,6 +806,7 @@ fun ImportAndBackupScreen(
                     label = { Text("解密口令") },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
+                    colors = kairoOutlinedTextFieldColors(),
                     modifier = Modifier.fillMaxWidth()
                 )
             }

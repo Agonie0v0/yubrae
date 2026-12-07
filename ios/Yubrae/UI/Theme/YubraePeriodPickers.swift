@@ -131,7 +131,7 @@ public struct YubraeYearMonthPickerSheet: View {
                                         .font(.subheadline.weight(.bold))
                                         .foregroundColor(palette.primary)
                                         .frame(width: 34, height: 34)
-                                        .background(Circle().fill(palette.accentSoftFill))
+                                        .modifier(PeriodStepperCircleModifier(palette: palette))
                                 }
                                 .buttonStyle(.plain)
                                 .disabled(showYearGrid ? firstGridYear <= 1 : displayYear <= 1)
@@ -157,8 +157,7 @@ public struct YubraeYearMonthPickerSheet: View {
                                     .foregroundColor(palette.textPrimary)
                                     .padding(.horizontal, 14)
                                     .padding(.vertical, 7)
-                                    .background(Capsule().fill(palette.surfaceSecondary))
-                                    .overlay(Capsule().strokeBorder(palette.outline, lineWidth: 0.7))
+                                    .yubraeGlassPill(palette: palette, selected: false)
                                 }
                                 .buttonStyle(.plain)
 
@@ -175,7 +174,7 @@ public struct YubraeYearMonthPickerSheet: View {
                                         .font(.subheadline.weight(.bold))
                                         .foregroundColor(palette.primary)
                                         .frame(width: 34, height: 34)
-                                        .background(Circle().fill(palette.accentSoftFill))
+                                        .modifier(PeriodStepperCircleModifier(palette: palette))
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -204,14 +203,7 @@ public struct YubraeYearMonthPickerSheet: View {
                                             .foregroundColor(isSelected ? palette.onPrimary : (isCurrent ? palette.primary : palette.textPrimary))
                                             .frame(maxWidth: .infinity)
                                             .frame(height: 50)
-                                            .background(
-                                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                    .fill(isSelected ? palette.primary : (isCurrent ? palette.accentSoftFill : palette.surfaceSecondary))
-                                            )
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                    .strokeBorder(isCurrent && !isSelected ? palette.primary.opacity(0.65) : Color.clear, lineWidth: 1)
-                                            )
+                                            .modifier(PeriodGridTileModifier(palette: palette, isSelected: isSelected, isCurrent: isCurrent))
                                         }
                                         .buttonStyle(.plain)
                                     }
@@ -239,14 +231,7 @@ public struct YubraeYearMonthPickerSheet: View {
                                             .foregroundColor(isSelected ? palette.onPrimary : (isCurrentMonth ? palette.primary : palette.textPrimary))
                                             .frame(maxWidth: .infinity)
                                             .frame(height: 50)
-                                            .background(
-                                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                    .fill(isSelected ? palette.primary : (isCurrentMonth ? palette.accentSoftFill : palette.surfaceSecondary))
-                                            )
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                    .strokeBorder(isCurrentMonth && !isSelected ? palette.primary.opacity(0.65) : Color.clear, lineWidth: 1)
-                                            )
+                                            .modifier(PeriodGridTileModifier(palette: palette, isSelected: isSelected, isCurrent: isCurrentMonth))
                                         }
                                         .buttonStyle(.plain)
                                     }
@@ -264,14 +249,7 @@ public struct YubraeYearMonthPickerSheet: View {
                                 .foregroundColor(palette.textPrimary)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 12)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(palette.surface)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .strokeBorder(palette.outline, lineWidth: 0.8)
-                                )
+                                .modifier(PeriodSecondaryButtonModifier(palette: palette))
                         }
                         .buttonStyle(.plain)
 
@@ -284,17 +262,14 @@ public struct YubraeYearMonthPickerSheet: View {
                                 .foregroundColor(palette.onPrimary)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 12)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(palette.primary)
-                                )
+                                .modifier(PeriodPrimaryButtonModifier(palette: palette))
                         }
                         .buttonStyle(.plain)
                     }
                 }
                 .padding(16)
             }
-            .background(palette.background.ignoresSafeArea())
+            .yubraeScreenBackground(palette: palette)
             .navigationTitle("选择年月")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -348,7 +323,7 @@ public struct YubraeYearPickerSheet: View {
                                         .font(.subheadline.weight(.bold))
                                         .foregroundColor(palette.primary)
                                         .frame(width: 34, height: 34)
-                                        .background(Circle().fill(palette.accentSoftFill))
+                                        .modifier(PeriodStepperCircleModifier(palette: palette))
                                 }
                                 .buttonStyle(.plain)
                                 .disabled(firstYear <= 1)
@@ -370,7 +345,7 @@ public struct YubraeYearPickerSheet: View {
                                         .font(.subheadline.weight(.bold))
                                         .foregroundColor(palette.primary)
                                         .frame(width: 34, height: 34)
-                                        .background(Circle().fill(palette.accentSoftFill))
+                                        .modifier(PeriodStepperCircleModifier(palette: palette))
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -398,14 +373,7 @@ public struct YubraeYearPickerSheet: View {
                                         .foregroundColor(isSelected ? palette.onPrimary : (isCurrent ? palette.primary : palette.textPrimary))
                                         .frame(maxWidth: .infinity)
                                         .frame(height: 52)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                .fill(isSelected ? palette.primary : (isCurrent ? palette.accentSoftFill : palette.surfaceSecondary))
-                                        )
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                .strokeBorder(isCurrent && !isSelected ? palette.primary.opacity(0.65) : Color.clear, lineWidth: 1)
-                                        )
+                                        .modifier(PeriodGridTileModifier(palette: palette, isSelected: isSelected, isCurrent: isCurrent))
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -422,14 +390,7 @@ public struct YubraeYearPickerSheet: View {
                                 .foregroundColor(palette.textPrimary)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 12)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(palette.surface)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .strokeBorder(palette.outline, lineWidth: 0.8)
-                                )
+                                .modifier(PeriodSecondaryButtonModifier(palette: palette))
                         }
                         .buttonStyle(.plain)
 
@@ -442,17 +403,14 @@ public struct YubraeYearPickerSheet: View {
                                 .foregroundColor(palette.onPrimary)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 12)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(palette.primary)
-                                )
+                                .modifier(PeriodPrimaryButtonModifier(palette: palette))
                         }
                         .buttonStyle(.plain)
                     }
                 }
                 .padding(16)
             }
-            .background(palette.background.ignoresSafeArea())
+            .yubraeScreenBackground(palette: palette)
             .navigationTitle("选择年份")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -536,10 +494,7 @@ public struct YubraeWeekPickerSheet: View {
                                 .foregroundColor(palette.primary)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 12)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(palette.accentSoftFill)
-                                )
+                                .modifier(PeriodSoftAccentButtonModifier(palette: palette))
                         }
                         .buttonStyle(.plain)
 
@@ -552,17 +507,14 @@ public struct YubraeWeekPickerSheet: View {
                                 .foregroundColor(palette.onPrimary)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 12)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(palette.primary)
-                                )
+                                .modifier(PeriodPrimaryButtonModifier(palette: palette))
                         }
                         .buttonStyle(.plain)
                     }
                 }
                 .padding(16)
             }
-            .background(palette.background.ignoresSafeArea())
+            .yubraeScreenBackground(palette: palette)
             .navigationTitle("选择自然周")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -625,17 +577,17 @@ public struct YubraeMonthSummaryDetailSheet: View {
                                 .foregroundColor(palette.primary)
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 4)
-                                .background(Capsule().fill(palette.accentSoftFill))
+                                .modifier(PeriodAccentBadgeCapsuleModifier(palette: palette))
                         }
                         Text(currency)
                             .font(.caption.weight(.bold))
                             .foregroundColor(palette.textSecondary)
                             .padding(.horizontal, 9)
                             .padding(.vertical, 4)
-                            .background(Capsule().fill(palette.surfaceSecondary))
+                            .yubraeGlassPill(palette: palette, selected: false)
                     }
 
-                    YubraeCard(palette: palette, padding: 18) {
+                    YubraeCard(palette: palette, padding: 18, elevated: true) {
                         VStack(alignment: .leading, spacing: 16) {
                             summaryRow(
                                 label: "本月支出",
@@ -669,14 +621,7 @@ public struct YubraeMonthSummaryDetailSheet: View {
                                 .foregroundColor(palette.textPrimary)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 13)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(palette.surface)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .strokeBorder(palette.outline, lineWidth: 0.8)
-                                )
+                                .modifier(PeriodSecondaryButtonModifier(palette: palette))
                         }
                         .buttonStyle(.plain)
 
@@ -697,17 +642,14 @@ public struct YubraeMonthSummaryDetailSheet: View {
                                 .foregroundColor(palette.onPrimary)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 13)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(palette.primary)
-                                )
+                                .modifier(PeriodPrimaryButtonModifier(palette: palette))
                         }
                         .buttonStyle(.plain)
                     }
                 }
                 .padding(16)
             }
-            .background(palette.background.ignoresSafeArea())
+            .yubraeScreenBackground(palette: palette)
             .navigationTitle("月度收支详情")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -735,6 +677,199 @@ public struct YubraeMonthSummaryDetailSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .lineLimit(1)
                 .minimumScaleFactor(0.4)
+        }
+    }
+}
+
+// MARK: - Period Picker Glass Style Modifiers
+
+private struct PeriodStepperCircleModifier: ViewModifier {
+    let palette: YubraePalette
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content
+                .background(
+                    ZStack {
+                        Circle().fill(.ultraThinMaterial)
+                        Circle().fill(palette.accentSoftFill.opacity(0.60))
+                    }
+                )
+                .overlay(
+                    Circle()
+                        .strokeBorder(palette.glassRimGradient, lineWidth: 0.85)
+                        .allowsHitTesting(false)
+                )
+        } else {
+            content
+                .background(Circle().fill(palette.accentSoftFill))
+        }
+    }
+}
+
+private struct PeriodGridTileModifier: ViewModifier {
+    let palette: YubraePalette
+    let isSelected: Bool
+    let isCurrent: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            if isSelected {
+                content
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [palette.primary, palette.primary.opacity(0.84)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(Color.white.opacity(palette.isDark ? 0.38 : 0.62), lineWidth: 0.9)
+                            .allowsHitTesting(false)
+                    )
+                    .shadow(color: palette.primary.opacity(0.28), radius: 6, x: 0, y: 3)
+            } else if isCurrent {
+                content
+                    .background(
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(.ultraThinMaterial)
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(palette.accentSoftFill.opacity(0.68))
+                        }
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(palette.primary.opacity(0.68), lineWidth: 1.0)
+                            .allowsHitTesting(false)
+                    )
+            } else {
+                content.yubraeGlassInputStyle(palette: palette, cornerRadius: 12)
+            }
+        } else {
+            content
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(isSelected ? palette.primary : (isCurrent ? palette.accentSoftFill : palette.surfaceSecondary))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(isCurrent && !isSelected ? palette.primary.opacity(0.65) : Color.clear, lineWidth: 1)
+                )
+        }
+    }
+}
+
+private struct PeriodSecondaryButtonModifier: ViewModifier {
+    let palette: YubraePalette
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content.yubraeGlassInputStyle(palette: palette, cornerRadius: 12)
+        } else {
+            content
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(palette.surface)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(palette.outline, lineWidth: 0.8)
+                )
+        }
+    }
+}
+
+private struct PeriodSoftAccentButtonModifier: ViewModifier {
+    let palette: YubraePalette
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content
+                .background(
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(.ultraThinMaterial)
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(palette.accentSoftFill.opacity(0.64))
+                    }
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(palette.glassRimGradient, lineWidth: 0.9)
+                        .allowsHitTesting(false)
+                )
+        } else {
+            content
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(palette.accentSoftFill)
+                )
+        }
+    }
+}
+
+private struct PeriodPrimaryButtonModifier: ViewModifier {
+    let palette: YubraePalette
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [palette.primary, palette.primary.opacity(0.84)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(Color.white.opacity(palette.isDark ? 0.36 : 0.60), lineWidth: 0.9)
+                        .allowsHitTesting(false)
+                )
+                .shadow(color: palette.primary.opacity(0.28), radius: 8, x: 0, y: 4)
+        } else {
+            content
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(palette.primary)
+                )
+        }
+    }
+}
+
+private struct PeriodAccentBadgeCapsuleModifier: ViewModifier {
+    let palette: YubraePalette
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if palette.isLiquidGlass {
+            content
+                .background(
+                    ZStack {
+                        Capsule(style: .continuous).fill(.ultraThinMaterial)
+                        Capsule(style: .continuous).fill(palette.accentSoftFill.opacity(0.65))
+                    }
+                )
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(palette.glassRimGradient, lineWidth: 0.8)
+                        .allowsHitTesting(false)
+                )
+        } else {
+            content.background(Capsule().fill(palette.accentSoftFill))
         }
     }
 }

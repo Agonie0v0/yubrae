@@ -11,6 +11,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -127,6 +128,8 @@ import com.yubrae.app.data.db.TransactionStatus
 import com.yubrae.app.data.db.TransactionType
 import com.yubrae.app.domain.RecordUsageRanker
 import com.yubrae.app.ui.theme.KairoTheme
+import com.yubrae.app.ui.theme.LiquidGlassAmbientBackground
+import com.yubrae.app.ui.theme.liquidGlassSurface
 import com.yubrae.app.ui.theme.tabular
 import com.yubrae.app.ui.viewmodel.KairoMainViewModel
 import kotlinx.coroutines.flow.collectLatest
@@ -1071,6 +1074,8 @@ fun QuickRecordSheet(
     )
 
     val sheetBgColor = yubraeSheetContainerColor()
+    val isGlass = semantic.isLiquidGlass
+    val glass = semantic.glass
     val screenHeightDp = LocalConfiguration.current.screenHeightDp
     val keypadKeyHeight = quickRecordKeypadKeyHeightDp(screenHeightDp).dp
 
@@ -1090,9 +1095,13 @@ fun QuickRecordSheet(
                 indication = null,
                 onClick = {}
             ),
-        color = sheetBgColor
+        color = if (isGlass) Color.Transparent else sheetBgColor,
+        contentColor = MaterialTheme.colorScheme.onSurface
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
+            if (isGlass) {
+                LiquidGlassAmbientBackground()
+            }
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1126,14 +1135,13 @@ fun QuickRecordSheet(
                         }
                     } else if (selectableLedgers.size > 1 && selectedLedger != null) {
                         val ledgerColor = Color(selectedLedger.colorHex)
-                        Surface(
-                            shape = CircleShape,
-                            color = ledgerColor.copy(alpha = 0.12f),
-                            border = BorderStroke(0.6.dp, ledgerColor.copy(alpha = 0.3f)),
-                            modifier = Modifier
-                                .height(28.dp)
-                                .clip(CircleShape)
-                                .clickable { showLedgerPicker = true }
+                        GlassAdaptivePill(
+                            selected = true,
+                            accentTint = ledgerColor,
+                            fallbackColor = ledgerColor.copy(alpha = 0.12f),
+                            fallbackBorder = BorderStroke(0.6.dp, ledgerColor.copy(alpha = 0.3f)),
+                            onClick = { showLedgerPicker = true },
+                            modifier = Modifier.height(28.dp)
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 8.dp),
@@ -1161,9 +1169,10 @@ fun QuickRecordSheet(
                 }
 
                 if (txType == TransactionType.ADJUST) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.secondaryContainer
+                    GlassAdaptivePill(
+                        selected = true,
+                        accentTint = MaterialTheme.colorScheme.secondary,
+                        fallbackColor = MaterialTheme.colorScheme.secondaryContainer
                     ) {
                         Text(
                             text = "余额校准记录",
@@ -1177,7 +1186,17 @@ fun QuickRecordSheet(
                     Row(
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .then(
+                                if (isGlass) {
+                                    Modifier.liquidGlassSurface(
+                                        shape = CircleShape,
+                                        elevated = false,
+                                        borderWidth = 0.75.dp
+                                    )
+                                } else {
+                                    Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                }
+                            )
                             .padding(2.dp),
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
@@ -1188,6 +1207,11 @@ fun QuickRecordSheet(
                         )
                         modes.forEach { (mode, label) ->
                             val selected = txType == mode
+                            val modeAccent = when (mode) {
+                                TransactionType.EXPENSE -> semantic.expense
+                                TransactionType.INCOME -> semantic.income
+                                else -> semantic.transfer
+                            }
                             val pillColor = when {
                                 !selected -> Color.Transparent
                                 mode == TransactionType.EXPENSE -> semantic.expenseContainer
@@ -1196,51 +1220,70 @@ fun QuickRecordSheet(
                             }
                             val textColor = when {
                                 !selected -> MaterialTheme.colorScheme.onSurfaceVariant
-                                mode == TransactionType.EXPENSE -> semantic.expense
-                                mode == TransactionType.INCOME -> semantic.income
-                                else -> semantic.transfer
+                                else -> modeAccent
                             }
-                            Surface(
-                                shape = CircleShape,
-                                color = pillColor,
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable {
-                                        txType = mode
-                                        if (mode == TransactionType.INCOME) {
-                                            discountInput = ""
-                                        }
-                                        if (mode != TransactionType.EXPENSE) {
-                                            expenseAmountIsActualPaid = false
-                                        }
-                                        if (mode != TransactionType.TRANSFER) {
-                                            val matchingCat = categories.firstOrNull {
-                                                it.id == selectedCategoryId && it.type == mode
-                                            }
-                                            if (matchingCat == null && !isRefundMode) {
-                                                selectedCategoryId = categories.firstOrNull {
-                                                    it.type == mode && it.parentId == null
-                                                }?.id
-                                            }
-                                        } else if (toAccountId == null || toAccountId == selectedAccountId) {
-                                            toAccountId = accounts.firstOrNull { it.id != selectedAccountId }?.id
-                                        }
-                                        if (activePanel != RecordWorkspacePanel.CATEGORY) {
-                                            focusManager.clearFocus()
-                                            imeInputFocused = false
-                                            activePanel = RecordWorkspacePanel.CATEGORY
-                                        }
+                            val onSelectMode = {
+                                txType = mode
+                                if (mode == TransactionType.INCOME) {
+                                    discountInput = ""
+                                }
+                                if (mode != TransactionType.EXPENSE) {
+                                    expenseAmountIsActualPaid = false
+                                }
+                                if (mode != TransactionType.TRANSFER) {
+                                    val matchingCat = categories.firstOrNull {
+                                        it.id == selectedCategoryId && it.type == mode
                                     }
-                            ) {
-                                Text(
-                                    text = label,
-                                    color = textColor,
-                                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                                )
+                                    if (matchingCat == null && !isRefundMode) {
+                                        selectedCategoryId = categories.firstOrNull {
+                                            it.type == mode && it.parentId == null
+                                        }?.id
+                                    }
+                                } else if (toAccountId == null || toAccountId == selectedAccountId) {
+                                    toAccountId = accounts.firstOrNull { it.id != selectedAccountId }?.id
+                                }
+                                if (activePanel != RecordWorkspacePanel.CATEGORY) {
+                                    focusManager.clearFocus()
+                                    imeInputFocused = false
+                                    activePanel = RecordWorkspacePanel.CATEGORY
+                                }
+                            }
+                            if (isGlass && selected) {
+                                GlassAdaptivePill(
+                                    selected = true,
+                                    accentTint = modeAccent,
+                                    fallbackColor = pillColor,
+                                    contentColor = textColor,
+                                    onClick = onSelectMode
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = textColor,
+                                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                    )
+                                }
+                            } else {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (isGlass) Color.Transparent else pillColor,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable(onClick = onSelectMode)
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = textColor,
+                                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -1269,10 +1312,11 @@ fun QuickRecordSheet(
                 val origCatName = refundOfTransaction.categoryId?.let { id ->
                     categories.firstOrNull { it.id == id }?.name
                 }
-                Surface(
+                GlassAdaptiveSurface(
                     shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                    tintColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.50f),
+                    fallbackColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    fallbackBorder = BorderStroke(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp)
@@ -1314,10 +1358,11 @@ fun QuickRecordSheet(
             }
 
             // 2. 独立大金额 & 当前分类摘要带（彻底告别三合一拥挤行）
-            Surface(
+            GlassAdaptiveSurface(
                 shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                elevated = true,
+                fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                fallbackBorder = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 4.dp)
@@ -1425,14 +1470,12 @@ fun QuickRecordSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-                                modifier = Modifier
-                                    .height(26.dp)
-                                    .clip(CircleShape)
-                                    .clickable { showCurrencyPicker = true }
+                            GlassAdaptivePill(
+                                selected = false,
+                                fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                fallbackBorder = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                                onClick = { showCurrencyPicker = true },
+                                modifier = Modifier.height(26.dp)
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 7.dp),
@@ -1548,7 +1591,17 @@ fun QuickRecordSheet(
                                 .fillMaxWidth()
                                 .padding(top = 6.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f))
+                                .then(
+                                    if (isGlass) {
+                                        Modifier.liquidGlassSurface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            tintColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
+                                            borderWidth = 0.65.dp
+                                        )
+                                    } else {
+                                        Modifier.background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f))
+                                    }
+                                )
                                 .then(if (canEditRate) Modifier.clickable { showRateOverrideDialog = true } else Modifier)
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -2007,13 +2060,12 @@ fun QuickRecordSheet(
 
                     if (attachmentPaths.isNotEmpty() && onAnalyzeReceiptImage != null) {
                         item(key = "sum_ai_scan") {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                modifier = Modifier
-                                    .height(24.dp)
-                                    .clip(CircleShape)
-                                    .clickable(enabled = !isAnalyzingReceipt, onClick = analyzeLastReceipt)
+                            GlassAdaptivePill(
+                                selected = true,
+                                accentTint = MaterialTheme.colorScheme.primary,
+                                fallbackColor = MaterialTheme.colorScheme.primaryContainer,
+                                onClick = if (!isAnalyzingReceipt) analyzeLastReceipt else null,
+                                modifier = Modifier.height(24.dp)
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 8.dp),
@@ -2054,8 +2106,11 @@ fun QuickRecordSheet(
             ) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                    color = if (isGlass && glass != null) glass.inputFill else MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(
+                        width = if (isGlass) 0.75.dp else 0.5.dp,
+                        color = if (isGlass && glass != null) glass.rimMid else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                    ),
                     modifier = Modifier
                         .weight(1f)
                         .height(36.dp)
@@ -2115,17 +2170,21 @@ fun QuickRecordSheet(
                     }
                 }
 
-                Surface(
+                GlassAdaptiveSurface(
                     shape = RoundedCornerShape(10.dp),
-                    color = if (attachmentPaths.isNotEmpty()) {
+                    elevated = attachmentPaths.isNotEmpty(),
+                    tintColor = if (attachmentPaths.isNotEmpty()) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                    } else {
+                        glass?.chipFill
+                    },
+                    fallbackColor = if (attachmentPaths.isNotEmpty()) {
                         MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
                     } else {
                         MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f)
                     },
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(onClick = openImagePicker)
+                    onClick = openImagePicker,
+                    modifier = Modifier.size(36.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
@@ -2179,7 +2238,9 @@ fun QuickRecordSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                        .background(
+                            if (isGlass && glass != null) glass.dockFill else MaterialTheme.colorScheme.surfaceContainerLowest
+                        )
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -2426,12 +2487,11 @@ private fun PanelHeaderRow(
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.Bold
         )
-        Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            modifier = Modifier
-                .clip(CircleShape)
-                .clickable(onClick = onDone)
+        GlassAdaptivePill(
+            selected = false,
+            accentTint = MaterialTheme.colorScheme.primary,
+            fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            onClick = onDone
         ) {
             Text(
                 text = "返回分类",
@@ -2456,13 +2516,13 @@ private fun DiscountFeeFormulaPreviewBar(
     val semantic = KairoTheme.semantic
     val errorMsg = calc.validationError
     if (errorMsg != null) {
-        Surface(
+        GlassAdaptiveSurface(
             shape = RoundedCornerShape(9.dp),
-            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.78f),
-            border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+            tintColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.70f),
+            fallbackColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.78f),
+            fallbackBorder = BorderStroke(0.6.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+            onClick = onClick,
             modifier = modifier
-                .clip(RoundedCornerShape(9.dp))
-                .clickable(onClick = onClick)
         ) {
             Row(
                 modifier = Modifier
@@ -2523,13 +2583,12 @@ private fun DiscountFeeFormulaPreviewBar(
         }
     }
 
-    Surface(
+    GlassAdaptiveSurface(
         shape = RoundedCornerShape(9.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+        fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
+        fallbackBorder = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+        onClick = onClick,
         modifier = modifier
-            .clip(RoundedCornerShape(9.dp))
-            .clickable(onClick = onClick)
     ) {
         Row(
             modifier = Modifier
@@ -2552,9 +2611,10 @@ private fun DiscountFeeFormulaPreviewBar(
                 softWrap = false
             )
             if (calc.discountMicros > 0L) {
-                Surface(
-                    shape = CircleShape,
-                    color = semantic.incomeContainer
+                GlassAdaptivePill(
+                    selected = true,
+                    accentTint = semantic.income,
+                    fallbackColor = semantic.incomeContainer
                 ) {
                     Text(
                         text = "惠 ${MoneyAmount.format(calc.discountMicros, origCurrency, showCurrencyCode = false)}",
@@ -2568,9 +2628,10 @@ private fun DiscountFeeFormulaPreviewBar(
                 }
             }
             if (calc.feeMicros > 0L) {
-                Surface(
-                    shape = CircleShape,
-                    color = semantic.warningContainer
+                GlassAdaptivePill(
+                    selected = true,
+                    accentTint = semantic.warning,
+                    fallbackColor = semantic.warningContainer
                 ) {
                     Text(
                         text = "费 ${MoneyAmount.format(calc.feeMicros, origCurrency, showCurrencyCode = false)}",
@@ -2633,12 +2694,11 @@ private fun DiscountFeePanel(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (hasAnyInput) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable(onClick = onClear)
+                    GlassAdaptivePill(
+                        selected = true,
+                        accentTint = MaterialTheme.colorScheme.error,
+                        fallbackColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+                        onClick = onClear
                     ) {
                         Text(
                             text = "清空",
@@ -2651,16 +2711,15 @@ private fun DiscountFeePanel(
                         )
                     }
                 }
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable {
-                            focusManager.clearFocus()
-                            onReleaseImeFocus()
-                            onDone()
-                        }
+                GlassAdaptivePill(
+                    selected = true,
+                    accentTint = MaterialTheme.colorScheme.primary,
+                    fallbackColor = MaterialTheme.colorScheme.primaryContainer,
+                    onClick = {
+                        focusManager.clearFocus()
+                        onReleaseImeFocus()
+                        onDone()
+                    }
                 ) {
                     Text(
                         text = "完成",
@@ -2675,10 +2734,10 @@ private fun DiscountFeePanel(
             }
         }
 
-        Surface(
+        GlassAdaptiveSurface(
             shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+            fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            fallbackBorder = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
@@ -2730,6 +2789,7 @@ private fun DiscountFeePanel(
                             singleLine = true,
                             isError = isDiscountError,
                             shape = RoundedCornerShape(12.dp),
+                            colors = kairoOutlinedTextFieldColors(),
                             textStyle = MaterialTheme.typography.bodyLarge.copy(
                                 fontWeight = FontWeight.SemiBold
                             ).tabular(),
@@ -2855,14 +2915,16 @@ private fun DiscountFeePanel(
                             )
                             options.forEach { (isActual, label, weight) ->
                                 val selected = expenseAmountIsActualPaid == isActual
-                                Surface(
+                                GlassAdaptiveSurface(
                                     shape = RoundedCornerShape(10.dp),
-                                    color = if (selected) {
+                                    elevated = selected,
+                                    tintColor = if (selected) MaterialTheme.colorScheme.primaryContainer else null,
+                                    fallbackColor = if (selected) {
                                         MaterialTheme.colorScheme.primaryContainer
                                     } else {
                                         MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f)
                                     },
-                                    border = BorderStroke(
+                                    fallbackBorder = BorderStroke(
                                         width = if (selected) 1.dp else 0.5.dp,
                                         color = if (selected) {
                                             MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
@@ -2870,10 +2932,8 @@ private fun DiscountFeePanel(
                                             MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
                                         }
                                     ),
-                                    modifier = Modifier
-                                        .weight(weight)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable { onExpenseModeChange(isActual) }
+                                    onClick = { onExpenseModeChange(isActual) },
+                                    modifier = Modifier.weight(weight)
                                 ) {
                                     Box(
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 7.dp),
@@ -2927,10 +2987,11 @@ private fun DateTimeQuickPanel(
     ) {
         PanelHeaderRow(title = "日期与时间", onDone = onDone)
 
-        Surface(
+        GlassAdaptiveSurface(
             shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+            elevated = true,
+            fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            fallbackBorder = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
@@ -2967,12 +3028,10 @@ private fun DateTimeQuickPanel(
                 "前天" to { LocalDateTime.of(today.minusDays(2), currentTime).atZone(zone).toInstant().toEpochMilli() }
             )
             presets.forEach { (label, resolver) ->
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable { onUpdateTimestamp(resolver()) }
+                GlassAdaptivePill(
+                    selected = false,
+                    fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    onClick = { onUpdateTimestamp(resolver()) }
                 ) {
                     Text(
                         text = label,
@@ -3080,14 +3139,16 @@ private fun MoreAttributesPanel(
                         ReimburseStatus.REIMBURSED to "已报销"
                     ).forEach { (code, label) ->
                         val selected = reimburseStatus == code
-                        Surface(
+                        GlassAdaptiveSurface(
                             shape = RoundedCornerShape(10.dp),
-                            color = if (selected) {
+                            elevated = selected,
+                            tintColor = if (selected) MaterialTheme.colorScheme.primaryContainer else null,
+                            fallbackColor = if (selected) {
                                 MaterialTheme.colorScheme.primaryContainer
                             } else {
                                 MaterialTheme.colorScheme.surfaceContainerLow
                             },
-                            border = BorderStroke(
+                            fallbackBorder = BorderStroke(
                                 width = if (selected) 1.dp else 0.5.dp,
                                 color = if (selected) {
                                     MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
@@ -3095,10 +3156,8 @@ private fun MoreAttributesPanel(
                                     MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
                                 }
                             ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { onReimburseChange(code) }
+                            onClick = { onReimburseChange(code) },
+                            modifier = Modifier.weight(1f)
                         ) {
                             Box(
                                 modifier = Modifier.padding(vertical = 8.dp),
@@ -3121,10 +3180,10 @@ private fun MoreAttributesPanel(
             }
         }
 
-        Surface(
+        GlassAdaptiveSurface(
             shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+            fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            fallbackBorder = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
@@ -3146,14 +3205,12 @@ private fun MoreAttributesPanel(
 
         if (selectableLedgers.size > 1) {
             val currentLedger = selectableLedgers.firstOrNull { it.id == selectedLedgerId }
-            Surface(
+            GlassAdaptiveSurface(
                 shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable(onClick = onOpenLedgerPicker)
+                fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                fallbackBorder = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                onClick = onOpenLedgerPicker,
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -3285,14 +3342,13 @@ private fun TransferModePanel(
                 account = selectedAccount,
                 modifier = Modifier.weight(1f)
             )
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer,
-                border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .clickable(enabled = selectedAccount != null && selectedToAccount != null, onClick = onSwap)
+            GlassAdaptivePill(
+                selected = true,
+                accentTint = MaterialTheme.colorScheme.primary,
+                fallbackColor = MaterialTheme.colorScheme.primaryContainer,
+                fallbackBorder = BorderStroke(0.6.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
+                onClick = if (selectedAccount != null && selectedToAccount != null) onSwap else null,
+                modifier = Modifier.size(36.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
@@ -3404,17 +3460,16 @@ private fun TransferAccountRow(
             items(accounts, key = { it.id }) { acc ->
                 val selected = acc.id == selectedId
                 val accColor = Color(acc.colorHex)
-                Surface(
-                    shape = CircleShape,
-                    color = if (selected) accColor.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(
+                GlassAdaptivePill(
+                    selected = selected,
+                    accentTint = accColor,
+                    fallbackColor = if (selected) accColor.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerLow,
+                    fallbackBorder = BorderStroke(
                         width = if (selected) 1.dp else 0.5.dp,
                         color = if (selected) accColor else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
                     ),
-                    modifier = Modifier
-                        .height(32.dp)
-                        .clip(CircleShape)
-                        .clickable { onSelect(acc) }
+                    onClick = { onSelect(acc) },
+                    modifier = Modifier.height(32.dp)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp),
@@ -3462,14 +3517,13 @@ private fun WorkbenchAttrChip(
     } else {
         BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
     }
-    Surface(
-        shape = CircleShape,
-        color = bgColor,
-        border = border,
-        modifier = modifier
-            .height(30.dp)
-            .clip(CircleShape)
-            .clickable(onClick = onClick)
+    GlassAdaptivePill(
+        selected = selected,
+        accentTint = accentColor,
+        fallbackColor = bgColor,
+        fallbackBorder = border,
+        onClick = onClick,
+        modifier = modifier.height(30.dp)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 8.dp),
@@ -3526,18 +3580,18 @@ private fun LedgerPickerDialog(
             items(ledgers, key = { it.id }) { ledger ->
                 val isSelected = ledger.id == selectedLedgerId
                 val ledgerColor = Color(ledger.colorHex)
-                Surface(
+                GlassAdaptiveSurface(
                     shape = RoundedCornerShape(12.dp),
-                    color = if (isSelected) {
+                    elevated = isSelected,
+                    tintColor = if (isSelected) ledgerColor.copy(alpha = 0.14f) else null,
+                    fallbackColor = if (isSelected) {
                         ledgerColor.copy(alpha = 0.14f)
                     } else {
                         MaterialTheme.colorScheme.surfaceContainerLow
                     },
-                    border = if (isSelected) BorderStroke(1.dp, ledgerColor.copy(alpha = 0.6f)) else null,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { onSelect(ledger) }
+                    fallbackBorder = if (isSelected) BorderStroke(1.dp, ledgerColor.copy(alpha = 0.6f)) else null,
+                    onClick = { onSelect(ledger) },
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
                         modifier = Modifier
@@ -3636,6 +3690,7 @@ private fun ExchangeRateOverrideDialog(
                         onValueChange = onAccountAmountChange,
                         label = { Text(actionLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         singleLine = true,
+                        colors = kairoOutlinedTextFieldColors(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         textStyle = MaterialTheme.typography.bodyLarge.tabular(),
                         modifier = Modifier
@@ -3647,6 +3702,7 @@ private fun ExchangeRateOverrideDialog(
                         onValueChange = onRateChange,
                         label = { Text("1 $origCurrency → $acctCode", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         singleLine = true,
+                        colors = kairoOutlinedTextFieldColors(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         textStyle = MaterialTheme.typography.bodyLarge.tabular(),
                         modifier = Modifier
@@ -3677,6 +3733,7 @@ private fun ExchangeRateOverrideDialog(
                         onValueChange = onTransferToAmountChange,
                         label = { Text("转入到账($toCode)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         singleLine = true,
+                        colors = kairoOutlinedTextFieldColors(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         textStyle = MaterialTheme.typography.bodyLarge.tabular(),
                         modifier = Modifier
@@ -3688,6 +3745,7 @@ private fun ExchangeRateOverrideDialog(
                         onValueChange = onTransferRateChange,
                         label = { Text("1 $origCurrency → $toCode", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         singleLine = true,
+                        colors = kairoOutlinedTextFieldColors(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         textStyle = MaterialTheme.typography.bodyLarge.tabular(),
                         modifier = Modifier

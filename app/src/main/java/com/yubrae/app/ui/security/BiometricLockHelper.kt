@@ -11,6 +11,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -35,7 +37,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -43,6 +50,8 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import com.yubrae.app.ui.components.YubraeBrandMark
 import com.yubrae.app.ui.theme.KairoTheme
+import com.yubrae.app.ui.theme.LiquidGlassAmbientBackground
+import com.yubrae.app.ui.theme.liquidGlassSurface
 
 /**
  * 余白应用锁（指纹 / 面容 / 系统锁屏密码）工具。
@@ -142,7 +151,148 @@ fun AppLockOverlay(
         onRequestUnlock()
     }
 
-    val isDark = KairoTheme.semantic.isDark
+    val semantic = KairoTheme.semantic
+    val isDark = semantic.isDark
+    val glass = semantic.glass
+
+    if (semantic.isLiquidGlass && glass != null) {
+        Surface(
+            modifier = modifier
+                .fillMaxSize()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                ),
+            color = Color.Transparent
+        ) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                LiquidGlassAmbientBackground(modifier = Modifier.fillMaxSize())
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val cardShape = RoundedCornerShape(28.dp)
+                    Column(
+                        modifier = Modifier
+                            .widthIn(max = 360.dp)
+                            .fillMaxWidth()
+                            .liquidGlassSurface(
+                                shape = cardShape,
+                                elevated = true,
+                                borderWidth = 1.dp
+                            )
+                            .padding(horizontal = 24.dp, vertical = 30.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        YubraeBrandMark(size = 58.dp)
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        Text(
+                            text = "余白",
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.Center
+                        )
+
+                        Spacer(modifier = Modifier.height(4.dp))
+
+                        Text(
+                            text = "已开启生物识别隐私保护",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+
+                        if (!errorMessage.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(16.dp))
+                            val errShape = RoundedCornerShape(12.dp)
+                            Surface(
+                                shape = errShape,
+                                color = Color.Transparent,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .liquidGlassSurface(
+                                        shape = errShape,
+                                        tintColor = MaterialTheme.colorScheme.errorContainer
+                                    )
+                            ) {
+                                Text(
+                                    text = errorMessage,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(26.dp))
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .clip(CircleShape)
+                                .background(Brush.linearGradient(colors = glass.fabGradient))
+                                .drawWithContent {
+                                    drawContent()
+                                    drawRoundRect(
+                                        brush = Brush.verticalGradient(
+                                            0.0f to Color.White.copy(alpha = 0.28f),
+                                            0.55f to Color.Transparent
+                                        ),
+                                        cornerRadius = CornerRadius(24.dp.toPx())
+                                    )
+                                    drawRoundRect(
+                                        brush = Brush.linearGradient(
+                                            0.0f to Color.White.copy(alpha = 0.68f),
+                                            0.55f to glass.rimMid,
+                                            1.0f to Color.White.copy(alpha = 0.30f)
+                                        ),
+                                        cornerRadius = CornerRadius(24.dp.toPx()),
+                                        style = Stroke(width = 0.9.dp.toPx() * 2f)
+                                    )
+                                }
+                                .clickable(onClick = onRequestUnlock),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Fingerprint,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "解锁",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
     val primaryColor = MaterialTheme.colorScheme.primary
     val topGlow = if (isDark) {
         primaryColor.copy(alpha = 0.14f)

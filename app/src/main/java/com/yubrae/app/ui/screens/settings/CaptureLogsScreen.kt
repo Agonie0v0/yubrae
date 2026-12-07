@@ -48,6 +48,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -60,9 +61,16 @@ import com.yubrae.app.data.db.ParseStatus
 import com.yubrae.app.data.db.RawCaptureLogEntity
 import com.yubrae.app.ui.components.ChannelChip
 import com.yubrae.app.ui.components.EmptyStateCard
+import com.yubrae.app.ui.components.GlassAdaptiveSurface
 import com.yubrae.app.ui.components.KairoFormats
 import com.yubrae.app.ui.components.ParseStatusChip
 import com.yubrae.app.ui.components.YubraeDialog
+import com.yubrae.app.ui.components.kairoFilterChipBorder
+import com.yubrae.app.ui.components.kairoFilterChipColors
+import com.yubrae.app.ui.components.kairoOutlinedTextFieldColors
+import com.yubrae.app.ui.components.rememberLiquidGlassTopAppBarScrollBehavior
+import com.yubrae.app.ui.theme.KairoTheme
+import com.yubrae.app.ui.theme.liquidGlassTopAppBarColors
 import com.yubrae.app.ui.viewmodel.KairoMainViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -84,7 +92,15 @@ fun CaptureLogsScreen(
         if (statusFilter == "ALL") logs else logs.filter { it.parseStatus == statusFilter }
     }
 
+    val topBarScrollBehavior = rememberLiquidGlassTopAppBarScrollBehavior()
+
     Scaffold(
+        modifier = if (topBarScrollBehavior != null) {
+            Modifier.nestedScroll(topBarScrollBehavior.nestedScrollConnection)
+        } else {
+            Modifier
+        },
+        containerColor = KairoTheme.screenContainerColor,
         topBar = {
             TopAppBar(
                 title = { Text("捕获日志") },
@@ -92,7 +108,9 @@ fun CaptureLogsScreen(
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
                     }
-                }
+                },
+                colors = liquidGlassTopAppBarColors(),
+                scrollBehavior = topBarScrollBehavior
             )
         }
     ) { innerPadding ->
@@ -117,10 +135,13 @@ fun CaptureLogsScreen(
                         ParseStatus.FAILED to "失败"
                     )
                     items(options, key = { it.first }) { (code, label) ->
+                        val isFilterSelected = statusFilter == code
                         FilterChip(
-                            selected = statusFilter == code,
+                            selected = isFilterSelected,
                             onClick = { statusFilter = code },
-                            label = { Text(label) }
+                            label = { Text(label) },
+                            colors = kairoFilterChipColors(),
+                            border = kairoFilterChipBorder(selected = isFilterSelected)
                         )
                     }
                 }
@@ -186,13 +207,12 @@ private fun CaptureLogCard(
     onOpenTransaction: (Long) -> Unit,
     onPromote: () -> Unit
 ) {
-    Surface(
+    GlassAdaptiveSurface(
         shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow,
         tonalElevation = 1.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onToggleExpand)
+        onClick = onToggleExpand,
+        modifier = Modifier.fillMaxWidth()
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -250,9 +270,10 @@ private fun CaptureLogCard(
             AnimatedVisibility(visible = expanded) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (log.extractedJson.isNotBlank()) {
-                        Surface(
+                        GlassAdaptiveSurface(
                             shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            elevated = true,
+                            fallbackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(modifier = Modifier.padding(10.dp)) {
@@ -389,10 +410,13 @@ private fun PromoteLogToAliasDialog(
             } else {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(accounts, key = { it.id }) { acc ->
+                        val isAccSelected = selectedAccountId == acc.id
                         FilterChip(
-                            selected = selectedAccountId == acc.id,
+                            selected = isAccSelected,
                             onClick = { selectedAccountId = acc.id },
-                            label = { Text("${acc.name}(${acc.currencyCode})") }
+                            label = { Text("${acc.name}(${acc.currencyCode})") },
+                            colors = kairoFilterChipColors(),
+                            border = kairoFilterChipBorder(selected = isAccSelected)
                         )
                     }
                 }
@@ -407,8 +431,9 @@ private fun PromoteLogToAliasDialog(
                     AliasMatchType.REGEX to "正则"
                 )
                 items(types, key = { it.first }) { (type, label) ->
+                    val isTypeSelected = matchType == type
                     FilterChip(
-                        selected = matchType == type,
+                        selected = isTypeSelected,
                         onClick = {
                             matchType = type
                             pattern = when (type) {
@@ -417,7 +442,9 @@ private fun PromoteLogToAliasDialog(
                                 else -> log.title.ifBlank { log.content.take(12) }
                             }
                         },
-                        label = { Text(label) }
+                        label = { Text(label) },
+                        colors = kairoFilterChipColors(),
+                        border = kairoFilterChipBorder(selected = isTypeSelected)
                     )
                 }
             }
@@ -428,6 +455,7 @@ private fun PromoteLogToAliasDialog(
                 label = { Text("匹配模式") },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
+                colors = kairoOutlinedTextFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
 

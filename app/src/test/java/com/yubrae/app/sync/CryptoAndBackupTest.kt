@@ -825,4 +825,34 @@ class CryptoAndBackupTest {
         assertEquals(0L, restoredLegacyTx.discountAmountMicros)
         assertEquals(0L, restoredLegacyTx.feeAmountMicros)
     }
+
+    @Test
+    fun backupSerializer_roundTripsLiquidGlassThemeStyleAndOledPreference() = runTest {
+        val db = InMemorySyncDatabase()
+        db.settings = AppSettings(
+            themeMode = ThemeMode.DARK,
+            themeStyle = ThemeStyle.LIQUID_GLASS,
+            oledPureBlack = true,
+            dynamicColor = false
+        )
+
+        val serializer = db.createSerializer()
+        val exportedJson = serializer.exportToJson()
+        val decoded = serializer.decodeFromJson(exportedJson)
+        assertEquals(ThemeStyle.LIQUID_GLASS, decoded.settings.themeStyle)
+        assertTrue(decoded.settings.oledPureBlack)
+        assertEquals(ThemeMode.DARK.name, decoded.settings.themeMode)
+
+        db.clearAllTables()
+        db.settings = AppSettings(
+            themeMode = ThemeMode.LIGHT,
+            themeStyle = ThemeStyle.YIMU_FRESH,
+            oledPureBlack = false
+        )
+
+        serializer.restoreFromJson(exportedJson)
+        assertEquals(ThemeStyle.LIQUID_GLASS, db.settings.themeStyle)
+        assertTrue(db.settings.oledPureBlack)
+        assertEquals(ThemeMode.DARK, db.settings.themeMode)
+    }
 }

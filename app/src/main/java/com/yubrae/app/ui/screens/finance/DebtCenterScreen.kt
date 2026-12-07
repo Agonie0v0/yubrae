@@ -2,6 +2,7 @@ package com.yubrae.app.ui.screens.finance
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,6 +43,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -62,9 +64,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -80,6 +84,8 @@ import com.yubrae.app.ui.components.CompactHairlineDivider
 import com.yubrae.app.ui.components.ConfirmActionDialog
 import com.yubrae.app.ui.components.CurrencyPickerDialog
 import com.yubrae.app.ui.components.EmptyStateCard
+import com.yubrae.app.ui.components.GlassAdaptivePill
+import com.yubrae.app.ui.components.GlassAdaptiveSurface
 import com.yubrae.app.ui.components.KairoFormats
 import com.yubrae.app.ui.components.KairoIcons
 import com.yubrae.app.ui.components.LocalPrivacyMasked
@@ -88,7 +94,13 @@ import com.yubrae.app.ui.components.YimuCard
 import com.yubrae.app.ui.components.YubraeCalendarDatePickerDialog
 import com.yubrae.app.ui.components.YubraeDialog
 import com.yubrae.app.ui.components.formatPrivacyAmount
+import com.yubrae.app.ui.components.kairoFilterChipBorder
+import com.yubrae.app.ui.components.kairoFilterChipColors
+import com.yubrae.app.ui.components.kairoOutlinedTextFieldColors
+import com.yubrae.app.ui.components.liquidGlassFabHighlight
+import com.yubrae.app.ui.components.rememberLiquidGlassTopAppBarScrollBehavior
 import com.yubrae.app.ui.theme.KairoTheme
+import com.yubrae.app.ui.theme.liquidGlassTopAppBarColors
 import com.yubrae.app.ui.theme.tabular
 import java.time.Instant
 import java.time.LocalDate
@@ -181,7 +193,16 @@ fun DebtCenterScreen(
             .distinct()
     }
 
+    val isGlass = KairoTheme.semantic.isLiquidGlass
+    val topBarScrollBehavior = rememberLiquidGlassTopAppBarScrollBehavior()
+
     Scaffold(
+        modifier = if (topBarScrollBehavior != null) {
+            Modifier.nestedScroll(topBarScrollBehavior.nestedScrollConnection)
+        } else {
+            Modifier
+        },
+        containerColor = KairoTheme.screenContainerColor,
         topBar = {
             TopAppBar(
                 title = { Text("借贷往来中心") },
@@ -189,7 +210,9 @@ fun DebtCenterScreen(
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
                     }
-                }
+                },
+                colors = liquidGlassTopAppBarColors(),
+                scrollBehavior = topBarScrollBehavior
             )
         },
         floatingActionButton = {
@@ -200,7 +223,13 @@ fun DebtCenterScreen(
                 },
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
-                shape = CircleShape
+                shape = CircleShape,
+                elevation = if (isGlass) {
+                    FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp)
+                } else {
+                    FloatingActionButtonDefaults.elevation()
+                },
+                modifier = Modifier.liquidGlassFabHighlight(CircleShape)
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(20.dp))
                 Spacer(modifier = Modifier.width(6.dp))
@@ -245,14 +274,14 @@ fun DebtCenterScreen(
                         DebtStatus.SETTLED to "已结清"
                     ).forEach { (code, label) ->
                         val active = statusFilter == code
-                        Surface(
-                            shape = CircleShape,
-                            color = if (active) {
+                        GlassAdaptivePill(
+                            selected = active,
+                            fallbackColor = if (active) {
                                 MaterialTheme.colorScheme.primaryContainer
                             } else {
                                 MaterialTheme.colorScheme.surfaceContainerLowest
                             },
-                            border = BorderStroke(
+                            fallbackBorder = BorderStroke(
                                 0.5.dp,
                                 if (active) {
                                     MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
@@ -260,9 +289,7 @@ fun DebtCenterScreen(
                                     MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
                                 }
                             ),
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable { statusFilter = code }
+                            onClick = { statusFilter = code }
                         ) {
                             Text(
                                 text = label,
@@ -393,20 +420,51 @@ private fun DebtNetSummaryCard(
 ) {
     val semantic = KairoTheme.semantic
     val netMicros = totalReceivableMicros - totalPayableMicros
+    val glass = semantic.glass
     val gradientColors = semantic.heroGradient
     val titleColor = semantic.heroOnSurface
     val borderColor = semantic.heroBorder
     val pillBg = semantic.heroPillBg
+    val heroBorder = if (glass != null) {
+        BorderStroke(
+            0.85.dp,
+            Brush.linearGradient(
+                listOf(
+                    glass.rimTopStart.copy(alpha = 0.72f),
+                    glass.rimMid.copy(alpha = 0.45f),
+                    glass.rimBottomEnd.copy(alpha = 0.85f)
+                )
+            )
+        )
+    } else {
+        BorderStroke(0.5.dp, borderColor)
+    }
+    val heroSheenModifier = if (glass != null) {
+        Modifier.background(
+            Brush.linearGradient(
+                colors = listOf(
+                    glass.cardSpecularTop.copy(alpha = if (glass.isDark) 0.14f else 0.28f),
+                    Color.Transparent,
+                    glass.cardSpecularBottom.copy(alpha = if (glass.isDark) 0.10f else 0.22f)
+                ),
+                start = Offset.Zero,
+                end = Offset(900f, 520f)
+            )
+        )
+    } else {
+        Modifier
+    }
 
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = Color.Transparent,
-        border = BorderStroke(0.5.dp, borderColor),
+        border = heroBorder,
         modifier = Modifier.fillMaxWidth()
     ) {
         Box(
             modifier = Modifier
                 .background(Brush.linearGradient(gradientColors))
+                .then(heroSheenModifier)
                 .padding(horizontal = 14.dp, vertical = 12.dp)
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -420,9 +478,10 @@ private fun DebtNetSummaryCard(
                         style = MaterialTheme.typography.labelMedium,
                         color = titleColor.copy(alpha = 0.78f)
                     )
-                    Surface(
-                        shape = CircleShape,
-                        color = if (netMicros >= 0L) {
+                    GlassAdaptivePill(
+                        selected = false,
+                        accentTint = if (netMicros >= 0L) semantic.income else semantic.expense,
+                        fallbackColor = if (netMicros >= 0L) {
                             semantic.incomeContainer.copy(alpha = 0.85f)
                         } else {
                             semantic.expenseContainer.copy(alpha = 0.85f)
@@ -481,7 +540,7 @@ private fun DebtNetSummaryCard(
                             .padding(horizontal = 10.dp)
                             .width(0.5.dp)
                             .height(26.dp)
-                            .background(borderColor)
+                            .background(glass?.hairline ?: borderColor)
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -510,6 +569,13 @@ private fun DebtNetSummaryCard(
                         .fillMaxWidth()
                         .clip(CircleShape)
                         .background(pillBg)
+                        .then(
+                            if (glass != null) {
+                                Modifier.border(0.75.dp, glass.rimMid.copy(alpha = 0.6f), CircleShape)
+                            } else {
+                                Modifier
+                            }
+                        )
                         .padding(2.5.dp),
                     horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
@@ -519,11 +585,34 @@ private fun DebtNetSummaryCard(
                     )
                     tabs.forEach { (dir, label) ->
                         val active = selectedDirection == dir
+                        val activeGlassBrush = if (active && glass != null) {
+                            Brush.linearGradient(glass.fabGradient)
+                        } else {
+                            null
+                        }
                         Surface(
                             shape = CircleShape,
-                            color = if (active) MaterialTheme.colorScheme.primary else Color.Transparent,
+                            color = when {
+                                activeGlassBrush != null -> Color.Transparent
+                                active -> MaterialTheme.colorScheme.primary
+                                else -> Color.Transparent
+                            },
                             modifier = Modifier
                                 .weight(1f)
+                                .clip(CircleShape)
+                                .then(
+                                    if (activeGlassBrush != null && glass != null) {
+                                        Modifier
+                                            .background(activeGlassBrush, CircleShape)
+                                            .border(
+                                                0.85.dp,
+                                                glass.rimTopStart.copy(alpha = 0.78f),
+                                                CircleShape
+                                            )
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                                 .clickable { onSelectDirection(dir) }
                         ) {
                             Box(
@@ -602,12 +691,16 @@ private fun PersonDebtGroupCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Surface(
+                    GlassAdaptiveSurface(
                         shape = CircleShape,
-                        color = avatarColor.copy(alpha = 0.14f),
+                        tintColor = avatarColor.copy(alpha = 0.16f),
+                        fallbackColor = avatarColor.copy(alpha = 0.14f),
                         modifier = Modifier.size(32.dp)
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
                             Text(
                                 text = avatarChar,
                                 style = MaterialTheme.typography.titleSmall,
@@ -647,9 +740,10 @@ private fun PersonDebtGroupCard(
                         )
                     }
                 } else {
-                    Surface(
+                    GlassAdaptiveSurface(
                         shape = RoundedCornerShape(6.dp),
-                        color = semantic.incomeContainer
+                        tintColor = semantic.incomeContainer.copy(alpha = 0.62f),
+                        fallbackColor = semantic.incomeContainer
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
@@ -776,9 +870,10 @@ private fun DebtRecordRow(
                             modifier = Modifier.weight(1f, fill = false)
                         )
                     } else {
-                        Surface(
+                        GlassAdaptiveSurface(
                             shape = RoundedCornerShape(5.dp),
-                            color = semantic.incomeContainer
+                            tintColor = semantic.incomeContainer.copy(alpha = 0.62f),
+                            fallbackColor = semantic.incomeContainer
                         ) {
                             Text(
                                 text = "已结清",
@@ -888,9 +983,10 @@ private fun DebtRecordRow(
                         isSoon -> semantic.warning
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     }
-                    Surface(
+                    GlassAdaptiveSurface(
                         shape = RoundedCornerShape(5.dp),
-                        color = badgeBg
+                        tintColor = if (isOverdue || isSoon) badgeBg.copy(alpha = 0.68f) else null,
+                        fallbackColor = badgeBg
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -923,9 +1019,10 @@ private fun DebtRecordRow(
                 }
 
                 if (debt.includeInNetWorth) {
-                    Surface(
+                    GlassAdaptiveSurface(
                         shape = RoundedCornerShape(5.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f)
+                        tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                        fallbackColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f)
                     ) {
                         Text(
                             text = "计入净资产",
@@ -1040,7 +1137,9 @@ private fun SettleDebtDialog(
                             MoneyAmount.formatPlain(remainingMicros, digits, grouping = false)
                         }
                     },
-                    label = { Text("全额核销") }
+                    label = { Text("全额核销") },
+                    colors = kairoFilterChipColors(),
+                    border = kairoFilterChipBorder(selected = isFullSettle)
                 )
                 FilterChip(
                     selected = !isFullSettle,
@@ -1048,7 +1147,9 @@ private fun SettleDebtDialog(
                         isFullSettle = false
                         amountInput = ""
                     },
-                    label = { Text("部分核销") }
+                    label = { Text("部分核销") },
+                    colors = kairoFilterChipColors(),
+                    border = kairoFilterChipBorder(selected = !isFullSettle)
                 )
             }
 
@@ -1068,6 +1169,7 @@ private fun SettleDebtDialog(
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
+                colors = kairoOutlinedTextFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -1078,18 +1180,24 @@ private fun SettleDebtDialog(
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (debt.accountId == null) {
                     item(key = "no_account") {
+                        val isNoAccSelected = selectedAccountId == null
                         FilterChip(
-                            selected = selectedAccountId == null,
+                            selected = isNoAccSelected,
                             onClick = { selectedAccountId = null },
-                            label = { Text("不关联账户") }
+                            label = { Text("不关联账户") },
+                            colors = kairoFilterChipColors(),
+                            border = kairoFilterChipBorder(selected = isNoAccSelected)
                         )
                     }
                 }
                 items(activeAccounts, key = { it.id }) { acc ->
+                    val isAccSelected = selectedAccountId == acc.id
                     FilterChip(
-                        selected = selectedAccountId == acc.id,
+                        selected = isAccSelected,
                         onClick = { selectedAccountId = acc.id },
-                        label = { Text("${acc.name} (${acc.currencyCode})") }
+                        label = { Text("${acc.name} (${acc.currencyCode})") },
+                        colors = kairoFilterChipColors(),
+                        border = kairoFilterChipBorder(selected = isAccSelected)
                     )
                 }
             }
@@ -1100,6 +1208,7 @@ private fun SettleDebtDialog(
                 label = { Text("备注（可选）") },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
+                colors = kairoOutlinedTextFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -1232,16 +1341,22 @@ private fun DebtEditorDialog(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                val isLendSelected = direction == DebtDirection.LEND
+                val isBorrowSelected = direction == DebtDirection.BORROW
                 FilterChip(
-                    selected = direction == DebtDirection.LEND,
+                    selected = isLendSelected,
                     onClick = { direction = DebtDirection.LEND },
                     label = { Text("借出（应收）") },
+                    colors = kairoFilterChipColors(),
+                    border = kairoFilterChipBorder(selected = isLendSelected),
                     modifier = Modifier.weight(1f)
                 )
                 FilterChip(
-                    selected = direction == DebtDirection.BORROW,
+                    selected = isBorrowSelected,
                     onClick = { direction = DebtDirection.BORROW },
                     label = { Text("借入（应付）") },
+                    colors = kairoFilterChipColors(),
+                    border = kairoFilterChipBorder(selected = isBorrowSelected),
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -1255,6 +1370,7 @@ private fun DebtEditorDialog(
                 label = { Text("往来人姓名") },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
+                colors = kairoOutlinedTextFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -1264,13 +1380,16 @@ private fun DebtEditorDialog(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     existingPersons.take(6).forEach { person ->
+                        val isPersonSelected = personName == person
                         FilterChip(
-                            selected = personName == person,
+                            selected = isPersonSelected,
                             onClick = {
                                 personName = person
                                 errorMsg = null
                             },
-                            label = { Text(person) }
+                            label = { Text(person) },
+                            colors = kairoFilterChipColors(),
+                            border = kairoFilterChipBorder(selected = isPersonSelected)
                         )
                     }
                 }
@@ -1286,6 +1405,7 @@ private fun DebtEditorDialog(
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
+                colors = kairoOutlinedTextFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -1301,6 +1421,7 @@ private fun DebtEditorDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
+                    colors = kairoOutlinedTextFieldColors(),
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -1338,22 +1459,28 @@ private fun DebtEditorDialog(
             Text("关联账户（可选）", style = MaterialTheme.typography.labelMedium)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 item(key = "no_account") {
+                    val isNoAccSelected = selectedAccountId == null
                     FilterChip(
-                        selected = selectedAccountId == null,
+                        selected = isNoAccSelected,
                         onClick = { selectedAccountId = null },
-                        label = { Text("不关联账户") }
+                        label = { Text("不关联账户") },
+                        colors = kairoFilterChipColors(),
+                        border = kairoFilterChipBorder(selected = isNoAccSelected)
                     )
                 }
                 items(selectableAccounts, key = { it.id }) { acc ->
+                    val isAccSelected = selectedAccountId == acc.id
                     FilterChip(
-                        selected = selectedAccountId == acc.id,
+                        selected = isAccSelected,
                         onClick = {
                             selectedAccountId = acc.id
                             if (!isEdit) {
                                 currencyCode = acc.currencyCode
                             }
                         },
-                        label = { Text("${acc.name} (${acc.currencyCode})") }
+                        label = { Text("${acc.name} (${acc.currencyCode})") },
+                        colors = kairoFilterChipColors(),
+                        border = kairoFilterChipBorder(selected = isAccSelected)
                     )
                 }
             }
@@ -1409,9 +1536,9 @@ private fun DebtEditorDialog(
                     )
                 }
             } else if (isEdit) {
-                Surface(
+                GlassAdaptiveSurface(
                     shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
@@ -1429,6 +1556,7 @@ private fun DebtEditorDialog(
                 label = { Text("备注（可选）") },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
+                colors = kairoOutlinedTextFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
 

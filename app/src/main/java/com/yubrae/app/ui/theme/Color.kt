@@ -1,6 +1,7 @@
 package com.yubrae.app.ui.theme
 
 import androidx.compose.ui.graphics.Color
+import com.yubrae.app.data.prefs.ThemeStyle
 
 // 棱镜青蓝（Prism Teal-Blue）金融主色板 — 参考 Cashew Material 3 质感
 val PrismPrimaryLight = Color(0xFF006874)
@@ -160,6 +161,16 @@ val YimuExpenseLight = Color(0xFFE05252)
 val YimuIncomeLight = Color(0xFF22A06B)
 val YimuTransferLight = Color(0xFF3B82F6)
 val YimuWarningLight = Color(0xFFE89B2D)
+
+// 液态玻璃主题高对比浅色金融语义色（保证在半透玻璃与叠层背景上 ≥ 4.5:1 可读性）
+val LiquidGlassExpenseLight = Color(0xFFB91C2C)
+val LiquidGlassExpenseContainerLight = Color(0xFFFFE5E8)
+val LiquidGlassIncomeLight = Color(0xFF076840)
+val LiquidGlassIncomeContainerLight = Color(0xFFDCF6EA)
+val LiquidGlassTransferLight = Color(0xFF145AC0)
+val LiquidGlassTransferContainerLight = Color(0xFFE0EEFF)
+val LiquidGlassWarningLight = Color(0xFFA14807)
+val LiquidGlassWarningContainerLight = Color(0xFFFEF0CF)
 
 // 内部主题色板结构（统一驱动 Compose ColorScheme、Hero 渐变卡与原生悬浮窗）
 internal data class ThemeColorSet(
@@ -909,8 +920,81 @@ internal val LattePaletteSpec = ThemePaletteSpec(
     oledHeroGradient = listOf(Color(0xFF160E09), Color(0xFF20150D), Color(0xFF110B07))
 )
 
+internal val LiquidGlassPaletteSpec = ThemePaletteSpec(
+    id = ThemeStyle.LIQUID_GLASS,
+    nameZh = "液态玻璃",
+    taglineZh = "通透折光 · 冰晶浮层",
+    light = ThemeColorSet(
+        primary = Color(0xFF0A7AFF),
+        onPrimary = Color(0xFFFFFFFF),
+        primaryContainer = Color(0xFFD6EAFF),
+        onPrimaryContainer = Color(0xFF072D5E),
+        secondary = Color(0xFF476485),
+        onSecondary = Color(0xFFFFFFFF),
+        secondaryContainer = Color(0xFFDCE9F7),
+        onSecondaryContainer = Color(0xFF10243B),
+        tertiary = Color(0xFF0E8AA8),
+        onTertiary = Color(0xFFFFFFFF),
+        tertiaryContainer = Color(0xFFD0F2FA),
+        onTertiaryContainer = Color(0xFF052E3A),
+        background = Color(0xFFE7F0FA),
+        onBackground = Color(0xFF0F1D2E),
+        surface = Color(0xFFEBF3FC),
+        onSurface = Color(0xFF0F1D2E),
+        surfaceVariant = Color(0xFFD8E5F3),
+        onSurfaceVariant = Color(0xFF3E536B),
+        outline = Color(0xFF7087A1),
+        outlineVariant = Color(0xFFC2D4E8),
+        surfaceContainerLowest = Color(0xFFF7FBFF),
+        surfaceContainerLow = Color(0xFFF0F6FD),
+        surfaceContainer = Color(0xFFE6EFFA),
+        surfaceContainerHigh = Color(0xFFDCE8F6),
+        surfaceContainerHighest = Color(0xFFD1E0F2),
+        heroGradient = listOf(Color(0xFFE4F2FF), Color(0xFFD2E8FF), Color(0xFFEBF6FF)),
+        heroOnSurface = Color(0xFF0F1D2E),
+        heroPillBg = Color.White.copy(alpha = 0.76f),
+        heroBorder = Color.White.copy(alpha = 0.88f),
+        overlayAccent = Color(0xFF0A7AFF)
+    ),
+    dark = ThemeColorSet(
+        primary = Color(0xFF66B8FF),
+        onPrimary = Color(0xFF002B52),
+        primaryContainer = Color(0xFF104173),
+        onPrimaryContainer = Color(0xFFD8ECFF),
+        secondary = Color(0xFF9EC0E6),
+        onSecondary = Color(0xFF102842),
+        secondaryContainer = Color(0xFF1C3552),
+        onSecondaryContainer = Color(0xFFD9E9FA),
+        tertiary = Color(0xFF6CE0F5),
+        onTertiary = Color(0xFF003540),
+        tertiaryContainer = Color(0xFF0B4857),
+        onTertiaryContainer = Color(0xFFCCF5FC),
+        background = Color(0xFF07111F),
+        onBackground = Color(0xFFEAF2FF),
+        surface = Color(0xFF091525),
+        onSurface = Color(0xFFEAF2FF),
+        surfaceVariant = Color(0xFF182A42),
+        onSurfaceVariant = Color(0xFF9EB6D4),
+        outline = Color(0xFF5D7899),
+        outlineVariant = Color(0xFF233956),
+        surfaceContainerLowest = Color(0xFF0A1728),
+        surfaceContainerLow = Color(0xFF0E1D31),
+        surfaceContainer = Color(0xFF13243B),
+        surfaceContainerHigh = Color(0xFF1A2E49),
+        surfaceContainerHighest = Color(0xFF223958),
+        heroGradient = listOf(Color(0xFF0D2847), Color(0xFF143861), Color(0xFF0B223D)),
+        heroOnSurface = Color(0xFFEAF2FF),
+        heroPillBg = Color(0xFF0D213A).copy(alpha = 0.72f),
+        heroBorder = Color(0xFF8CCBFF).copy(alpha = 0.34f),
+        overlayAccent = Color(0xFF0A7AFF)
+    ),
+    oledHeroGradient = listOf(Color(0xFF050B14), Color(0xFF0A1626), Color(0xFF04080F)),
+    oledHeroPillBg = Color(0xFF091322).copy(alpha = 0.84f)
+)
+
 internal val AllThemePaletteSpecs: List<ThemePaletteSpec> = listOf(
     YimuPaletteSpec,
+    LiquidGlassPaletteSpec,
     PrismPaletteSpec,
     SakuraPaletteSpec,
     SkyPaletteSpec,

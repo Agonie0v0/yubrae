@@ -32,6 +32,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -51,6 +52,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,11 +67,19 @@ import com.yubrae.app.data.db.TransactionType
 import com.yubrae.app.ui.components.ConfirmActionDialog
 import com.yubrae.app.ui.components.CurrencyPickerDialog
 import com.yubrae.app.ui.components.EmptyStateCard
+import com.yubrae.app.ui.components.GlassAdaptiveSurface
 import com.yubrae.app.ui.components.KairoFormats
 import com.yubrae.app.ui.components.QuickCurrencySelectorRow
 import com.yubrae.app.ui.components.YubraeCalendarDatePickerDialog
 import com.yubrae.app.ui.components.YubraeDialog
+import com.yubrae.app.ui.components.kairoFilterChipBorder
+import com.yubrae.app.ui.components.kairoFilterChipColors
+import com.yubrae.app.ui.components.kairoOutlinedTextFieldColors
+import com.yubrae.app.ui.components.liquidGlassFabHighlight
+import com.yubrae.app.ui.components.rememberLiquidGlassTopAppBarScrollBehavior
 import com.yubrae.app.ui.components.transactionAmountColor
+import com.yubrae.app.ui.theme.KairoTheme
+import com.yubrae.app.ui.theme.liquidGlassTopAppBarColors
 import com.yubrae.app.ui.theme.tabular
 import com.yubrae.app.ui.viewmodel.KairoMainViewModel
 import java.time.Instant
@@ -94,8 +104,16 @@ fun RecurringRulesScreen(
     var editingRule by remember { mutableStateOf<RecurringRuleEntity?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var deleteCandidate by remember { mutableStateOf<RecurringRuleEntity?>(null) }
+    val isGlass = KairoTheme.semantic.isLiquidGlass
+    val topBarScrollBehavior = rememberLiquidGlassTopAppBarScrollBehavior()
 
     Scaffold(
+        modifier = if (topBarScrollBehavior != null) {
+            Modifier.nestedScroll(topBarScrollBehavior.nestedScrollConnection)
+        } else {
+            Modifier
+        },
+        containerColor = KairoTheme.screenContainerColor,
         topBar = {
             TopAppBar(
                 title = { Text("周期账单") },
@@ -103,11 +121,21 @@ fun RecurringRulesScreen(
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
                     }
-                }
+                },
+                colors = liquidGlassTopAppBarColors(),
+                scrollBehavior = topBarScrollBehavior
             )
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = { showCreateDialog = true }) {
+            FloatingActionButton(
+                onClick = { showCreateDialog = true },
+                containerColor = if (isGlass) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.88f)
+                } else {
+                    FloatingActionButtonDefaults.containerColor
+                },
+                modifier = Modifier.liquidGlassFabHighlight(FloatingActionButtonDefaults.shape)
+            ) {
                 Icon(Icons.Rounded.Add, contentDescription = "新增订阅")
             }
         }
@@ -123,9 +151,11 @@ fun RecurringRulesScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item(key = "run_due_header") {
-                Surface(
+                GlassAdaptiveSurface(
                     shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.48f),
+                    elevated = true,
+                    tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                    fallbackColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.48f),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -183,9 +213,9 @@ fun RecurringRulesScreen(
                         "YEARLY" -> "每年"
                         else -> "每月 ${rule.dayOfCycle} 日"
                     }
-                    Surface(
+                    GlassAdaptiveSurface(
                         shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow,
                         tonalElevation = 1.dp,
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -396,6 +426,7 @@ private fun RecurringRuleEditorDialog(
                 placeholder = { Text("如 ChatGPT Plus") },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
+                colors = kairoOutlinedTextFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -404,15 +435,18 @@ private fun RecurringRuleEditorDialog(
                     TransactionType.INCOME to "收入",
                     TransactionType.TRANSFER to "转账"
                 ).forEach { (type, label) ->
+                    val isSelected = txType == type
                     FilterChip(
-                        selected = txType == type,
+                        selected = isSelected,
                         onClick = {
                             txType = type
                             if (type != TransactionType.TRANSFER) {
                                 selectedCategoryId = categories.firstOrNull { it.type == type && it.parentId == null }?.id
                             }
                         },
-                        label = { Text(label) }
+                        label = { Text(label) },
+                        colors = kairoFilterChipColors(),
+                        border = kairoFilterChipBorder(selected = isSelected)
                     )
                 }
             }
@@ -420,13 +454,16 @@ private fun RecurringRuleEditorDialog(
             Text("扣款/入账账户", style = MaterialTheme.typography.labelMedium)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(accounts, key = { it.id }) { acc ->
+                    val isSelected = selectedAccountId == acc.id
                     FilterChip(
-                        selected = selectedAccountId == acc.id,
+                        selected = isSelected,
                         onClick = {
                             selectedAccountId = acc.id
                             currencyCode = acc.currencyCode
                         },
-                        label = { Text("${acc.name}(${acc.currencyCode})") }
+                        label = { Text("${acc.name}(${acc.currencyCode})") },
+                        colors = kairoFilterChipColors(),
+                        border = kairoFilterChipBorder(selected = isSelected)
                     )
                 }
             }
@@ -435,10 +472,13 @@ private fun RecurringRuleEditorDialog(
                 Text("转入目标账户", style = MaterialTheme.typography.labelMedium)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(accounts.filter { it.id != selectedAccountId }, key = { it.id }) { acc ->
+                        val isSelected = toAccountId == acc.id
                         FilterChip(
-                            selected = toAccountId == acc.id,
+                            selected = isSelected,
                             onClick = { toAccountId = acc.id },
-                            label = { Text("${acc.name}(${acc.currencyCode})") }
+                            label = { Text("${acc.name}(${acc.currencyCode})") },
+                            colors = kairoFilterChipColors(),
+                            border = kairoFilterChipBorder(selected = isSelected)
                         )
                     }
                 }
@@ -459,6 +499,7 @@ private fun RecurringRuleEditorDialog(
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
+                colors = kairoOutlinedTextFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -469,10 +510,13 @@ private fun RecurringRuleEditorDialog(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     categories.filter { it.type == txType && it.parentId == null }.forEach { cat ->
+                        val isSelected = selectedCategoryId == cat.id
                         FilterChip(
-                            selected = selectedCategoryId == cat.id,
+                            selected = isSelected,
                             onClick = { selectedCategoryId = cat.id },
-                            label = { Text(cat.name) }
+                            label = { Text(cat.name) },
+                            colors = kairoFilterChipColors(),
+                            border = kairoFilterChipBorder(selected = isSelected)
                         )
                     }
                 }
@@ -481,7 +525,14 @@ private fun RecurringRuleEditorDialog(
             Text("周期类型", style = MaterialTheme.typography.labelMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("WEEKLY" to "每周", "MONTHLY" to "每月", "YEARLY" to "每年").forEach { (code, label) ->
-                    FilterChip(selected = cycleType == code, onClick = { cycleType = code }, label = { Text(label) })
+                    val isSelected = cycleType == code
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = { cycleType = code },
+                        label = { Text(label) },
+                        colors = kairoFilterChipColors(),
+                        border = kairoFilterChipBorder(selected = isSelected)
+                    )
                 }
             }
 
@@ -497,6 +548,7 @@ private fun RecurringRuleEditorDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
+                    colors = kairoOutlinedTextFieldColors(),
                     modifier = Modifier.weight(1f)
                 )
                 OutlinedButton(
@@ -524,6 +576,7 @@ private fun RecurringRuleEditorDialog(
                 label = { Text("商户（可选）") },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
+                colors = kairoOutlinedTextFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
             OutlinedTextField(
@@ -532,6 +585,7 @@ private fun RecurringRuleEditorDialog(
                 label = { Text("备注（可选）") },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
+                colors = kairoOutlinedTextFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
 

@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import XCTest
 @testable import Yubrae
 
@@ -2068,5 +2069,88 @@ final class LedgerStoreTests: XCTestCase {
         XCTAssertEqual(nextWeekBuckets.map(\.label), ["周日", "周一", "周二", "周三", "周四", "周五", "周六"])
         XCTAssertEqual(nextWeekBuckets[0].expenseBaseMicros, 880_000)
         XCTAssertEqual(nextWeekBuckets.reduce(0) { $0 + $1.expenseBaseMicros }, 880_000)
+    }
+
+    @MainActor
+    func testLiquidGlassThemeStylePaletteAndKlbkRoundTrip() throws {
+        // 1. ThemeStyle 枚举与字符串解析
+        XCTAssertEqual(ThemeStyle.LIQUID_GLASS, "LIQUID_GLASS")
+        XCTAssertEqual(ThemeStyle.liquidGlass.rawValue, "LIQUID_GLASS")
+        XCTAssertTrue(ThemeStyle.allCases.contains(.liquidGlass))
+        XCTAssertEqual(ThemeStyle.allCases.count, 11)
+        XCTAssertEqual(ThemeStyle.from("LIQUID_GLASS"), .liquidGlass)
+        XCTAssertEqual(ThemeStyle.from("  liquid_glass  "), .liquidGlass)
+        XCTAssertEqual(ThemeStyle.liquidGlass.displayName, "液态玻璃")
+        XCTAssertEqual(ThemeStyle.liquidGlass.tagline, "通透折光 · 冰晶浮层")
+        XCTAssertEqual(ThemeStyle.liquidGlass.primaryColorHex, 0xFF0A7AFF)
+        XCTAssertEqual(ThemeStyle.liquidGlass.containerColorHex, 0xFFD9EEFF)
+
+        // 2. YubraeTheme.palette 浅色 / 深色 / OLED 纯黑模式 isLiquidGlass 与非玻璃主题隔离验证
+        let glassSettings = AppSettings(themeStyle: ThemeStyle.LIQUID_GLASS, oledPureBlack: false)
+        let lightGlass = YubraeTheme.palette(for: glassSettings, colorScheme: .light)
+        XCTAssertTrue(lightGlass.isLiquidGlass)
+        XCTAssertFalse(lightGlass.isDark)
+        XCTAssertFalse(lightGlass.isOledPureBlack)
+        XCTAssertGreaterThanOrEqual(lightGlass.ambientColors.count, 3)
+        XCTAssertGreaterThanOrEqual(lightGlass.dockGradientColors.count, 2)
+
+        let darkGlass = YubraeTheme.palette(for: glassSettings, colorScheme: .dark)
+        XCTAssertTrue(darkGlass.isLiquidGlass)
+        XCTAssertTrue(darkGlass.isDark)
+        XCTAssertFalse(darkGlass.isOledPureBlack)
+        XCTAssertGreaterThanOrEqual(darkGlass.ambientColors.count, 3)
+
+        let oledGlassSettings = AppSettings(themeStyle: ThemeStyle.LIQUID_GLASS, oledPureBlack: true)
+        let oledGlass = YubraeTheme.palette(for: oledGlassSettings, colorScheme: .dark)
+        XCTAssertTrue(oledGlass.isLiquidGlass)
+        XCTAssertTrue(oledGlass.isDark)
+        XCTAssertTrue(oledGlass.isOledPureBlack)
+        XCTAssertEqual(oledGlass.background, Color.black)
+
+        for style in ThemeStyle.allCases where style != .liquidGlass {
+            let otherSettings = AppSettings(themeStyle: style.rawValue, oledPureBlack: false)
+            XCTAssertFalse(
+                YubraeTheme.palette(for: otherSettings, colorScheme: .light).isLiquidGlass,
+                "\(style.rawValue) light should not enable liquid glass"
+            )
+            XCTAssertFalse(
+                YubraeTheme.palette(for: otherSettings, colorScheme: .dark).isLiquidGlass,
+                "\(style.rawValue) dark should not enable liquid glass"
+            )
+        }
+
+        // 3. .klbk 加密导入/导出跨端保留 LIQUID_GLASS
+        let dir = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = LedgerStore(storageDirectory: dir, useKeychain: false)
+
+        let androidLiquidJson = """
+        {
+          "formatVersion": 3,
+          "exportedAtMillis": 1772000000000,
+          "appName": "Yubrae",
+          "settings": {
+            "baseCurrency": "CNY",
+            "themeMode": "LIGHT",
+            "themeStyle": "LIQUID_GLASS",
+            "oledPureBlack": false
+          },
+          "ledgers": [{ "id": 1, "name": "日常账本" }],
+          "accounts": [],
+          "categories": [],
+          "transactions": [],
+          "tags": []
+        }
+        """
+        let encrypted = try KlbkCrypto.encryptString(androidLiquidJson, passphrase: "glass-sync-key")
+        _ = try store.importEncryptedBackup(encrypted, passphrase: "glass-sync-key")
+        XCTAssertEqual(store.settings.themeStyle, ThemeStyle.LIQUID_GLASS)
+
+        let reExported = try store.exportEncryptedBackup(passphrase: "glass-roundtrip")
+        let dir2 = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir2) }
+        let store2 = LedgerStore(storageDirectory: dir2, useKeychain: false)
+        _ = try store2.importEncryptedBackup(reExported, passphrase: "glass-roundtrip")
+        XCTAssertEqual(store2.settings.themeStyle, ThemeStyle.LIQUID_GLASS)
     }
 }

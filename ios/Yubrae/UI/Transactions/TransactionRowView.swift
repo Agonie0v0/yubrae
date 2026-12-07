@@ -183,7 +183,22 @@ internal struct TransactionRowView: View {
                             .padding(.vertical, 1)
                             .background(
                                 RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .fill(palette.primary.opacity(palette.isDark ? 0.16 : 0.09))
+                                    .fill(
+                                        palette.primary.opacity(
+                                            palette.isDark
+                                                ? (palette.isLiquidGlass ? 0.20 : 0.16)
+                                                : (palette.isLiquidGlass ? 0.12 : 0.09)
+                                        )
+                                    )
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .strokeBorder(
+                                        palette.isLiquidGlass
+                                            ? palette.primary.opacity(palette.isDark ? 0.34 : 0.22)
+                                            : Color.clear,
+                                        lineWidth: 0.5
+                                    )
                             )
                     }
 
@@ -302,7 +317,22 @@ internal struct TransactionRowView: View {
             .padding(.vertical, 1.5)
             .background(
                 RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(badge.color.opacity(palette.isDark ? 0.18 : 0.11))
+                    .fill(
+                        badge.color.opacity(
+                            palette.isDark
+                                ? (palette.isLiquidGlass ? 0.22 : 0.18)
+                                : (palette.isLiquidGlass ? 0.13 : 0.11)
+                        )
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .strokeBorder(
+                        palette.isLiquidGlass
+                            ? badge.color.opacity(palette.isDark ? 0.36 : 0.24)
+                            : Color.clear,
+                        lineWidth: 0.5
+                    )
             )
     }
 }

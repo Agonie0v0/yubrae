@@ -75,6 +75,7 @@ public struct LedgerManagementView: View {
                     }
                 }
             }
+            .yubraeGlassListRowBackground(palette: palette)
 
             let archived = store.ledgers.filter(\.archived)
             if !archived.isEmpty {
@@ -95,10 +96,13 @@ public struct LedgerManagementView: View {
                         }
                     }
                 }
+                .yubraeGlassListRowBackground(palette: palette)
             }
+
+            YubraeFloatingTabBottomSpacerSection(palette: palette)
         }
         .scrollContentBackground(.hidden)
-        .background(palette.background.ignoresSafeArea())
+        .yubraeScreenBackground(palette: palette)
         .navigationTitle("多账本管理")
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
@@ -114,15 +118,18 @@ public struct LedgerManagementView: View {
         .sheet(isPresented: $showAddSheet) {
             NavigationStack {
                 Form {
-                    TextField("账本名称（如 家庭账本 / 日本旅行）", text: $newLedgerName)
-                    Picker("默认币种", selection: $newLedgerCurrency) {
-                        ForEach(CurrencyCatalog.all) { info in
-                            Text("\(info.flag) \(info.code) · \(info.nameZh)").tag(info.code)
+                    Section {
+                        TextField("账本名称（如 家庭账本 / 日本旅行）", text: $newLedgerName)
+                        Picker("默认币种", selection: $newLedgerCurrency) {
+                            ForEach(CurrencyCatalog.all) { info in
+                                Text("\(info.flag) \(info.code) · \(info.nameZh)").tag(info.code)
+                            }
                         }
                     }
+                    .yubraeGlassListRowBackground(palette: palette)
                 }
                 .scrollContentBackground(.hidden)
-                .background(palette.background.ignoresSafeArea())
+                .yubraeScreenBackground(palette: palette)
                 .navigationTitle("新建账本")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -156,6 +163,7 @@ public struct LedgerManagementView: View {
                             }
                         }
                     }
+                    .yubraeGlassListRowBackground(palette: palette)
                     Section {
                         Button("确认删除「\(ledger.name)」", role: .destructive) {
                             do {
@@ -167,9 +175,10 @@ public struct LedgerManagementView: View {
                             }
                         }
                     }
+                    .yubraeGlassListRowBackground(palette: palette)
                 }
                 .scrollContentBackground(.hidden)
-                .background(palette.background.ignoresSafeArea())
+                .yubraeScreenBackground(palette: palette)
                 .navigationTitle("删除账本")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -245,6 +254,7 @@ public struct CategoryManagementView: View {
                 }
                 .pickerStyle(.segmented)
             }
+            .yubraeGlassListRowBackground(palette: palette)
 
             ForEach(store.parentCategories(for: selectedType)) { parent in
                 Section {
@@ -287,6 +297,7 @@ public struct CategoryManagementView: View {
                         }
                     }
                 }
+                .yubraeGlassListRowBackground(palette: palette)
             }
 
             Section {
@@ -297,9 +308,12 @@ public struct CategoryManagementView: View {
                     Label("一键补齐缺失的官方预置分类与标签", systemImage: "arrow.triangle.2.circlepath")
                 }
             }
+            .yubraeGlassListRowBackground(palette: palette)
+
+            YubraeFloatingTabBottomSpacerSection(palette: palette)
         }
         .scrollContentBackground(.hidden)
-        .background(palette.background.ignoresSafeArea())
+        .yubraeScreenBackground(palette: palette)
         .navigationTitle("分类与图标管理")
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
@@ -315,30 +329,33 @@ public struct CategoryManagementView: View {
         .sheet(isPresented: $showAddSheet) {
             NavigationStack {
                 Form {
-                    TextField("分类名称", text: $newName)
-                    Picker("所属一级大类", selection: $parentId) {
-                        Text("作为一级大类").tag(Int64(0))
-                        ForEach(store.parentCategories(for: selectedType)) { p in
-                            Text("归属于「\(p.name)」").tag(p.id)
-                        }
-                    }
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 10) {
-                            ForEach(iconChoices, id: \.self) { key in
-                                Button {
-                                    iconKey = key
-                                } label: {
-                                    YubraeCategoryIconBadge(iconKey: key, colorHex: colorHex, size: 34)
-                                        .overlay(Circle().strokeBorder(iconKey == key ? Color(argbHex: colorHex) : .clear, lineWidth: 2))
-                                }
-                                .buttonStyle(.plain)
+                    Section {
+                        TextField("分类名称", text: $newName)
+                        Picker("所属一级大类", selection: $parentId) {
+                            Text("作为一级大类").tag(Int64(0))
+                            ForEach(store.parentCategories(for: selectedType)) { p in
+                                Text("归属于「\(p.name)」").tag(p.id)
                             }
                         }
-                        .padding(.vertical, 4)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 10) {
+                                ForEach(iconChoices, id: \.self) { key in
+                                    Button {
+                                        iconKey = key
+                                    } label: {
+                                        YubraeCategoryIconBadge(iconKey: key, colorHex: colorHex, size: 34)
+                                            .overlay(Circle().strokeBorder(iconKey == key ? Color(argbHex: colorHex) : .clear, lineWidth: 2))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
                     }
+                    .yubraeGlassListRowBackground(palette: palette)
                 }
                 .scrollContentBackground(.hidden)
-                .background(palette.background.ignoresSafeArea())
+                .yubraeScreenBackground(palette: palette)
                 .navigationTitle("新增\(selectedType == TransactionType.INCOME ? "收入" : "支出")分类")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -442,6 +459,7 @@ public struct TagManagementView: View {
                     .disabled(newTagName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
+            .yubraeGlassListRowBackground(palette: palette)
 
             ForEach(groupedTags) { section in
                 Section(section.group) {
@@ -475,10 +493,13 @@ public struct TagManagementView: View {
                         }
                     }
                 }
+                .yubraeGlassListRowBackground(palette: palette)
             }
+
+            YubraeFloatingTabBottomSpacerSection(palette: palette)
         }
         .scrollContentBackground(.hidden)
-        .background(palette.background.ignoresSafeArea())
+        .yubraeScreenBackground(palette: palette)
         .navigationTitle("标签库管理")
     }
 }
@@ -545,6 +566,7 @@ public struct BudgetAndRecurringView: View {
                     }
                 }
             }
+            .yubraeGlassListRowBackground(palette: palette)
 
             Section("周期自动记账规则（\(store.recurringRules.count)）") {
                 if store.recurringRules.isEmpty {
@@ -583,9 +605,12 @@ public struct BudgetAndRecurringView: View {
                     store.toastMessage = count > 0 ? "已自动入账 \(count) 笔周期账单" : "当前暂无到期的周期规则"
                 }
             }
+            .yubraeGlassListRowBackground(palette: palette)
+
+            YubraeFloatingTabBottomSpacerSection(palette: palette)
         }
         .scrollContentBackground(.hidden)
-        .background(palette.background.ignoresSafeArea())
+        .yubraeScreenBackground(palette: palette)
         .navigationTitle("预算与周期记账")
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
@@ -602,29 +627,32 @@ public struct BudgetAndRecurringView: View {
         .sheet(isPresented: $showAddRule) {
             NavigationStack {
                 Form {
-                    TextField("规则名称（如 房租 / iCloud+ 订阅）", text: $ruleName)
-                    Picker("类型", selection: $ruleType) {
-                        Text("支出").tag(TransactionType.EXPENSE)
-                        Text("收入").tag(TransactionType.INCOME)
-                    }
-                    .pickerStyle(.segmented)
-                    TextField("金额", text: $ruleAmount)
-                        .keyboardType(.decimalPad)
-                    Picker("结算账户", selection: $ruleAccountId) {
-                        ForEach(store.activeAccounts) { acc in
-                            Text(acc.name).tag(acc.id)
+                    Section {
+                        TextField("规则名称（如 房租 / iCloud+ 订阅）", text: $ruleName)
+                        Picker("类型", selection: $ruleType) {
+                            Text("支出").tag(TransactionType.EXPENSE)
+                            Text("收入").tag(TransactionType.INCOME)
                         }
+                        .pickerStyle(.segmented)
+                        TextField("金额", text: $ruleAmount)
+                            .keyboardType(.decimalPad)
+                        Picker("结算账户", selection: $ruleAccountId) {
+                            ForEach(store.activeAccounts) { acc in
+                                Text(acc.name).tag(acc.id)
+                            }
+                        }
+                        Picker("周期", selection: $ruleCycle) {
+                            Text("每月").tag("MONTHLY")
+                            Text("每周").tag("WEEKLY")
+                            Text("每天").tag("DAILY")
+                            Text("每年").tag("YEARLY")
+                        }
+                        Stepper("扣款日：每月第 \(ruleDay) 日", value: $ruleDay, in: 1...28)
                     }
-                    Picker("周期", selection: $ruleCycle) {
-                        Text("每月").tag("MONTHLY")
-                        Text("每周").tag("WEEKLY")
-                        Text("每天").tag("DAILY")
-                        Text("每年").tag("YEARLY")
-                    }
-                    Stepper("扣款日：每月第 \(ruleDay) 日", value: $ruleDay, in: 1...28)
+                    .yubraeGlassListRowBackground(palette: palette)
                 }
                 .scrollContentBackground(.hidden)
-                .background(palette.background.ignoresSafeArea())
+                .yubraeScreenBackground(palette: palette)
                 .navigationTitle("新建周期记账")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -852,7 +880,7 @@ public struct ShortcutsAutomationGuideView: View {
                                     .keyboardType(.decimalPad)
                                     .font(.subheadline)
                                     .padding(8)
-                                    .background(RoundedRectangle(cornerRadius: 8).fill(palette.surfaceSecondary))
+                                    .yubraeGlassInputStyle(palette: palette, cornerRadius: 8)
                                 Picker("类型", selection: $testType) {
                                     Text("支出").tag(TransactionType.EXPENSE)
                                     Text("收入").tag(TransactionType.INCOME)
@@ -865,35 +893,35 @@ public struct ShortcutsAutomationGuideView: View {
                                 TextField("商户名", text: $testMerchant)
                                     .font(.subheadline)
                                     .padding(8)
-                                    .background(RoundedRectangle(cornerRadius: 8).fill(palette.surfaceSecondary))
+                                    .yubraeGlassInputStyle(palette: palette, cornerRadius: 8)
                             }
                             HStack {
                                 Text("分类").font(.caption).foregroundColor(palette.textSecondary).frame(width: 48, alignment: .leading)
                                 TextField("分类名（留空自动推断）", text: $testCategory)
                                     .font(.subheadline)
                                     .padding(8)
-                                    .background(RoundedRectangle(cornerRadius: 8).fill(palette.surfaceSecondary))
+                                    .yubraeGlassInputStyle(palette: palette, cornerRadius: 8)
                             }
                             HStack {
                                 Text("账户").font(.caption).foregroundColor(palette.textSecondary).frame(width: 48, alignment: .leading)
                                 TextField("账户名或尾号", text: $testAccount)
                                     .font(.subheadline)
                                     .padding(8)
-                                    .background(RoundedRectangle(cornerRadius: 8).fill(palette.surfaceSecondary))
+                                    .yubraeGlassInputStyle(palette: palette, cornerRadius: 8)
                             }
                             HStack {
                                 Text("备注").font(.caption).foregroundColor(palette.textSecondary).frame(width: 48, alignment: .leading)
                                 TextField("备注", text: $testRemark)
                                     .font(.subheadline)
                                     .padding(8)
-                                    .background(RoundedRectangle(cornerRadius: 8).fill(palette.surfaceSecondary))
+                                    .yubraeGlassInputStyle(palette: palette, cornerRadius: 8)
                             }
                             HStack {
                                 Text("标签").font(.caption).foregroundColor(palette.textSecondary).frame(width: 48, alignment: .leading)
                                 TextField("标签（逗号分隔）", text: $testTags)
                                     .font(.subheadline)
                                     .padding(8)
-                                    .background(RoundedRectangle(cornerRadius: 8).fill(palette.surfaceSecondary))
+                                    .yubraeGlassInputStyle(palette: palette, cornerRadius: 8)
                             }
                         }
 
@@ -903,7 +931,7 @@ public struct ShortcutsAutomationGuideView: View {
                                 .foregroundColor(palette.textSecondary)
                                 .padding(10)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(RoundedRectangle(cornerRadius: 10).fill(palette.surfaceSecondary))
+                                .yubraeGlassInputStyle(palette: palette, cornerRadius: 10)
 
                             HStack(spacing: 10) {
                                 Button {
@@ -918,7 +946,17 @@ public struct ShortcutsAutomationGuideView: View {
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 10)
                                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                        .background(RoundedRectangle(cornerRadius: 10).fill(palette.accentSoftFill))
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                .fill(palette.accentSoftFill.opacity(palette.isLiquidGlass ? 0.65 : 1.0))
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                .strokeBorder(
+                                                    palette.isLiquidGlass ? palette.glassRimGradient : LinearGradient(colors: [.clear], startPoint: .top, endPoint: .bottom),
+                                                    lineWidth: palette.isLiquidGlass ? 0.85 : 0
+                                                )
+                                        )
                                 }
 
                                 Button {
@@ -932,7 +970,7 @@ public struct ShortcutsAutomationGuideView: View {
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 10)
                                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                        .background(RoundedRectangle(cornerRadius: 10).fill(palette.primary))
+                                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(palette.primary))
                                 }
                             }
                             .fixedSize(horizontal: false, vertical: true)
@@ -941,8 +979,9 @@ public struct ShortcutsAutomationGuideView: View {
                 }
             }
             .padding(16)
+            .yubraeFloatingTabScrollBottomPadding(palette: palette, base: 16)
         }
-        .background(palette.background.ignoresSafeArea())
+        .yubraeScreenBackground(palette: palette)
         .navigationTitle("快捷指令与自动记账")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -1014,6 +1053,7 @@ public struct LlmSettingsView: View {
             Section(footer: Text("兼容 OpenAI /chat/completions 协议，API Key 仅保存在本机 Keychain 中，不随备份明文同步。未启用 AI 时，一句话智能记账与小票识图分别自动使用本地离线解析与本机 Apple Vision OCR。")) {
                 Toggle("启用 AI 大模型与视觉小票识图", isOn: $enabled)
             }
+            .yubraeGlassListRowBackground(palette: palette)
 
             Section {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -1030,6 +1070,7 @@ public struct LlmSettingsView: View {
             } footer: {
                 Text("DeepSeek、Ollama 默认模型（qwen2.5:7b）仅支持文本拆单；小票与截图识图请选用视觉模型（如 gpt-4o-mini / Qwen2.5-VL）。未配置视觉模型或请求失败时，识图功能将自动降级为本机 Apple Vision 离线 OCR。")
             }
+            .yubraeGlassListRowBackground(palette: palette)
 
             Section("接口参数") {
                 TextField("Base URL（如 https://api.openai.com/v1）", text: $baseUrl)
@@ -1043,6 +1084,7 @@ public struct LlmSettingsView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled(true)
             }
+            .yubraeGlassListRowBackground(palette: palette)
 
             Section {
                 Button("保存设置") {
@@ -1071,20 +1113,40 @@ public struct LlmSettingsView: View {
                         .foregroundColor(testSucceeded ? .green : .red)
                 }
             }
+            .yubraeGlassListRowBackground(palette: palette)
+
+            YubraeFloatingTabBottomSpacerSection(palette: palette)
         }
         .scrollContentBackground(.hidden)
-        .background(palette.background.ignoresSafeArea())
+        .yubraeScreenBackground(palette: palette)
         .navigationTitle("AI 大模型设置")
         .navigationBarTitleDisplayMode(.inline)
     }
 
+    @ViewBuilder
     private func presetChip(_ title: String, url: String, model: String) -> some View {
-        Button(title) {
-            self.baseUrl = url
-            self.model = model
+        if palette.isLiquidGlass {
+            let isSelected = self.baseUrl == url && self.model == model
+            Button {
+                self.baseUrl = url
+                self.model = model
+            } label: {
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(isSelected ? palette.onPrimary : palette.textPrimary)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .yubraeGlassPill(palette: palette, selected: isSelected)
+            }
+            .buttonStyle(.plain)
+        } else {
+            Button(title) {
+                self.baseUrl = url
+                self.model = model
+            }
+            .font(.caption.weight(.semibold))
+            .buttonStyle(.bordered)
         }
-        .font(.caption.weight(.semibold))
-        .buttonStyle(.bordered)
     }
 
     private func saveConfig() {
@@ -1168,6 +1230,7 @@ public struct ExchangeRateCenterView: View {
                         .foregroundColor(.secondary)
                 }
             }
+            .yubraeGlassListRowBackground(palette: palette)
 
             Section("常用置顶币种（记账页优先展示）") {
                 YubraeFlowLayout(spacing: 8, lineSpacing: 8) {
@@ -1176,18 +1239,28 @@ public struct ExchangeRateCenterView: View {
                         Button {
                             togglePinned(info.code)
                         } label: {
-                            Text("\(info.flag) \(info.code)")
-                                .font(.caption.weight(.semibold))
-                                .foregroundColor(pinned ? .white : .primary)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(Capsule().fill(pinned ? Color.accentColor : Color.secondary.opacity(0.14)))
+                            if palette.isLiquidGlass {
+                                Text("\(info.flag) \(info.code)")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(pinned ? palette.onPrimary : palette.textPrimary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .yubraeGlassPill(palette: palette, selected: pinned)
+                            } else {
+                                Text("\(info.flag) \(info.code)")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(pinned ? .white : .primary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(Capsule().fill(pinned ? Color.accentColor : Color.secondary.opacity(0.14)))
+                            }
                         }
                         .buttonStyle(.plain)
                     }
                 }
                 .padding(.vertical, 4)
             }
+            .yubraeGlassListRowBackground(palette: palette)
 
             Section("折合 \(baseCurrency) 参考汇率（点击可自定义汇率）") {
                 ForEach(CurrencyCatalog.all.filter { $0.code != baseCurrency }) { info in
@@ -1221,9 +1294,12 @@ public struct ExchangeRateCenterView: View {
                     }
                 }
             }
+            .yubraeGlassListRowBackground(palette: palette)
+
+            YubraeFloatingTabBottomSpacerSection(palette: palette)
         }
         .scrollContentBackground(.hidden)
-        .background(palette.background.ignoresSafeArea())
+        .yubraeScreenBackground(palette: palette)
         .navigationTitle("汇率中心")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $editingCurrency) { info in
@@ -1233,9 +1309,10 @@ public struct ExchangeRateCenterView: View {
                         TextField("如 7.2450", text: $customRateInput)
                             .keyboardType(.decimalPad)
                     }
+                    .yubraeGlassListRowBackground(palette: palette)
                 }
                 .scrollContentBackground(.hidden)
-                .background(palette.background.ignoresSafeArea())
+                .yubraeScreenBackground(palette: palette)
                 .navigationTitle("自定义 \(info.code) 汇率")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -1339,6 +1416,7 @@ public struct BackupAndSyncView: View {
                     store.toastMessage = "加密口令已安全保存"
                 }
             }
+            .yubraeGlassListRowBackground(palette: palette)
 
             Section("本地离线 .klbk 导入 / 导出") {
                 Button {
@@ -1358,6 +1436,7 @@ public struct BackupAndSyncView: View {
                     Label("从「文件」导入 .klbk 恢复（支持 Android 备份）", systemImage: "square.and.arrow.down")
                 }
             }
+            .yubraeGlassListRowBackground(palette: palette)
 
             Section("WebDAV 云同步（坚果云 / Nextcloud / 群晖 / Alist）") {
                 TextField("服务器地址（如 https://dav.jianguoyun.com/dav）", text: $webDavUrl)
@@ -1421,6 +1500,7 @@ public struct BackupAndSyncView: View {
                         .foregroundColor(.secondary)
                 }
             }
+            .yubraeGlassListRowBackground(palette: palette)
 
             if !remoteFiles.isEmpty {
                 Section("云端备份文件（点击还原）") {
@@ -1452,10 +1532,13 @@ public struct BackupAndSyncView: View {
                         }
                     }
                 }
+                .yubraeGlassListRowBackground(palette: palette)
             }
+
+            YubraeFloatingTabBottomSpacerSection(palette: palette)
         }
         .scrollContentBackground(.hidden)
-        .background(palette.background.ignoresSafeArea())
+        .yubraeScreenBackground(palette: palette)
         .navigationTitle("备份与 WebDAV 同步")
         .navigationBarTitleDisplayMode(.inline)
         .fileExporter(
@@ -1643,8 +1726,9 @@ public struct AppearanceAndPrivacyView: View {
                     set: { val in store.updateSettings { $0.greenExpenseMode = val } }
                 ))
             }
+            .yubraeGlassListRowBackground(palette: palette)
 
-            Section("余白 10 套主题皮肤") {
+            Section("余白 \(ThemeStyle.allCases.count) 套主题皮肤") {
                 let columns = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
                 LazyVGrid(columns: columns, spacing: 8) {
                     ForEach(ThemeStyle.allCases) { style in
@@ -1653,15 +1737,7 @@ public struct AppearanceAndPrivacyView: View {
                             store.updateSettings { $0.themeStyle = style.rawValue }
                         } label: {
                             HStack(spacing: 8) {
-                                Circle()
-                                    .fill(Color(argbHex: style.primaryColorHex))
-                                    .frame(width: 20, height: 20)
-                                    .overlay(
-                                        Image(systemName: "checkmark")
-                                            .font(.system(size: 10, weight: .bold))
-                                            .foregroundColor(.white)
-                                            .opacity(selected ? 1 : 0)
-                                    )
+                                themeStyleSwatch(style: style, selected: selected)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(style.displayName)
                                         .font(.caption.weight(.bold))
@@ -1678,20 +1754,15 @@ public struct AppearanceAndPrivacyView: View {
                             }
                             .padding(.horizontal, 8)
                             .padding(.vertical, 10)
-                            .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(Color(argbHex: style.containerColorHex).opacity(colorScheme == .dark ? 0.16 : 0.72))
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .strokeBorder(selected ? Color(argbHex: style.primaryColorHex) : Color.clear, lineWidth: 2)
-                            )
+                            .background(themeStyleCardBackground(style: style))
+                            .overlay(themeStyleCardBorder(style: style, selected: selected))
                         }
                         .buttonStyle(.plain)
                     }
                 }
                 .padding(.vertical, 6)
             }
+            .yubraeGlassListRowBackground(palette: palette)
 
             Section(header: Text("隐私与安全"), footer: Text("开启面容 ID 应用锁后，冷启动或从后台切回余白时需先验证生物识别或锁屏密码。")) {
                 Toggle("面容 ID / 触控 ID 应用锁", isOn: Binding(
@@ -1710,11 +1781,126 @@ public struct AppearanceAndPrivacyView: View {
                     set: { val in store.updateSettings { $0.privacyMaskEnabled = val } }
                 ))
             }
+            .yubraeGlassListRowBackground(palette: palette)
+
+            YubraeFloatingTabBottomSpacerSection(palette: palette)
         }
         .scrollContentBackground(.hidden)
-        .background(palette.background.ignoresSafeArea())
+        .yubraeScreenBackground(palette: palette)
         .navigationTitle("外观与隐私")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    @ViewBuilder
+    private func themeStyleSwatch(style: ThemeStyle, selected: Bool) -> some View {
+        if style == .liquidGlass {
+            ZStack {
+                Circle()
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color(argbHex: 0xFF7AD3FF),
+                                Color(argbHex: 0xFF0A7AFF),
+                                Color(argbHex: 0xFF0052CC)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                Circle()
+                    .fill(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.62), Color.clear],
+                            startPoint: .topLeading,
+                            endPoint: .center
+                        )
+                    )
+                Circle()
+                    .strokeBorder(Color.white.opacity(0.85), lineWidth: 0.9)
+            }
+            .frame(width: 22, height: 22)
+            .overlay(
+                Image(systemName: "checkmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundColor(.white)
+                    .opacity(selected ? 1 : 0)
+            )
+            .shadow(color: Color(argbHex: 0xFF0A7AFF).opacity(0.32), radius: 4, x: 0, y: 2)
+        } else {
+            Circle()
+                .fill(Color(argbHex: style.primaryColorHex))
+                .frame(width: 20, height: 20)
+                .overlay(
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(.white)
+                        .opacity(selected ? 1 : 0)
+                )
+        }
+    }
+
+    @ViewBuilder
+    private func themeStyleCardBackground(style: ThemeStyle) -> some View {
+        if style == .liquidGlass {
+            ZStack {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: colorScheme == .dark
+                                ? [
+                                    Color(argbHex: 0xFF15375E).opacity(0.75),
+                                    Color(argbHex: 0xFF0C223E).opacity(0.68),
+                                    Color(argbHex: 0xFF1A294E).opacity(0.72)
+                                ]
+                                : [
+                                    Color(argbHex: 0xFFEAF5FF),
+                                    Color(argbHex: 0xFFCBE7FF).opacity(0.86),
+                                    Color(argbHex: 0xFFE7EEFF)
+                                ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(colorScheme == .dark ? 0.22 : 0.65),
+                                Color.white.opacity(0.05),
+                                Color.clear
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+            }
+        } else {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color(argbHex: style.containerColorHex).opacity(colorScheme == .dark ? 0.16 : 0.72))
+        }
+    }
+
+    @ViewBuilder
+    private func themeStyleCardBorder(style: ThemeStyle, selected: Bool) -> some View {
+        if style == .liquidGlass {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: selected
+                            ? [Color(argbHex: 0xFF42A5FF), Color(argbHex: 0xFF0A7AFF)]
+                            : [
+                                Color.white.opacity(colorScheme == .dark ? 0.45 : 0.95),
+                                Color(argbHex: 0xFF7CC0FF).opacity(0.45)
+                            ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: selected ? 2.0 : 1.0
+                )
+        } else {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(selected ? Color(argbHex: style.primaryColorHex) : Color.clear, lineWidth: 2)
+        }
     }
 
     private func verifyAndEnableBiometric() {
@@ -1801,6 +1987,7 @@ public struct UpdateSettingsView: View {
                     set: { val in store.updateSettings { $0.autoCheckUpdateEnabled = val } }
                 ))
             }
+            .yubraeGlassListRowBackground(palette: palette)
 
             Section(header: Text("GitHub 镜像加速前缀（可选）"), footer: Text("如直连 GitHub Release 较慢，可填写 https:// 镜像前缀（如 https://gh-proxy.com/），留空则直连官方地址。")) {
                 TextField("https://gh-proxy.com/", text: $mirrorInput)
@@ -1824,6 +2011,7 @@ public struct UpdateSettingsView: View {
                     }
                 }
             }
+            .yubraeGlassListRowBackground(palette: palette)
 
             Section("检查更新") {
                 Button {
@@ -1862,9 +2050,12 @@ public struct UpdateSettingsView: View {
                     }
                 }
             }
+            .yubraeGlassListRowBackground(palette: palette)
+
+            YubraeFloatingTabBottomSpacerSection(palette: palette)
         }
         .scrollContentBackground(.hidden)
-        .background(palette.background.ignoresSafeArea())
+        .yubraeScreenBackground(palette: palette)
         .navigationTitle("检查版本更新")
         .navigationBarTitleDisplayMode(.inline)
     }

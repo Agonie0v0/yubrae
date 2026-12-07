@@ -37,7 +37,9 @@ data class KairoSemanticColors(
     val heroGradient: List<Color>,
     val heroOnSurface: Color,
     val heroPillBg: Color,
-    val heroBorder: Color
+    val heroBorder: Color,
+    val isLiquidGlass: Boolean = false,
+    val glass: LiquidGlassTokens? = null
 )
 
 @Immutable
@@ -188,6 +190,30 @@ private fun ColorScheme.withOledPureBlack(): ColorScheme = copy(
     outlineVariant = Color(0xFF282830)
 )
 
+internal fun resolveThemeColorScheme(
+    themeStyle: String,
+    darkTheme: Boolean,
+    oledPureBlack: Boolean
+): ColorScheme {
+    val spec = resolveThemeSpec(themeStyle)
+    val baseScheme = if (darkTheme) spec.dark.toDarkColorScheme() else spec.light.toLightColorScheme()
+    return if (darkTheme && oledPureBlack) baseScheme.withOledPureBlack() else baseScheme
+}
+
+internal fun resolveKairoSemanticColors(
+    themeStyle: String,
+    darkTheme: Boolean,
+    oledPureBlack: Boolean = false,
+    greenExpenseMode: Boolean = false,
+    dynamicBaseScheme: ColorScheme? = null
+): KairoSemanticColors = resolveSemanticColors(
+    spec = resolveThemeSpec(themeStyle),
+    darkTheme = darkTheme,
+    oledPureBlack = oledPureBlack,
+    greenExpenseMode = greenExpenseMode,
+    dynamicBaseScheme = dynamicBaseScheme
+)
+
 private fun resolveSemanticColors(
     spec: ThemePaletteSpec,
     darkTheme: Boolean,
@@ -196,18 +222,29 @@ private fun resolveSemanticColors(
     dynamicBaseScheme: ColorScheme?
 ): KairoSemanticColors {
     val isYimu = spec.id == ThemeStyle.YIMU_FRESH
+    val isLiquidGlass = dynamicBaseScheme == null && spec.id == ThemeStyle.LIQUID_GLASS
     val baseExpense = when {
         darkTheme -> ExpenseDark
+        isLiquidGlass -> LiquidGlassExpenseLight
         isYimu -> YimuExpenseLight
         else -> ExpenseLight
     }
-    val baseExpenseContainer = if (darkTheme) ExpenseContainerDark else ExpenseContainerLight
+    val baseExpenseContainer = when {
+        darkTheme -> ExpenseContainerDark
+        isLiquidGlass -> LiquidGlassExpenseContainerLight
+        else -> ExpenseContainerLight
+    }
     val baseIncome = when {
         darkTheme -> IncomeDark
+        isLiquidGlass -> LiquidGlassIncomeLight
         isYimu -> YimuIncomeLight
         else -> IncomeLight
     }
-    val baseIncomeContainer = if (darkTheme) IncomeContainerDark else IncomeContainerLight
+    val baseIncomeContainer = when {
+        darkTheme -> IncomeContainerDark
+        isLiquidGlass -> LiquidGlassIncomeContainerLight
+        else -> IncomeContainerLight
+    }
 
     val expense = if (greenExpenseMode) baseIncome else baseExpense
     val expenseContainer = if (greenExpenseMode) baseIncomeContainer else baseExpenseContainer
@@ -216,16 +253,26 @@ private fun resolveSemanticColors(
 
     val transfer = when {
         darkTheme -> TransferDark
+        isLiquidGlass -> LiquidGlassTransferLight
         isYimu -> YimuTransferLight
         else -> TransferLight
     }
-    val transferContainer = if (darkTheme) TransferContainerDark else TransferContainerLight
+    val transferContainer = when {
+        darkTheme -> TransferContainerDark
+        isLiquidGlass -> LiquidGlassTransferContainerLight
+        else -> TransferContainerLight
+    }
     val warning = when {
         darkTheme -> WarningDark
+        isLiquidGlass -> LiquidGlassWarningLight
         isYimu -> YimuWarningLight
         else -> WarningLight
     }
-    val warningContainer = if (darkTheme) WarningContainerDark else WarningContainerLight
+    val warningContainer = when {
+        darkTheme -> WarningContainerDark
+        isLiquidGlass -> LiquidGlassWarningContainerLight
+        else -> WarningContainerLight
+    }
 
     val heroGradient: List<Color>
     val heroOnSurface: Color
@@ -258,6 +305,12 @@ private fun resolveSemanticColors(
         heroBorder = colorSet.heroBorder
     }
 
+    val glassTokens = if (isLiquidGlass) {
+        resolveLiquidGlassTokens(darkTheme = darkTheme, oledPureBlack = oledPureBlack)
+    } else {
+        null
+    }
+
     return KairoSemanticColors(
         expense = expense,
         expenseContainer = expenseContainer,
@@ -271,7 +324,9 @@ private fun resolveSemanticColors(
         heroGradient = heroGradient,
         heroOnSurface = heroOnSurface,
         heroPillBg = heroPillBg,
-        heroBorder = heroBorder
+        heroBorder = heroBorder,
+        isLiquidGlass = isLiquidGlass,
+        glass = glassTokens
     )
 }
 
@@ -293,17 +348,35 @@ fun resolveOverlayThemeColors(
         dynamicBaseScheme = null
     )
 
+    val isLiquidGlass = spec.id == ThemeStyle.LIQUID_GLASS
     val cardBg = when {
+        isLiquidGlass && isDark && oledPureBlack -> Color(0xFF080D14).copy(alpha = 0.94f)
+        isLiquidGlass && isDark -> Color(0xFF0F2036).copy(alpha = 0.92f)
+        isLiquidGlass -> Color(0xFFF3F8FF).copy(alpha = 0.92f)
         isDark && oledPureBlack -> scheme.surfaceContainerLow
         isDark -> scheme.surfaceContainer
         else -> scheme.surfaceContainerLowest
     }
-    val cardStroke = scheme.outlineVariant
-    val chipBg = if (isDark) scheme.surfaceContainerHigh else scheme.surfaceContainer
-    val inputBg = if (isDark) {
-        if (oledPureBlack) scheme.surfaceContainer else scheme.surfaceContainerHigh
-    } else {
-        scheme.surfaceContainerLow
+    val cardStroke = when {
+        isLiquidGlass && isDark && oledPureBlack -> Color(0xFFCFE6FF).copy(alpha = 0.28f)
+        isLiquidGlass && isDark -> Color(0xFF9ACBFF).copy(alpha = 0.36f)
+        isLiquidGlass -> Color(0xFFFFFFFF).copy(alpha = 0.92f)
+        else -> scheme.outlineVariant
+    }
+    val chipBg = when {
+        isLiquidGlass && isDark && oledPureBlack -> Color(0xFF111B29).copy(alpha = 0.90f)
+        isLiquidGlass && isDark -> Color(0xFF172E4A).copy(alpha = 0.86f)
+        isLiquidGlass -> Color(0xFFE5F0FC).copy(alpha = 0.88f)
+        isDark -> scheme.surfaceContainerHigh
+        else -> scheme.surfaceContainer
+    }
+    val inputBg = when {
+        isLiquidGlass && isDark && oledPureBlack -> Color(0xFF0D1520).copy(alpha = 0.92f)
+        isLiquidGlass && isDark -> Color(0xFF13263E).copy(alpha = 0.88f)
+        isLiquidGlass -> Color(0xFFFFFFFF).copy(alpha = 0.82f)
+        isDark && oledPureBlack -> scheme.surfaceContainer
+        isDark -> scheme.surfaceContainerHigh
+        else -> scheme.surfaceContainerLow
     }
     val warningText = if (isDark) semantic.warning else Color(0xFFB45309)
 
@@ -391,4 +464,16 @@ object KairoTheme {
     val semantic: KairoSemanticColors
         @Composable
         get() = LocalKairoSemanticColors.current
+
+    val screenContainerColor: Color
+        @Composable
+        get() = if (semantic.isLiquidGlass) Color.Transparent else MaterialTheme.colorScheme.background
+
+    val sheetContainerColor: Color
+        @Composable
+        get() = semantic.glass?.sheetFill ?: MaterialTheme.colorScheme.surfaceContainerLowest
+
+    val dialogContainerColor: Color
+        @Composable
+        get() = semantic.glass?.dialogFill ?: MaterialTheme.colorScheme.surfaceContainerLowest
 }

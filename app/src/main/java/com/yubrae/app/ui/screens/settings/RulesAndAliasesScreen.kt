@@ -46,6 +46,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -69,6 +70,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -92,10 +94,20 @@ import com.yubrae.app.ui.components.CompactHairlineDivider
 import com.yubrae.app.ui.components.CompactSwitchRow
 import com.yubrae.app.ui.components.ConfirmActionDialog
 import com.yubrae.app.ui.components.EmptyStateCard
+import com.yubrae.app.ui.components.GlassAdaptivePill
+import com.yubrae.app.ui.components.GlassAdaptiveSurface
 import com.yubrae.app.ui.components.KairoFormats
+import com.yubrae.app.ui.components.KairoTabDivider
 import com.yubrae.app.ui.components.YimuCard
 import com.yubrae.app.ui.components.YubraeDialog
+import com.yubrae.app.ui.components.kairoFilterChipBorder
+import com.yubrae.app.ui.components.kairoFilterChipColors
+import com.yubrae.app.ui.components.kairoOutlinedTextFieldColors
+import com.yubrae.app.ui.components.kairoTabContainerColor
+import com.yubrae.app.ui.components.liquidGlassFabHighlight
+import com.yubrae.app.ui.components.rememberLiquidGlassTopAppBarScrollBehavior
 import com.yubrae.app.ui.theme.KairoTheme
+import com.yubrae.app.ui.theme.liquidGlassTopAppBarColors
 import com.yubrae.app.ui.theme.tabular
 import com.yubrae.app.ui.viewmodel.KairoMainViewModel
 import com.yubrae.app.ui.viewmodel.SandboxTestUiState
@@ -129,8 +141,16 @@ fun RulesAndAliasesScreen(
     var editingRule by remember { mutableStateOf<ParseRuleEntity?>(null) }
     var showCreateRule by remember { mutableStateOf(false) }
     var deleteRuleCandidate by remember { mutableStateOf<ParseRuleEntity?>(null) }
+    val isGlass = KairoTheme.semantic.isLiquidGlass
+    val topBarScrollBehavior = rememberLiquidGlassTopAppBarScrollBehavior()
 
     Scaffold(
+        modifier = if (topBarScrollBehavior != null) {
+            Modifier.nestedScroll(topBarScrollBehavior.nestedScrollConnection)
+        } else {
+            Modifier
+        },
+        containerColor = KairoTheme.screenContainerColor,
         topBar = {
             TopAppBar(
                 title = { Text("指纹与规则") },
@@ -138,15 +158,30 @@ fun RulesAndAliasesScreen(
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
                     }
-                }
+                },
+                colors = liquidGlassTopAppBarColors(),
+                scrollBehavior = topBarScrollBehavior
             )
         },
         floatingActionButton = {
+            val fabContainerColor = if (isGlass) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.88f)
+            } else {
+                FloatingActionButtonDefaults.containerColor
+            }
             when (selectedTab) {
-                2 -> FloatingActionButton(onClick = { showCreateAlias = true }) {
+                2 -> FloatingActionButton(
+                    onClick = { showCreateAlias = true },
+                    containerColor = fabContainerColor,
+                    modifier = Modifier.liquidGlassFabHighlight(FloatingActionButtonDefaults.shape)
+                ) {
                     Icon(Icons.Rounded.Add, contentDescription = "新增指纹")
                 }
-                3 -> FloatingActionButton(onClick = { showCreateRule = true }) {
+                3 -> FloatingActionButton(
+                    onClick = { showCreateRule = true },
+                    containerColor = fabContainerColor,
+                    modifier = Modifier.liquidGlassFabHighlight(FloatingActionButtonDefaults.shape)
+                ) {
                     Icon(Icons.Rounded.Add, contentDescription = "新增规则")
                 }
             }
@@ -159,7 +194,9 @@ fun RulesAndAliasesScreen(
         ) {
             ScrollableTabRow(
                 selectedTabIndex = selectedTab,
-                edgePadding = 12.dp
+                edgePadding = 12.dp,
+                containerColor = kairoTabContainerColor(),
+                divider = { KairoTabDivider() }
             ) {
                 Tab(
                     selected = selectedTab == 0,
@@ -426,9 +463,10 @@ private fun CloudRulesTab(
                                 )
                             }
                         }
-                        Surface(
-                            shape = CircleShape,
-                            color = sourceBg
+                        GlassAdaptivePill(
+                            selected = settings.jsRulesEnabled,
+                            accentTint = if (settings.jsRulesEnabled) semantic.income else null,
+                            fallbackColor = sourceBg
                         ) {
                             Text(
                                 text = status.source.labelZh,
@@ -473,10 +511,11 @@ private fun CloudRulesTab(
                     }
 
                     status.lastError?.takeIf { it.isNotBlank() }?.let { errorMsg ->
-                        Surface(
+                        GlassAdaptiveSurface(
                             shape = RoundedCornerShape(12.dp),
-                            color = semantic.expenseContainer.copy(alpha = 0.65f),
-                            border = BorderStroke(1.dp, semantic.expense.copy(alpha = 0.35f)),
+                            tintColor = semantic.expenseContainer.copy(alpha = 0.48f),
+                            fallbackColor = semantic.expenseContainer.copy(alpha = 0.65f),
+                            fallbackBorder = BorderStroke(1.dp, semantic.expense.copy(alpha = 0.35f)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
@@ -643,6 +682,7 @@ private fun CloudRulesTab(
                             }
                         },
                         shape = RoundedCornerShape(14.dp),
+                        colors = kairoOutlinedTextFieldColors(),
                         modifier = Modifier.fillMaxWidth()
                     )
                     if (manifestUrlInput.isNotBlank() || settings.cloudRuleManifestUrl.isNotBlank()) {
@@ -715,6 +755,7 @@ private fun CloudRulesTab(
                         },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
+                        colors = kairoOutlinedTextFieldColors(),
                         modifier = Modifier.fillMaxWidth()
                     )
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -725,10 +766,13 @@ private fun CloudRulesTab(
                                 JsRuleFilterType.NOTICE -> status.noticeCount
                                 JsRuleFilterType.OCR -> status.ocrCount
                             }
+                            val isSelected = selectedRuleFilter == filterType
                             FilterChip(
-                                selected = selectedRuleFilter == filterType,
+                                selected = isSelected,
                                 onClick = { selectedRuleFilter = filterType },
-                                label = { Text("${filterType.label} ($count)") }
+                                label = { Text("${filterType.label} ($count)") },
+                                colors = kairoFilterChipColors(),
+                                border = kairoFilterChipBorder(selected = isSelected)
                             )
                         }
                     }
@@ -779,9 +823,9 @@ private fun RuleStatPill(
     count: Int,
     modifier: Modifier = Modifier
 ) {
-    Surface(
+    GlassAdaptiveSurface(
         shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = modifier
     ) {
         Column(
@@ -832,10 +876,10 @@ private fun JsRuleMetaRowCard(rule: JsRuleMeta) {
         )
     }
 
-    Surface(
+    GlassAdaptiveSurface(
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.32f)),
+        fallbackColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+        fallbackBorder = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.32f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -868,9 +912,10 @@ private fun JsRuleMetaRowCard(rule: JsRuleMeta) {
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Surface(
+            GlassAdaptiveSurface(
                 shape = RoundedCornerShape(8.dp),
-                color = badgeBg
+                tintColor = badgeBg.copy(alpha = 0.45f),
+                fallbackColor = badgeBg
             ) {
                 Text(
                     text = typeLabel,
@@ -939,10 +984,13 @@ private fun SandboxTestTab(
                 CaptureChannel.SMS to "短信",
                 CaptureChannel.SCREEN to "屏幕"
             ).forEach { (ch, label) ->
+                val isSelected = selectedChannel == ch
                 FilterChip(
-                    selected = selectedChannel == ch,
+                    selected = isSelected,
                     onClick = { selectedChannel = ch },
-                    label = { Text(label) }
+                    label = { Text(label) },
+                    colors = kairoFilterChipColors(),
+                    border = kairoFilterChipBorder(selected = isSelected)
                 )
             }
         }
@@ -964,7 +1012,9 @@ private fun SandboxTestTab(
                     title = "外币消费短信"
                     content = "您尾号6688信用卡消费USD 19.99，商户Hetzner Online。"
                 },
-                label = { Text("外币卡") }
+                label = { Text("外币卡") },
+                colors = kairoFilterChipColors(),
+                border = kairoFilterChipBorder(selected = false)
             )
             FilterChip(
                 selected = false,
@@ -974,7 +1024,9 @@ private fun SandboxTestTab(
                     title = "微信支付"
                     content = "向星巴克付款32.50元"
                 },
-                label = { Text("微信付款") }
+                label = { Text("微信付款") },
+                colors = kairoFilterChipColors(),
+                border = kairoFilterChipBorder(selected = false)
             )
             FilterChip(
                 selected = false,
@@ -984,7 +1036,9 @@ private fun SandboxTestTab(
                     title = "Wise"
                     content = "You spent €24.80 at Amazon EU"
                 },
-                label = { Text("Wise 欧元") }
+                label = { Text("Wise 欧元") },
+                colors = kairoFilterChipColors(),
+                border = kairoFilterChipBorder(selected = false)
             )
             FilterChip(
                 selected = false,
@@ -994,7 +1048,9 @@ private fun SandboxTestTab(
                     title = "95555"
                     content = "【招商银行】您账户6688于05月18日12:30在星巴克支付38.50元，余额1234.56元。"
                 },
-                label = { Text("招行短信") }
+                label = { Text("招行短信") },
+                colors = kairoFilterChipColors(),
+                border = kairoFilterChipBorder(selected = false)
             )
             FilterChip(
                 selected = false,
@@ -1004,7 +1060,9 @@ private fun SandboxTestTab(
                     title = "支付助手：入账通知"
                     content = "您尾号为6688的银行卡于18日12时30分入账1000.00元"
                 },
-                label = { Text("云闪付入账") }
+                label = { Text("云闪付入账") },
+                colors = kairoFilterChipColors(),
+                border = kairoFilterChipBorder(selected = false)
             )
             FilterChip(
                 selected = false,
@@ -1014,7 +1072,9 @@ private fun SandboxTestTab(
                     title = "支付宝小荷包自动攒执行成功"
                     content = "成功转入50.00元"
                 },
-                label = { Text("小荷包自动攒(转账)") }
+                label = { Text("小荷包自动攒(转账)") },
+                colors = kairoFilterChipColors(),
+                border = kairoFilterChipBorder(selected = false)
             )
             FilterChip(
                 selected = false,
@@ -1024,7 +1084,9 @@ private fun SandboxTestTab(
                     title = "支付宝"
                     content = "支付成功\n￥ 28.50\n美团外卖\n付款方式\n招商银行储蓄卡(6688)"
                 },
-                label = { Text("支付宝支付成功(屏幕)") }
+                label = { Text("支付宝支付成功(屏幕)") },
+                colors = kairoFilterChipColors(),
+                border = kairoFilterChipBorder(selected = false)
             )
         }
 
@@ -1034,6 +1096,7 @@ private fun SandboxTestTab(
             label = { Text("来源包名") },
             placeholder = { Text("* 表示通用，短信通常为 com.android.phone") },
             singleLine = true,
+            colors = kairoOutlinedTextFieldColors(),
             modifier = Modifier.fillMaxWidth()
         )
         OutlinedTextField(
@@ -1049,6 +1112,7 @@ private fun SandboxTestTab(
                 )
             },
             singleLine = true,
+            colors = kairoOutlinedTextFieldColors(),
             modifier = Modifier.fillMaxWidth()
         )
         OutlinedTextField(
@@ -1065,6 +1129,7 @@ private fun SandboxTestTab(
             },
             minLines = 3,
             maxLines = 6,
+            colors = kairoOutlinedTextFieldColors(),
             modifier = Modifier.fillMaxWidth()
         )
 
@@ -1098,10 +1163,11 @@ private fun SandboxTestTab(
         if (sandboxState.hasResult) {
             val draft = sandboxState.draft
             if (draft != null) {
-                Surface(
+                GlassAdaptiveSurface(
                     shape = RoundedCornerShape(16.dp),
-                    color = semantic.incomeContainer.copy(alpha = 0.55f),
-                    border = BorderStroke(1.dp, semantic.income.copy(alpha = 0.4f)),
+                    tintColor = semantic.incomeContainer.copy(alpha = 0.45f),
+                    fallbackColor = semantic.incomeContainer.copy(alpha = 0.55f),
+                    fallbackBorder = BorderStroke(1.dp, semantic.income.copy(alpha = 0.4f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -1157,10 +1223,11 @@ private fun SandboxTestTab(
                     }
                 }
             } else {
-                Surface(
+                GlassAdaptiveSurface(
                     shape = RoundedCornerShape(16.dp),
-                    color = semantic.expenseContainer.copy(alpha = 0.55f),
-                    border = BorderStroke(1.dp, semantic.expense.copy(alpha = 0.4f)),
+                    tintColor = semantic.expenseContainer.copy(alpha = 0.45f),
+                    fallbackColor = semantic.expenseContainer.copy(alpha = 0.55f),
+                    fallbackBorder = BorderStroke(1.dp, semantic.expense.copy(alpha = 0.4f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
@@ -1201,9 +1268,9 @@ private fun AliasesListTab(
         } else {
             items(aliases, key = { it.id }) { alias ->
                 val accName = accountMap[alias.accountId]?.name ?: "账户 #${alias.accountId}"
-                Surface(
+                GlassAdaptiveSurface(
                     shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -1215,9 +1282,10 @@ private fun AliasesListTab(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Surface(
+                                GlassAdaptiveSurface(
                                     shape = RoundedCornerShape(6.dp),
-                                    color = MaterialTheme.colorScheme.primaryContainer
+                                    tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                    fallbackColor = MaterialTheme.colorScheme.primaryContainer
                                 ) {
                                     Text(
                                         text = alias.matchType,
@@ -1287,9 +1355,9 @@ private fun RulesListTab(
             }
         } else {
             items(rules, key = { it.id }) { rule ->
-                Surface(
+                GlassAdaptiveSurface(
                     shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -1314,9 +1382,10 @@ private fun RulesListTab(
                                         modifier = Modifier.weight(1f, fill = false)
                                     )
                                     if (rule.isBuiltIn) {
-                                        Surface(
+                                        GlassAdaptiveSurface(
                                             shape = RoundedCornerShape(6.dp),
-                                            color = MaterialTheme.colorScheme.secondaryContainer
+                                            tintColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f),
+                                            fallbackColor = MaterialTheme.colorScheme.secondaryContainer
                                         ) {
                                             Text(
                                                 text = "内置",
@@ -1422,10 +1491,13 @@ private fun AliasEditorDialog(
             Text("目标账户：", style = MaterialTheme.typography.labelMedium)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(accounts, key = { it.id }) { acc ->
+                    val isSelected = selectedAccountId == acc.id
                     FilterChip(
-                        selected = selectedAccountId == acc.id,
+                        selected = isSelected,
                         onClick = { selectedAccountId = acc.id },
-                        label = { Text("${acc.name}(${acc.currencyCode})") }
+                        label = { Text("${acc.name}(${acc.currencyCode})") },
+                        colors = kairoFilterChipColors(),
+                        border = kairoFilterChipBorder(selected = isSelected)
                     )
                 }
             }
@@ -1439,10 +1511,13 @@ private fun AliasEditorDialog(
                         AliasMatchType.REGEX to "正则"
                     )
                 ) { (type, label) ->
+                    val isSelected = matchType == type
                     FilterChip(
-                        selected = matchType == type,
+                        selected = isSelected,
                         onClick = { matchType = type },
-                        label = { Text(label) }
+                        label = { Text(label) },
+                        colors = kairoFilterChipColors(),
+                        border = kairoFilterChipBorder(selected = isSelected)
                     )
                 }
             }
@@ -1453,6 +1528,7 @@ private fun AliasEditorDialog(
                 placeholder = { Text("如 6688 或 com.tencent.mm") },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
+                colors = kairoOutlinedTextFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
             OutlinedTextField(
@@ -1462,6 +1538,7 @@ private fun AliasEditorDialog(
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
+                colors = kairoOutlinedTextFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
             CompactSwitchRow(
@@ -1549,6 +1626,7 @@ private fun RuleEditorDialog(
                 label = { Text("规则名称") },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
+                colors = kairoOutlinedTextFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
             OutlinedTextField(
@@ -1557,11 +1635,19 @@ private fun RuleEditorDialog(
                 label = { Text("包名 (* 为任意)") },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
+                colors = kairoOutlinedTextFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf(TransactionType.EXPENSE to "支出", TransactionType.INCOME to "收入").forEach { (type, label) ->
-                    FilterChip(selected = txType == type, onClick = { txType = type }, label = { Text(label) })
+                    val isSelected = txType == type
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = { txType = type },
+                        label = { Text(label) },
+                        colors = kairoFilterChipColors(),
+                        border = kairoFilterChipBorder(selected = isSelected)
+                    )
                 }
             }
             FlowRow(
@@ -1570,10 +1656,13 @@ private fun RuleEditorDialog(
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 listOf("ANY", "NOTIFICATION", "SMS").forEach { ch ->
+                    val isSelected = channelType == ch
                     FilterChip(
-                        selected = channelType == ch,
+                        selected = isSelected,
                         onClick = { channelType = ch },
-                        label = { Text(ch, maxLines = 1) }
+                        label = { Text(ch, maxLines = 1) },
+                        colors = kairoFilterChipColors(),
+                        border = kairoFilterChipBorder(selected = isSelected)
                     )
                 }
             }
@@ -1583,6 +1672,7 @@ private fun RuleEditorDialog(
                 label = { Text("正则表达式") },
                 minLines = 2,
                 shape = RoundedCornerShape(14.dp),
+                colors = kairoOutlinedTextFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1593,6 +1683,7 @@ private fun RuleEditorDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
+                    colors = kairoOutlinedTextFieldColors(),
                     modifier = Modifier.weight(1f)
                 )
                 OutlinedTextField(
@@ -1602,6 +1693,7 @@ private fun RuleEditorDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
+                    colors = kairoOutlinedTextFieldColors(),
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -1613,6 +1705,7 @@ private fun RuleEditorDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
+                    colors = kairoOutlinedTextFieldColors(),
                     modifier = Modifier.weight(1f)
                 )
                 OutlinedTextField(
@@ -1622,6 +1715,7 @@ private fun RuleEditorDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
+                    colors = kairoOutlinedTextFieldColors(),
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -1632,6 +1726,7 @@ private fun RuleEditorDialog(
                     label = { Text("默认币种") },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
+                    colors = kairoOutlinedTextFieldColors(),
                     modifier = Modifier.weight(1f)
                 )
                 OutlinedTextField(
@@ -1641,6 +1736,7 @@ private fun RuleEditorDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
+                    colors = kairoOutlinedTextFieldColors(),
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -1650,6 +1746,7 @@ private fun RuleEditorDialog(
                 label = { Text("默认分类名称") },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
+                colors = kairoOutlinedTextFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
             errorMsg?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }

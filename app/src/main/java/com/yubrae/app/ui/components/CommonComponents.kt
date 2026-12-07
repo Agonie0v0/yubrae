@@ -290,6 +290,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.contentColorFor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
@@ -325,6 +326,8 @@ import com.yubrae.app.data.db.CaptureChannel
 import com.yubrae.app.data.db.ParseStatus
 import com.yubrae.app.data.db.TransactionType
 import com.yubrae.app.ui.theme.KairoTheme
+import com.yubrae.app.ui.theme.liquidGlassPill
+import com.yubrae.app.ui.theme.liquidGlassSurface
 import com.yubrae.app.ui.theme.tabular
 import java.time.DayOfWeek
 import java.time.Instant
@@ -1132,25 +1135,37 @@ fun CurrencyBadge(
     modifier: Modifier = Modifier
 ) {
     val info = CurrencyCatalog.find(currencyCode)
-    val containerColor = if (selected) {
-        MaterialTheme.colorScheme.primaryContainer
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh
+    val semantic = KairoTheme.semantic
+    val isGlass = semantic.isLiquidGlass
+    val containerColor = when {
+        isGlass -> Color.Transparent
+        selected -> MaterialTheme.colorScheme.primaryContainer
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
     val contentColor = if (selected) {
         MaterialTheme.colorScheme.onPrimaryContainer
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
-    val border = if (selected) {
-        BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f))
-    } else {
-        null
+    val border = when {
+        isGlass -> null
+        selected -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f))
+        else -> null
     }
 
     Surface(
         modifier = modifier
             .clip(CircleShape)
+            .then(
+                if (isGlass) {
+                    Modifier.liquidGlassPill(
+                        selected = selected,
+                        accentTint = MaterialTheme.colorScheme.primary
+                    )
+                } else {
+                    Modifier
+                }
+            )
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
         shape = CircleShape,
         color = containerColor,
@@ -1218,15 +1233,21 @@ fun QuickCurrencySelectorRow(
             )
         }
         item(key = "__more_currencies__") {
+            val isGlass = KairoTheme.semantic.isLiquidGlass
             Surface(
                 modifier = Modifier
                     .height(32.dp)
                     .clip(CircleShape)
+                    .then(if (isGlass) Modifier.liquidGlassPill(selected = false) else Modifier)
                     .clickable(onClick = onOpenMore),
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
                 contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                border = if (isGlass) {
+                    null
+                } else {
+                    BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                }
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 10.dp),
@@ -1260,7 +1281,13 @@ fun TopStatusBarScrim(
     visible: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val bgColor = MaterialTheme.colorScheme.background
+    val semantic = KairoTheme.semantic
+    val glass = semantic.glass
+    val bgColor = if (semantic.isLiquidGlass && glass != null) {
+        glass.topBarScrolledFill
+    } else {
+        MaterialTheme.colorScheme.background
+    }
     val scrimAlpha by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
         animationSpec = tween(durationMillis = 180),
@@ -1301,11 +1328,18 @@ fun ChannelChip(
 ) {
     val label = KairoFormats.channelLabel(channel)
     val icon = KairoFormats.channelIcon(channel)
+    val glass = KairoTheme.semantic.glass
+    val isGlass = KairoTheme.semantic.isLiquidGlass && glass != null
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(6.dp),
-        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+        color = if (isGlass) {
+            glass!!.chipFill
+        } else {
+            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+        },
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        border = if (isGlass) BorderStroke(0.5.dp, glass!!.rimMid) else null
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
@@ -1344,11 +1378,13 @@ fun ParseStatusChip(
         ParseStatus.FAILED -> semantic.expenseContainer to semantic.expense
         else -> MaterialTheme.colorScheme.surfaceContainerHigh to MaterialTheme.colorScheme.onSurfaceVariant
     }
+    val isGlass = semantic.isLiquidGlass
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(8.dp),
         color = bg,
-        contentColor = fg
+        contentColor = fg,
+        border = if (isGlass) BorderStroke(0.5.dp, fg.copy(alpha = 0.28f)) else null
     ) {
         Text(
             text = KairoFormats.parseStatusLabel(status),
@@ -1368,11 +1404,20 @@ fun EmptyStateCard(
     onAction: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val isGlass = KairoTheme.semantic.isLiquidGlass
+    val shape = RoundedCornerShape(18.dp)
     Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f))
+        modifier = modifier
+            .fillMaxWidth()
+            .then(if (isGlass) Modifier.liquidGlassSurface(shape = shape) else Modifier),
+        shape = shape,
+        color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = if (isGlass) {
+            null
+        } else {
+            BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f))
+        }
     ) {
         Column(
             modifier = Modifier
@@ -1484,10 +1529,10 @@ val YubraeDialogShape = RoundedCornerShape(24.dp)
 val YubraeSheetShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
 
 @Composable
-fun yubraeDialogContainerColor(): Color = MaterialTheme.colorScheme.surfaceContainerLowest
+fun yubraeDialogContainerColor(): Color = KairoTheme.dialogContainerColor
 
 @Composable
-fun yubraeSheetContainerColor(): Color = MaterialTheme.colorScheme.surfaceContainerLowest
+fun yubraeSheetContainerColor(): Color = KairoTheme.sheetContainerColor
 
 /**
  * 余白全局统一弹窗容器：24dp 圆角、柔和边框与头部徽章，正文保持非滚动以兼容内部 LazyColumn。
@@ -1509,6 +1554,9 @@ fun YubraeDialog(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val maxDialogHeight = (LocalConfiguration.current.screenHeightDp * 0.85f).dp
+    val semantic = KairoTheme.semantic
+    val isGlass = semantic.isLiquidGlass
+    val glass = semantic.glass
     Dialog(
         onDismissRequest = onDismissRequest,
         properties = DialogProperties(
@@ -1524,11 +1572,28 @@ fun YubraeDialog(
                 .padding(horizontal = 20.dp, vertical = 20.dp)
                 .widthIn(max = 420.dp)
                 .heightIn(max = maxDialogHeight)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .then(
+                    if (isGlass && glass != null) {
+                        Modifier.liquidGlassSurface(
+                            shape = YubraeDialogShape,
+                            elevated = true,
+                            tintColor = glass.dialogFill,
+                            borderWidth = 0.9.dp
+                        )
+                    } else {
+                        Modifier
+                    }
+                ),
             shape = YubraeDialogShape,
-            color = yubraeDialogContainerColor(),
-            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-            shadowElevation = 10.dp
+            color = if (isGlass) Color.Transparent else yubraeDialogContainerColor(),
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            border = if (isGlass) {
+                null
+            } else {
+                BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+            },
+            shadowElevation = if (isGlass) 0.dp else 10.dp
         ) {
             Column(
                 modifier = Modifier
@@ -1592,7 +1657,7 @@ fun YubraeDialog(
                 ) {
                     HorizontalDivider(
                         thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                        color = glass?.hairline ?: MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
                     )
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
@@ -1696,18 +1761,35 @@ fun CurrencyPickerDialog(
             items(ordered, key = { it }) { code ->
                 val info = CurrencyCatalog.find(code)
                 val isSelected = code.equals(selectedCode, ignoreCase = true)
+                val isGlass = KairoTheme.semantic.isLiquidGlass
+                val itemShape = RoundedCornerShape(14.dp)
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .then(
+                            if (isGlass) {
+                                Modifier.liquidGlassSurface(
+                                    shape = itemShape,
+                                    tintColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else null
+                                )
+                            } else {
+                                Modifier
+                            }
+                        )
                         .clickable {
                             onSelect(info.code)
                             onDismiss()
                         },
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (isSelected) {
-                        MaterialTheme.colorScheme.primaryContainer
+                    shape = itemShape,
+                    color = when {
+                        isGlass -> Color.Transparent
+                        isSelected -> MaterialTheme.colorScheme.primaryContainer
+                        else -> MaterialTheme.colorScheme.surfaceContainerLow
+                    },
+                    contentColor = if (isSelected) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
                     } else {
-                        MaterialTheme.colorScheme.surfaceContainerLow
+                        MaterialTheme.colorScheme.onSurface
                     }
                 ) {
                     Row(
@@ -1777,6 +1859,53 @@ fun YimuCard(
 ) {
     val shape = RoundedCornerShape(cornerRadius)
     val baseModifier = modifier.fillMaxWidth()
+    val semantic = KairoTheme.semantic
+    if (semantic.isLiquidGlass) {
+        val cs = MaterialTheme.colorScheme
+        val rgbColor = containerColor.copy(alpha = 1f)
+        val isNeutralSurface = containerColor == Color.Transparent ||
+            rgbColor == cs.surfaceContainerLowest.copy(alpha = 1f) ||
+            rgbColor == cs.surfaceContainerLow.copy(alpha = 1f) ||
+            rgbColor == cs.surfaceContainer.copy(alpha = 1f) ||
+            rgbColor == cs.surfaceContainerHigh.copy(alpha = 1f) ||
+            rgbColor == cs.surface.copy(alpha = 1f) ||
+            rgbColor == cs.background.copy(alpha = 1f)
+        val tintColor = if (isNeutralSurface) null else containerColor
+        val elevated = rgbColor == cs.surfaceContainerLowest.copy(alpha = 1f)
+        val contentColor = if (isNeutralSurface) {
+            cs.onSurface
+        } else {
+            val matched = contentColorFor(containerColor)
+            if (matched == Color.Unspecified) cs.onSurface else matched
+        }
+        val glassModifier = baseModifier.liquidGlassSurface(
+            shape = shape,
+            elevated = elevated,
+            tintColor = tintColor
+        )
+        if (onClick != null) {
+            Surface(
+                modifier = glassModifier,
+                shape = shape,
+                color = Color.Transparent,
+                contentColor = contentColor,
+                onClick = onClick
+            ) {
+                Column(content = content)
+            }
+        } else {
+            Surface(
+                modifier = glassModifier,
+                shape = shape,
+                color = Color.Transparent,
+                contentColor = contentColor
+            ) {
+                Column(content = content)
+            }
+        }
+        return
+    }
+
     val border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.32f))
     if (onClick != null) {
         Surface(
@@ -1892,10 +2021,13 @@ fun TagBadgeChip(
     iconKey: String = ""
 ) {
     val tagColor = Color(colorHex)
+    val glass = KairoTheme.semantic.glass
+    val isGlass = KairoTheme.semantic.isLiquidGlass && glass != null
     val shape = RoundedCornerShape(6.dp)
     val bgColor = when {
-        selected -> tagColor.copy(alpha = 0.16f)
-        onClick == null -> tagColor.copy(alpha = 0.10f)
+        selected -> tagColor.copy(alpha = if (isGlass) 0.22f else 0.16f)
+        onClick == null -> tagColor.copy(alpha = if (isGlass) 0.14f else 0.10f)
+        isGlass -> glass!!.chipFill
         else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
     }
     val fgColor = when {
@@ -1905,7 +2037,8 @@ fun TagBadgeChip(
     }
     val border = when {
         selected -> BorderStroke(1.dp, tagColor.copy(alpha = 0.85f))
-        onClick == null -> BorderStroke(0.5.dp, tagColor.copy(alpha = 0.22f))
+        onClick == null -> BorderStroke(0.5.dp, tagColor.copy(alpha = if (isGlass) 0.34f else 0.22f))
+        isGlass -> BorderStroke(0.6.dp, glass!!.rimMid)
         else -> null
     }
 
@@ -2009,14 +2142,19 @@ fun GroupedIconPicker(
         }
     }
 
+    val glass = KairoTheme.semantic.glass
+    val isGlass = KairoTheme.semantic.isLiquidGlass && glass != null
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Surface(
             shape = RoundedCornerShape(10.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
-            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+            color = if (isGlass) glass!!.inputFill else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
+            border = BorderStroke(
+                width = if (isGlass) 0.7.dp else 0.5.dp,
+                color = if (isGlass) glass!!.rimMid else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+            ),
             modifier = Modifier
                 .fillMaxWidth()
                 .height(36.dp)
@@ -2127,8 +2265,11 @@ fun GroupedIconPicker(
 
         Surface(
             shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.55f),
-            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f)),
+            color = if (isGlass) glass!!.cardFill else MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.55f),
+            border = BorderStroke(
+                width = if (isGlass) 0.7.dp else 0.5.dp,
+                color = if (isGlass) glass!!.rimMid else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f)
+            ),
             modifier = Modifier.fillMaxWidth()
         ) {
             if (filteredItems.isEmpty()) {
@@ -2235,20 +2376,28 @@ private fun PickerFilterPill(
     accentColor: Color,
     onClick: () -> Unit
 ) {
+    val isGlass = KairoTheme.semantic.isLiquidGlass
     Surface(
         modifier = Modifier
             .clip(RoundedCornerShape(16.dp))
+            .then(
+                if (isGlass) {
+                    Modifier.liquidGlassPill(selected = selected, accentTint = accentColor)
+                } else {
+                    Modifier
+                }
+            )
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(16.dp),
-        color = if (selected) {
-            accentColor.copy(alpha = 0.14f)
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f)
+        color = when {
+            isGlass -> Color.Transparent
+            selected -> accentColor.copy(alpha = 0.14f)
+            else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f)
         },
-        border = if (selected) {
-            BorderStroke(1.dp, accentColor.copy(alpha = 0.75f))
-        } else {
-            null
+        border = when {
+            isGlass -> null
+            selected -> BorderStroke(1.dp, accentColor.copy(alpha = 0.75f))
+            else -> null
         }
     ) {
         Text(
@@ -2292,9 +2441,10 @@ fun CompactHairlineDivider(
     modifier: Modifier = Modifier,
     startIndent: Dp = 56.dp
 ) {
+    val glass = KairoTheme.semantic.glass
     HorizontalDivider(
         modifier = modifier.padding(start = startIndent),
         thickness = 0.5.dp,
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+        color = glass?.hairline ?: MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
     )
 }

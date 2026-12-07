@@ -37,6 +37,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -57,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.yubrae.app.data.db.TagEntity
@@ -66,11 +68,19 @@ import com.yubrae.app.domain.RecordUsageRanker
 import com.yubrae.app.ui.components.CartoonCategoryIcon
 import com.yubrae.app.ui.components.ConfirmActionDialog
 import com.yubrae.app.ui.components.EmptyStateCard
+import com.yubrae.app.ui.components.GlassAdaptiveSurface
 import com.yubrae.app.ui.components.GroupedIconPicker
 import com.yubrae.app.ui.components.KairoIcons
 import com.yubrae.app.ui.components.TagBadgeChip
 import com.yubrae.app.ui.components.YimuCard
 import com.yubrae.app.ui.components.YubraeDialog
+import com.yubrae.app.ui.components.kairoFilterChipBorder
+import com.yubrae.app.ui.components.kairoFilterChipColors
+import com.yubrae.app.ui.components.kairoOutlinedTextFieldColors
+import com.yubrae.app.ui.components.liquidGlassFabHighlight
+import com.yubrae.app.ui.components.rememberLiquidGlassTopAppBarScrollBehavior
+import com.yubrae.app.ui.theme.KairoTheme
+import com.yubrae.app.ui.theme.liquidGlassTopAppBarColors
 
 private val TAG_PRESET_GROUPS = RecordUsageRanker.CANONICAL_TAG_GROUPS
 
@@ -139,7 +149,16 @@ fun TagManageScreen(
         ordered
     }
 
+    val isGlass = KairoTheme.semantic.isLiquidGlass
+    val topBarScrollBehavior = rememberLiquidGlassTopAppBarScrollBehavior()
+
     Scaffold(
+        modifier = if (topBarScrollBehavior != null) {
+            Modifier.nestedScroll(topBarScrollBehavior.nestedScrollConnection)
+        } else {
+            Modifier
+        },
+        containerColor = KairoTheme.screenContainerColor,
         topBar = {
             TopAppBar(
                 title = { Text("标签管理", fontWeight = FontWeight.Bold) },
@@ -160,7 +179,9 @@ fun TagManageScreen(
                     ) {
                         Icon(Icons.Rounded.Add, contentDescription = "新建标签")
                     }
-                }
+                },
+                colors = liquidGlassTopAppBarColors(),
+                scrollBehavior = topBarScrollBehavior
             )
         },
         floatingActionButton = {
@@ -171,7 +192,13 @@ fun TagManageScreen(
                 },
                 shape = CircleShape,
                 containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                elevation = if (isGlass) {
+                    FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp)
+                } else {
+                    FloatingActionButtonDefaults.elevation()
+                },
+                modifier = Modifier.liquidGlassFabHighlight(CircleShape)
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
@@ -200,6 +227,7 @@ fun TagManageScreen(
                 },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
+                colors = kairoOutlinedTextFieldColors(),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp)
@@ -317,15 +345,16 @@ private fun TagGroupCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            val hairlineColor = KairoTheme.semantic.glass?.hairline
             HorizontalDivider(
                 modifier = Modifier.padding(horizontal = 14.dp),
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                color = hairlineColor ?: MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
             )
             tags.forEachIndexed { idx, tag ->
                 if (idx > 0) {
                     HorizontalDivider(
                         modifier = Modifier.padding(start = 38.dp, end = 14.dp),
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+                        color = hairlineColor ?: MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
                     )
                 }
                 TagRow(
@@ -357,13 +386,17 @@ private fun TagRow(
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Surface(
+        GlassAdaptiveSurface(
             shape = CircleShape,
-            color = tagColor.copy(alpha = 0.14f),
-            border = BorderStroke(1.dp, tagColor.copy(alpha = 0.32f)),
+            tintColor = tagColor.copy(alpha = 0.16f),
+            fallbackColor = tagColor.copy(alpha = 0.14f),
+            fallbackBorder = BorderStroke(1.dp, tagColor.copy(alpha = 0.32f)),
             modifier = Modifier.size(34.dp)
         ) {
-            Box(contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
                 if (resolvedIcon.isNotBlank()) {
                     CartoonCategoryIcon(
                         iconKey = resolvedIcon,
@@ -396,9 +429,9 @@ private fun TagRow(
                     modifier = Modifier.weight(1f, fill = false)
                 )
                 if (tag.isSystem) {
-                    Surface(
+                    GlassAdaptiveSurface(
                         shape = RoundedCornerShape(5.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh
+                        fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh
                     ) {
                         Text(
                             text = "系统",
@@ -540,6 +573,7 @@ private fun TagEditorDialog(
                 } else null,
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
+                colors = kairoOutlinedTextFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -553,10 +587,13 @@ private fun TagEditorDialog(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 groupChoices.forEach { group ->
+                    val isGroupSelected = selectedGroup == group
                     FilterChip(
-                        selected = selectedGroup == group,
+                        selected = isGroupSelected,
                         onClick = { selectedGroup = group },
-                        label = { Text(group) }
+                        label = { Text(group) },
+                        colors = kairoFilterChipColors(),
+                        border = kairoFilterChipBorder(selected = isGroupSelected)
                     )
                 }
             }

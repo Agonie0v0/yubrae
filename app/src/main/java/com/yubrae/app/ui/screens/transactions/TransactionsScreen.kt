@@ -52,6 +52,7 @@ import com.yubrae.app.ui.components.LocalPrivacyMasked
 import com.yubrae.app.ui.components.MonthSummaryDetailDialog
 import com.yubrae.app.ui.components.TopStatusBarScrim
 import com.yubrae.app.ui.components.YearMonthPickerDialog
+import com.yubrae.app.ui.theme.KairoTheme
 import com.yubrae.app.ui.viewmodel.KairoMainViewModel
 import java.time.LocalDate
 
@@ -89,6 +90,7 @@ fun TransactionsScreen(
     val vmLedgers by viewModel.ledgers.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val privacyMasked = LocalPrivacyMasked.current
+    val isGlass = KairoTheme.semantic.isLiquidGlass
 
     val resolvedLedgers = ledgers.ifEmpty { vmLedgers }
     val resolvedLedgerId = if (activeLedgerId >= 0L) activeLedgerId else settings.activeLedgerId
@@ -283,7 +285,7 @@ fun TransactionsScreen(
                     .weight(1f)
                     .fillMaxWidth(),
                 contentPadding = PaddingValues(
-                    bottom = contentPadding.calculateBottomPadding() + 108.dp
+                    bottom = contentPadding.calculateBottomPadding() + if (isGlass) 114.dp else 108.dp
                 )
             ) {
                 item(key = "top_header", contentType = "top_header") {

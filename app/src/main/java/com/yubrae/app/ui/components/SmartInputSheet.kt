@@ -59,6 +59,7 @@ import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.SettingsVoice
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -181,6 +182,7 @@ fun SmartInputSheet(
     }
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val isGlass = KairoTheme.semantic.isLiquidGlass
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
 
@@ -865,7 +867,9 @@ fun SmartInputSheet(
         sheetState = sheetState,
         dragHandle = null,
         shape = YubraeSheetShape,
-        containerColor = yubraeSheetContainerColor()
+        containerColor = KairoTheme.sheetContainerColor,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        tonalElevation = if (isGlass) 0.dp else BottomSheetDefaults.Elevation
     ) {
         Column(
             modifier = Modifier
@@ -895,9 +899,10 @@ fun SmartInputSheet(
                         modifier = Modifier.weight(1f, fill = false)
                     )
                     if (llmEnabled) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primaryContainer
+                        GlassAdaptivePill(
+                            selected = true,
+                            accentTint = MaterialTheme.colorScheme.primary,
+                            fallbackColor = MaterialTheme.colorScheme.primaryContainer
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
@@ -933,7 +938,11 @@ fun SmartInputSheet(
             }
 
             // Tab 切换
-            TabRow(selectedTabIndex = selectedTab) {
+            TabRow(
+                selectedTabIndex = selectedTab,
+                containerColor = kairoTabContainerColor(),
+                divider = { KairoTabDivider() }
+            ) {
                 Tab(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
@@ -986,6 +995,8 @@ fun SmartInputSheet(
                                 FilterChip(
                                     selected = selected,
                                     onClick = { selectedLedgerId = ledger.id },
+                                    colors = kairoFilterChipColors(),
+                                    border = kairoFilterChipBorder(selected = selected),
                                     leadingIcon = {
                                         Icon(
                                             imageVector = KairoIcons.ledgerIcon(ledger.icon),
@@ -1019,6 +1030,7 @@ fun SmartInputSheet(
                         minLines = 3,
                         maxLines = 5,
                         shape = RoundedCornerShape(14.dp),
+                        colors = kairoOutlinedTextFieldColors(),
                         trailingIcon = {
                             if (inputText.isNotEmpty()) {
                                 IconButton(onClick = { inputText = "" }) {
@@ -1032,10 +1044,11 @@ fun SmartInputSheet(
                     )
 
                     if (showKeyboardVoiceHint) {
-                        Surface(
+                        GlassAdaptiveSurface(
                             shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                            border = BorderStroke(
+                            tintColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.50f),
+                            fallbackColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                            fallbackBorder = BorderStroke(
                                 width = 0.6.dp,
                                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
                             ),
@@ -1081,15 +1094,13 @@ fun SmartInputSheet(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             items(SMART_INPUT_SAMPLES, key = { it }) { sample ->
-                                Surface(
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .clickable {
-                                            inputText = sample
-                                            textParseError = null
-                                        }
+                                GlassAdaptivePill(
+                                    selected = false,
+                                    fallbackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    onClick = {
+                                        inputText = sample
+                                        textParseError = null
+                                    }
                                 ) {
                                     Text(
                                         text = sample,
@@ -1205,9 +1216,10 @@ fun SmartInputSheet(
                     }
 
                     textParseError?.let { err ->
-                        Surface(
+                        GlassAdaptiveSurface(
                             shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                            tintColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.68f),
+                            fallbackColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
@@ -1220,7 +1232,7 @@ fun SmartInputSheet(
                     }
 
                     if (textDrafts.isNotEmpty()) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        CompactHairlineDivider(startIndent = 0.dp)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1414,9 +1426,10 @@ fun SmartInputSheet(
                     }
 
                     imageParseError?.let { err ->
-                        Surface(
+                        GlassAdaptiveSurface(
                             shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                            tintColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.68f),
+                            fallbackColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
@@ -1452,7 +1465,7 @@ fun SmartInputSheet(
                 (selectedTab == 1 && currentReceiptDraft != null)
 
             if ((selectedTab == 0 && textDrafts.isNotEmpty()) || (selectedTab == 1 && imageDraft != null)) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                CompactHairlineDivider(startIndent = 0.dp)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1682,9 +1695,10 @@ private fun DraftEditorCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primaryContainer
+                    GlassAdaptivePill(
+                        selected = true,
+                        accentTint = MaterialTheme.colorScheme.primary,
+                        fallbackColor = MaterialTheme.colorScheme.primaryContainer
                     ) {
                         Text(
                             text = indexLabel,
@@ -1702,6 +1716,11 @@ private fun DraftEditorCard(
                         TransactionType.TRANSFER to "转账"
                     ).forEach { (mode, label) ->
                         val selected = draft.type == mode
+                        val modeAccent = when (mode) {
+                            TransactionType.EXPENSE -> semantic.expense
+                            TransactionType.INCOME -> semantic.income
+                            else -> semantic.transfer
+                        }
                         val pillColor = when {
                             !selected -> MaterialTheme.colorScheme.surfaceContainerHigh
                             mode == TransactionType.EXPENSE -> semantic.expenseContainer
@@ -1710,30 +1729,27 @@ private fun DraftEditorCard(
                         }
                         val txtColor = when {
                             !selected -> MaterialTheme.colorScheme.onSurfaceVariant
-                            mode == TransactionType.EXPENSE -> semantic.expense
-                            mode == TransactionType.INCOME -> semantic.income
-                            else -> semantic.transfer
+                            else -> modeAccent
                         }
-                        Surface(
-                            shape = CircleShape,
-                            color = pillColor,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable {
-                                    val nextCat = if (mode == TransactionType.TRANSFER) {
-                                        null
-                                    } else {
-                                        categories.firstOrNull { it.id == draft.categoryId && it.type == mode }
-                                            ?: categories.firstOrNull { it.type == mode && it.parentId == null }
-                                    }
-                                    onUpdate(
-                                        draft.copy(
-                                            type = mode,
-                                            categoryId = nextCat?.id,
-                                            categoryName = nextCat?.name ?: ""
-                                        )
-                                    )
+                        GlassAdaptivePill(
+                            selected = selected,
+                            accentTint = if (selected) modeAccent else null,
+                            fallbackColor = pillColor,
+                            onClick = {
+                                val nextCat = if (mode == TransactionType.TRANSFER) {
+                                    null
+                                } else {
+                                    categories.firstOrNull { it.id == draft.categoryId && it.type == mode }
+                                        ?: categories.firstOrNull { it.type == mode && it.parentId == null }
                                 }
+                                onUpdate(
+                                    draft.copy(
+                                        type = mode,
+                                        categoryId = nextCat?.id,
+                                        categoryName = nextCat?.name ?: ""
+                                    )
+                                )
+                            }
                         ) {
                             Text(
                                 text = label,
@@ -1786,6 +1802,7 @@ private fun DraftEditorCard(
                     },
                     label = { Text("金额") },
                     singleLine = true,
+                    colors = kairoOutlinedTextFieldColors(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     textStyle = MaterialTheme.typography.titleMedium.tabular(),
                     modifier = Modifier.weight(1f)
@@ -1802,6 +1819,8 @@ private fun DraftEditorCard(
                         FilterChip(
                             selected = selectedCategory != null,
                             onClick = { showCategoryMenu = true },
+                            colors = kairoFilterChipColors(),
+                            border = kairoFilterChipBorder(selected = selectedCategory != null),
                             leadingIcon = {
                                 Icon(
                                     imageVector = selectedCategory?.let { KairoIcons.iconFor(it.icon) }
@@ -1846,6 +1865,8 @@ private fun DraftEditorCard(
                     FilterChip(
                         selected = selectedAccount != null,
                         onClick = { showAccountMenu = true },
+                        colors = kairoFilterChipColors(),
+                        border = kairoFilterChipBorder(selected = selectedAccount != null),
                         leadingIcon = {
                             Icon(Icons.Rounded.AccountBalanceWallet, null, modifier = Modifier.size(16.dp))
                         },
@@ -1888,6 +1909,7 @@ private fun DraftEditorCard(
                     onValueChange = { onUpdate(draft.copy(merchant = it)) },
                     label = { Text("商户") },
                     singleLine = true,
+                    colors = kairoOutlinedTextFieldColors(),
                     modifier = Modifier.weight(1f)
                 )
                 OutlinedTextField(
@@ -1895,6 +1917,7 @@ private fun DraftEditorCard(
                     onValueChange = { onUpdate(draft.copy(note = it)) },
                     label = { Text("备注") },
                     singleLine = true,
+                    colors = kairoOutlinedTextFieldColors(),
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -2038,11 +2061,11 @@ private fun SpeechListeningDialog(
                     }
                 }
 
-                Surface(
+                GlassAdaptiveSurface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(
+                    fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    fallbackBorder = BorderStroke(
                         width = 0.6.dp,
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
                     )
@@ -2111,11 +2134,11 @@ private fun SpeechListeningDialog(
                     }
                 }
 
-                Surface(
+                GlassAdaptiveSurface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(
+                    fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    fallbackBorder = BorderStroke(
                         width = 0.6.dp,
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
                     )
@@ -2233,11 +2256,12 @@ private fun SpeechDiagnosisCard(
         SpeechErrorKind.UNKNOWN -> Icons.Rounded.WarningAmber
     }
 
-    Surface(
+    GlassAdaptiveSurface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
-        color = containerColor,
-        border = BorderStroke(
+        tintColor = if (isHintOnly) null else containerColor,
+        fallbackColor = containerColor,
+        fallbackBorder = BorderStroke(
             width = 0.6.dp,
             color = accentColor.copy(alpha = 0.30f)
         )

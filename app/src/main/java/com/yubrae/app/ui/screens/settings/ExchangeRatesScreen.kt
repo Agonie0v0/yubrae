@@ -39,6 +39,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,8 +48,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yubrae.app.core.model.CurrencyCatalog
 import com.yubrae.app.core.model.CurrencyInfo
 import com.yubrae.app.core.model.MoneyAmount
+import com.yubrae.app.ui.components.GlassAdaptiveSurface
 import com.yubrae.app.ui.components.KairoFormats
 import com.yubrae.app.ui.components.YubraeDialog
+import com.yubrae.app.ui.components.kairoOutlinedTextFieldColors
+import com.yubrae.app.ui.components.rememberLiquidGlassTopAppBarScrollBehavior
+import com.yubrae.app.ui.theme.KairoTheme
+import com.yubrae.app.ui.theme.liquidGlassTopAppBarColors
 import com.yubrae.app.ui.theme.tabular
 import com.yubrae.app.ui.viewmodel.KairoMainViewModel
 
@@ -93,7 +99,15 @@ fun ExchangeRatesScreen(
         }
     }
 
+    val topBarScrollBehavior = rememberLiquidGlassTopAppBarScrollBehavior()
+
     Scaffold(
+        modifier = if (topBarScrollBehavior != null) {
+            Modifier.nestedScroll(topBarScrollBehavior.nestedScrollConnection)
+        } else {
+            Modifier
+        },
+        containerColor = KairoTheme.screenContainerColor,
         topBar = {
             TopAppBar(
                 title = { Text("汇率中心") },
@@ -101,7 +115,9 @@ fun ExchangeRatesScreen(
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
                     }
-                }
+                },
+                colors = liquidGlassTopAppBarColors(),
+                scrollBehavior = topBarScrollBehavior
             )
         }
     ) { innerPadding ->
@@ -116,9 +132,11 @@ fun ExchangeRatesScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item(key = "sync_header") {
-                Surface(
+                GlassAdaptiveSurface(
                     shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                    elevated = true,
+                    tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                    fallbackColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -167,12 +185,11 @@ fun ExchangeRatesScreen(
 
             items(rowList, key = { it.info.code }) { row ->
                 val inverseRate = MoneyAmount.invertRate(row.rateToCnyMicros)
-                Surface(
+                GlassAdaptiveSurface(
                     shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { editingRow = row }
+                    fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    onClick = { editingRow = row },
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
                         modifier = Modifier.padding(14.dp),
@@ -192,9 +209,14 @@ fun ExchangeRatesScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false)
                                 )
-                                Surface(
+                                GlassAdaptiveSurface(
                                     shape = RoundedCornerShape(6.dp),
-                                    color = if (row.source == "CUSTOM") {
+                                    tintColor = if (row.source == "CUSTOM") {
+                                        MaterialTheme.colorScheme.tertiary.copy(alpha = 0.22f)
+                                    } else {
+                                        null
+                                    },
+                                    fallbackColor = if (row.source == "CUSTOM") {
                                         MaterialTheme.colorScheme.tertiaryContainer
                                     } else {
                                         MaterialTheme.colorScheme.surfaceContainerHigh
@@ -288,6 +310,7 @@ fun ExchangeRatesScreen(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
+                    colors = kairoOutlinedTextFieldColors(),
                     modifier = Modifier.fillMaxWidth()
                 )
                 errorMsg?.let {
