@@ -6255,4 +6255,194 @@ class ScreenBillParserTest {
         assertNull(brandServiceOutcome.draft)
         assertEquals("聊天或服务号对话框不触发", brandServiceOutcome.ignoredReason)
     }
+
+    @Test
+    fun marksPostFulfillmentAndStaleOrdersForReviewWhileKeepingFreshOrdersAndOrderDetailsIntact() = runTest {
+        val capturedAtMillis = LocalDateTime.of(2026, 12, 8, 12, 5, 0)
+            .atZone(testZone)
+            .toInstant()
+            .toEpochMilli()
+
+        // 1. 卖家已发货 / 待收货 / 已签收 / 已完成 / 确认收货：照常产出 ORDER_DETAIL + draft，且 isPostFulfillmentReview == true
+        val reviewStatuses = listOf("卖家已发货", "待收货", "已签收", "已完成")
+        for (status in reviewStatuses) {
+            val snapshot = ScreenSnapshot(
+                packageName = "com.taobao.taobao",
+                className = "com.taobao.order.detail.OrderDetailActivity",
+                texts = listOf(
+                    "订单详情",
+                    status,
+                    "优衣库官方旗舰店 >",
+                    "男装 法兰绒格子衬衫 长袖 x1",
+                    "实付款 ¥129.00",
+                    "订单编号：394857102938475601"
+                ),
+                capturedAtMillis = capturedAtMillis
+            )
+            val outcome = parser.parse(snapshot, aliases, accounts, categories)
+            assertEquals("status=$status should stay ORDER_DETAIL", ScreenPageKind.ORDER_DETAIL, outcome.pageKind)
+            assertNotNull("status=$status should produce draft", outcome.draft)
+            assertFalse(outcome.hasExplicitTimestamp)
+            assertTrue("status=$status should mark isPostFulfillmentReview", outcome.isPostFulfillmentReview)
+        }
+
+        val confirmReceiptOrder = ScreenSnapshot(
+            packageName = "com.xunmeng.pinduoduo",
+            className = "com.xunmeng.pinduoduo.order.OrderDetailActivity",
+            texts = listOf(
+                "订单详情",
+                "买家已付款",
+                "南极人家纺旗舰店 >",
+                "纯棉四件套 x1",
+                "实付 ¥99.00",
+                "订单编号：241123-123456789012345",
+                "确认收货"
+            ),
+            capturedAtMillis = capturedAtMillis
+        )
+        val confirmReceiptOutcome = parser.parse(confirmReceiptOrder, aliases, accounts, categories)
+        assertEquals(ScreenPageKind.ORDER_DETAIL, confirmReceiptOutcome.pageKind)
+        assertNotNull(confirmReceiptOutcome.draft)
+        assertTrue(confirmReceiptOutcome.isPostFulfillmentReview)
+
+        // 2. 仅「买家已付款」但显式付款时间早于 15 分钟前 -> hasExplicitTimestamp == true && isPostFulfillmentReview == true
+        val staleOrder = ScreenSnapshot(
+            packageName = "com.xunmeng.pinduoduo",
+            className = "com.xunmeng.pinduoduo.order.OrderDetailActivity",
+            texts = listOf(
+                "订单详情",
+                "买家已付款",
+                "南极人家纺旗舰店 >",
+                "纯棉四件套 x1",
+                "实付款 ¥99.00",
+                "订单编号：241123-123456789012346",
+                "付款时间：2026-12-08 11:45:00"
+            ),
+            capturedAtMillis = capturedAtMillis
+        )
+        val staleOutcome = parser.parse(staleOrder, aliases, accounts, categories)
+        assertEquals(ScreenPageKind.ORDER_DETAIL, staleOutcome.pageKind)
+        assertNotNull(staleOutcome.draft)
+        assertTrue(staleOutcome.hasExplicitTimestamp)
+        assertTrue(staleOutcome.isPostFulfillmentReview)
+
+        // 3. 刚下单新单（无显式时间「买家已付款」或 5 分钟内「等待商家接单」）-> isPostFulfillmentReview == false
+        val freshTimelessOrder = ScreenSnapshot(
+            packageName = "com.xunmeng.pinduoduo",
+            className = "com.xunmeng.pinduoduo.order.OrderDetailActivity",
+            texts = listOf(
+                "订单详情",
+                "买家已付款",
+                "南极人家纺旗舰店 >",
+                "纯棉四件套 x1",
+                "实付款 ¥99.00",
+                "订单编号：241123-123456789012347"
+            ),
+            capturedAtMillis = capturedAtMillis
+        )
+        val freshTimelessOutcome = parser.parse(freshTimelessOrder, aliases, accounts, categories)
+        assertEquals(ScreenPageKind.ORDER_DETAIL, freshTimelessOutcome.pageKind)
+        assertNotNull(freshTimelessOutcome.draft)
+        assertFalse(freshTimelessOutcome.hasExplicitTimestamp)
+        assertFalse(freshTimelessOutcome.isPostFulfillmentReview)
+
+        val freshTakeoutOrder = ScreenSnapshot(
+            packageName = "com.sankuai.meituan.takeoutnew",
+            className = "com.sankuai.waimai.bussiness.order.detail.WMOrderDetailActivity",
+            texts = listOf(
+                "订单详情",
+                "等待商家接单",
+                "蜜雪冰城(观音桥店) >",
+                "冰鲜柠檬水 x1",
+                "实付 ¥4.00",
+                "订单号码 10293847561029385",
+                "下单时间：2026-12-08 12:01:00"
+            ),
+            capturedAtMillis = capturedAtMillis
+        )
+        val freshTakeoutOutcome = parser.parse(freshTakeoutOrder, aliases, accounts, categories)
+        assertEquals(ScreenPageKind.ORDER_DETAIL, freshTakeoutOutcome.pageKind)
+        assertNotNull(freshTakeoutOutcome.draft)
+        assertTrue(freshTakeoutOutcome.hasExplicitTimestamp)
+        assertFalse(freshTakeoutOutcome.isPostFulfillmentReview)
+
+        // 4. 非 ORDER_DETAIL（支付成功页/微信账单详情）不触发 isPostFulfillmentReview
+        val alipayPaySuccess = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.android.msp.ui.views.MspContainerActivity",
+            texts = listOf("交易成功", "星巴克", "¥32.00", "完成"),
+            capturedAtMillis = capturedAtMillis
+        )
+        val paySuccessOutcome = parser.parse(alipayPaySuccess, aliases, accounts, categories)
+        assertEquals(ScreenPageKind.PAY_SUCCESS, paySuccessOutcome.pageKind)
+        assertFalse(paySuccessOutcome.isPostFulfillmentReview)
+    }
+
+    @Test
+    fun blocksSingleCardOrderListByTabsOrSearchHeaderWithoutBlockingRealOrderDetail() = runTest {
+        // 1. 单卡片「待收货」订单列表页（不含「全部订单/我的订单」与「待付款」，仅 4 个列表 Tab + 1 张卡片）
+        val singleCardTabList = ScreenSnapshot(
+            packageName = "com.taobao.taobao",
+            className = "com.taobao.order.list.OrderListActivity",
+            texts = listOf(
+                "全部",
+                "待发货",
+                "待收货(1)",
+                "待评价 2",
+                "退款/售后",
+                "优衣库官方旗舰店 >",
+                "卖家已发货",
+                "男装 法兰绒格子衬衫 长袖 x1",
+                "实付款 ¥129.00",
+                "订单编号：394857102938475601",
+                "查看物流",
+                "确认收货"
+            )
+        )
+        val tabListOutcome = parser.parse(singleCardTabList, aliases, accounts, categories)
+        assertEquals(ScreenPageKind.UNKNOWN, tabListOutcome.pageKind)
+        assertNull(tabListOutcome.draft)
+        assertEquals("订单列表页不触发", tabListOutcome.ignoredReason)
+        assertNull(parser.detectCheckoutCompletionSignal(singleCardTabList))
+
+        // 2. 单卡片订单列表页命中「搜索我的订单」列表页头
+        val singleCardSearchList = ScreenSnapshot(
+            packageName = "com.xunmeng.pinduoduo",
+            className = "com.xunmeng.pinduoduo.order.OrderListActivity",
+            texts = listOf(
+                "搜索我的订单",
+                "南极人家纺旗舰店 >",
+                "待收货",
+                "纯棉四件套 x1",
+                "实付 ¥99.00",
+                "订单号：241123-123456789012348"
+            )
+        )
+        val searchListOutcome = parser.parse(singleCardSearchList, aliases, accounts, categories)
+        assertEquals(ScreenPageKind.UNKNOWN, searchListOutcome.pageKind)
+        assertNull(searchListOutcome.draft)
+        assertEquals("订单列表页不触发", searchListOutcome.ignoredReason)
+        assertNull(parser.detectCheckoutCompletionSignal(singleCardSearchList))
+
+        // 3. 对照：正常单张订单详情页（状态为「待收货」，底部有「申请售后」）不误杀
+        val normalDetail = ScreenSnapshot(
+            packageName = "com.taobao.taobao",
+            className = "com.taobao.order.detail.OrderDetailActivity",
+            texts = listOf(
+                "订单详情",
+                "待收货",
+                "优衣库官方旗舰店 >",
+                "男装 法兰绒格子衬衫 长袖 x1",
+                "实付款 ¥129.00",
+                "订单编号：394857102938475601",
+                "申请售后",
+                "查看物流",
+                "确认收货"
+            )
+        )
+        val detailOutcome = parser.parse(normalDetail, aliases, accounts, categories)
+        assertEquals(ScreenPageKind.ORDER_DETAIL, detailOutcome.pageKind)
+        assertNotNull(detailOutcome.draft)
+        assertTrue(detailOutcome.isPostFulfillmentReview)
+    }
 }

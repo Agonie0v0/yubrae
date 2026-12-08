@@ -426,7 +426,51 @@ class CaptureDeduplicator(
         ) {
             return true
         }
+        if (isSamePackageOrderDetailMatch(
+                existing = existing,
+                existingLog = existingLog,
+                incomingDraft = incomingDraft,
+                incomingChannel = incomingChannel,
+                incomingSourcePackage = incomingSourcePackage,
+                incomingRawText = incomingRawText
+            )
+        ) {
+            return true
+        }
         return false
+    }
+
+    private fun isSamePackageOrderDetailMatch(
+        existing: TransactionEntity,
+        existingLog: RawCaptureLogEntity?,
+        incomingDraft: ParsedBillDraft,
+        incomingChannel: String,
+        incomingSourcePackage: String,
+        incomingRawText: String = ""
+    ): Boolean {
+        if (!incomingChannel.equals(CaptureChannel.SCREEN, ignoreCase = true)) return false
+        if (!existing.sourceType.equals(CaptureChannel.SCREEN, ignoreCase = true)) return false
+        val existingPkg = existingLog?.sourcePackage.orEmpty().trim()
+        val incomingPkg = incomingSourcePackage.trim()
+        if (existingPkg.isNotBlank() &&
+            incomingPkg.isNotBlank() &&
+            !existingPkg.equals(incomingPkg, ignoreCase = true)
+        ) {
+            return false
+        }
+        if (incomingDraft.parserUsed != "SCREEN_ORDER_DETAIL") return false
+        val existingIsOrderOrPayScreen = existingLog == null ||
+            existingLog.parserUsed in SAME_PACKAGE_ORDER_DETAIL_ELIGIBLE_PARSERS ||
+            existingLog.title.contains("订单详情") ||
+            existingLog.title.contains("支付成功")
+        if (!existingIsOrderOrPayScreen) return false
+        return isMerchantCompatible(
+            existing = existing,
+            incomingDraft = incomingDraft,
+            allowPlatformShellMerge = true,
+            existingLog = existingLog,
+            incomingRawText = incomingRawText
+        )
     }
 
     private fun isSamePackageBillDetailUpgrade(
@@ -580,6 +624,22 @@ class CaptureDeduplicator(
         return true
     }
 
+    /**
+     * 判断同币种金额是否匹配（1.00 元以下精确匹配，1.00 元及以上容差 0.01 元）。
+     */
+    internal fun isSameCurrencyAmountClose(
+        existingAmountMicros: Long,
+        incomingAmountMicros: Long,
+        isRedPacket: Boolean = false
+    ): Boolean {
+        if (isRedPacket ||
+            minOf(existingAmountMicros, incomingAmountMicros) < SMALL_EXACT_AMOUNT_THRESHOLD_MICROS
+        ) {
+            return existingAmountMicros == incomingAmountMicros
+        }
+        return abs(existingAmountMicros - incomingAmountMicros) <= SAME_CURRENCY_TOLERANCE_MICROS
+    }
+
     private fun isAmountMatching(
         existing: TransactionEntity,
         incoming: ParsedBillDraft,
@@ -587,12 +647,11 @@ class CaptureDeduplicator(
         isRedPacket: Boolean = false
     ): Boolean {
         if (existing.origCurrency.equals(incoming.origCurrency, ignoreCase = true)) {
-            if (isRedPacket ||
-                minOf(existing.origAmountMicros, incoming.origAmountMicros) < SMALL_EXACT_AMOUNT_THRESHOLD_MICROS
-            ) {
-                return existing.origAmountMicros == incoming.origAmountMicros
-            }
-            return abs(existing.origAmountMicros - incoming.origAmountMicros) <= SAME_CURRENCY_TOLERANCE_MICROS
+            return isSameCurrencyAmountClose(
+                existingAmountMicros = existing.origAmountMicros,
+                incomingAmountMicros = incoming.origAmountMicros,
+                isRedPacket = isRedPacket
+            )
         }
 
         // 跨币种匹配：如先捕获外币 $15.00 USD，后收到银行 CNY 扣款短信 ¥109.20
@@ -1140,16 +1199,257 @@ class CaptureDeduplicator(
             PAYMENT_METHOD_SEGMENT_REGEX.matches(trimmed)
     }
 
-    internal fun isMerchantCompatible(
+    /**
+     * 判断无显式时间或跨时段场景下，已有交易与电商/外卖订单详情页是否存在强关联（防止误并无平台标签的银行短信或不同门店）。
+     */
+    internal fun hasStrongEcommerceOrderAssociation(
         existing: TransactionEntity,
+        existingLog: RawCaptureLogEntity?,
         incomingDraft: ParsedBillDraft,
-        allowPlatformShellMerge: Boolean,
-        existingLog: RawCaptureLogEntity? = null,
+        sourcePackage: String,
         incomingRawText: String = ""
     ): Boolean {
+        if (hasConflictingOrderNo(existing, existingLog, incomingDraft, sourcePackage)) {
+            return false
+        }
         val na = normalizeMerchantForMatch(existing.merchant)
         val nb = normalizeMerchantForMatch(incomingDraft.merchant)
+        if (hasRedPacketConflict(existing, incomingDraft, existingLog, incomingRawText, na, nb)) {
+            return false
+        }
+        if (isRedPacketHintText(existing.merchant, existing.note) ||
+            isRedPacketHintText(incomingDraft.merchant, incomingDraft.note, incomingDraft.categoryName, incomingRawText)
+        ) {
+            return false
+        }
 
+        val merchantsDistinct = na.isNotBlank() && nb.isNotBlank() &&
+            na != nb && !na.contains(nb) && !nb.contains(na)
+        val bothAreDistinctConcreteStores = merchantsDistinct &&
+            CONCRETE_STORE_SUFFIX_REGEX.containsMatchIn(na) &&
+            CONCRETE_STORE_SUFFIX_REGEX.containsMatchIn(nb)
+        val bothAreDistinctNonShellMerchants = merchantsDistinct &&
+            !isPlatformOrCorporateShell(na) &&
+            !isPlatformOrCorporateShell(nb)
+
+        if (bothAreDistinctConcreteStores || bothAreDistinctNonShellMerchants) {
+            return false
+        }
+
+        if (hasSameShoppingPlatformAssociation(
+                existing = existing,
+                existingLog = existingLog,
+                incomingDraft = incomingDraft,
+                sourcePackage = sourcePackage
+            )
+        ) {
+            return true
+        }
+
+        val aIsConcrete = isNonGenericConcreteMerchant(na)
+        val bIsConcrete = isNonGenericConcreteMerchant(nb)
+        if (aIsConcrete && bIsConcrete && (na == nb || na.contains(nb) || nb.contains(na))) {
+            return true
+        }
+
+        return hasConcreteStoreOrGoodsNoteAssociation(
+            existing = existing,
+            incomingDraft = incomingDraft,
+            na = na,
+            nb = nb
+        )
+    }
+
+    private fun hasSameShoppingPlatformAssociation(
+        existing: TransactionEntity,
+        existingLog: RawCaptureLogEntity?,
+        incomingDraft: ParsedBillDraft,
+        sourcePackage: String
+    ): Boolean {
+        val pkgLower = sourcePackage.trim().lowercase(Locale.ROOT)
+        val existingPkgLower = existingLog?.sourcePackage.orEmpty().trim().lowercase(Locale.ROOT)
+        val incomingPkgPlatform = NATIVE_SHOPPING_PACKAGE_PLATFORMS[pkgLower]
+        val existingPkgPlatform = NATIVE_SHOPPING_PACKAGE_PLATFORMS[existingPkgLower]
+
+        val existingTags = TagTextCodec.parse(existing.tags).map { it.lowercase(Locale.ROOT) }.toSet()
+        val incomingTags = TagTextCodec.parse(incomingDraft.tags).map { it.lowercase(Locale.ROOT) }.toSet()
+
+        val existingSpecificPlatforms = extractSpecificShoppingPlatforms(
+            pkgPlatform = existingPkgPlatform,
+            tags = existingTags,
+            merchant = existing.merchant
+        )
+        val incomingSpecificPlatforms = extractSpecificShoppingPlatforms(
+            pkgPlatform = incomingPkgPlatform,
+            tags = incomingTags,
+            merchant = incomingDraft.merchant
+        )
+
+        if (existingSpecificPlatforms.isNotEmpty() &&
+            incomingSpecificPlatforms.isNotEmpty() &&
+            (existingSpecificPlatforms intersect incomingSpecificPlatforms).isEmpty()
+        ) {
+            return false
+        }
+
+        if ((existingSpecificPlatforms intersect incomingSpecificPlatforms).isNotEmpty()) {
+            return true
+        }
+        if (existingPkgLower.isNotBlank() && pkgLower.isNotBlank() && existingPkgLower == pkgLower) {
+            return true
+        }
+
+        val sharedGenericPlatformTag = (existingTags intersect incomingTags).any { it in PLATFORM_MATCH_TAGS }
+        if (sharedGenericPlatformTag && !isBankIssuerShellMerchant(existing.merchant)) {
+            return true
+        }
+        return false
+    }
+
+    private fun extractSpecificShoppingPlatforms(
+        pkgPlatform: String?,
+        tags: Set<String>,
+        merchant: String
+    ): Set<String> {
+        val result = LinkedHashSet<String>()
+        if (!pkgPlatform.isNullOrBlank()) {
+            result.add(pkgPlatform)
+        }
+        for (tag in tags) {
+            PLATFORM_TAG_TO_CANONICAL[tag]?.let { result.add(it) }
+        }
+        for (platform in LocalRuleParser.SHOPPING_PLATFORM_TAGS) {
+            if (merchantMatchesShoppingPlatform(merchant, platform)) {
+                result.add(platform)
+            }
+        }
+        return result
+    }
+
+    private fun isPlatformOrCorporateShell(normMerchant: String): Boolean {
+        if (normMerchant.isBlank()) return true
+        if (isBankIssuerShellMerchant(normMerchant)) return true
+        if (isGenericPlatformMerchant(normMerchant)) return true
+        if (CORPORATE_SETTLEMENT_SHELL_REGEX.containsMatchIn(normMerchant)) return true
+        return LocalRuleParser.SHOPPING_PLATFORM_TAGS.any {
+            merchantMatchesShoppingPlatform(normMerchant, it)
+        }
+    }
+
+    private fun isNonGenericConcreteMerchant(normMerchant: String): Boolean {
+        if (normMerchant.length < 2) return false
+        if (isBankIssuerShellMerchant(normMerchant)) return false
+        if (normMerchant in GENERIC_MERCHANTS_LOWER) return false
+        if (CORPORATE_SETTLEMENT_SHELL_REGEX.containsMatchIn(normMerchant)) return false
+        return true
+    }
+
+    private fun hasConcreteStoreOrGoodsNoteAssociation(
+        existing: TransactionEntity,
+        incomingDraft: ParsedBillDraft,
+        na: String,
+        nb: String
+    ): Boolean {
+        val existingNoteLower = existing.note.trim().lowercase(Locale.ROOT)
+        val incomingNoteLower = incomingDraft.note.trim().lowercase(Locale.ROOT)
+        if (isNonGenericConcreteMerchant(nb) && nb.length >= 3 && existingNoteLower.contains(nb)) {
+            return true
+        }
+        if (isNonGenericConcreteMerchant(na) && na.length >= 3 && incomingNoteLower.contains(na)) {
+            return true
+        }
+
+        val existingTerms = extractMeaningfulNoteTerms(existing.note)
+        val incomingTerms = extractMeaningfulNoteTerms(incomingDraft.note)
+        if (existingTerms.isEmpty() || incomingTerms.isEmpty()) return false
+
+        for (a in existingTerms) {
+            for (b in incomingTerms) {
+                if (a == b || a.contains(b) || b.contains(a)) {
+                    return true
+                }
+                val common = findLongestValidCommonSubstring(a, b, minLen = 3)
+                if (common != null) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private fun extractMeaningfulNoteTerms(rawNote: String): List<String> {
+        if (rawNote.isBlank()) return emptyList()
+        return rawNote.split(NOTE_PART_SPLIT_REGEX)
+            .asSequence()
+            .map { part ->
+                var s = part.trim()
+                s = ORDER_NO_IN_NOTE_REGEX.replace(s, " ")
+                s = CARD_LAST4_CAPTURE_REGEX.replace(s, " ")
+                s = TRAILING_QUANTITY_SUFFIX_REGEX.replace(s, "")
+                s.trim()
+            }
+            .filter { part ->
+                part.length >= 3 &&
+                    !isRawSmsOrGenericNotifBoilerplate(part) &&
+                    !isGenericScreenBoilerplateSegment(part) &&
+                    !isPaymentHintOnlySegment(part)
+            }
+            .flatMap { part ->
+                val cleanedFiller = NOTE_PLATFORM_FILLER_REGEX.replace(part, " ").trim()
+                val splitTokens = cleanedFiller.split(NOTE_SUBTOKEN_SPLIT_REGEX)
+                    .map { it.trim() }
+                    .filter { it.length >= 3 }
+                (listOf(part, cleanedFiller) + splitTokens).asSequence()
+            }
+            .map { it.lowercase(Locale.ROOT) }
+            .filter { isValidOrderNoteToken(it) }
+            .distinct()
+            .toList()
+    }
+
+    private fun isValidOrderNoteToken(token: String): Boolean {
+        if (token.length < 3) return false
+        if (token in GENERIC_NOTE_TERM_EXCLUSIONS) return false
+        if (token in GENERIC_MERCHANTS_LOWER) return false
+        if (PURE_NUMBER_REGEX.matches(token)) return false
+        if (isBankIssuerShellMerchant(token)) return false
+        return token.count { it.isLetter() } >= 2
+    }
+
+    private fun findLongestValidCommonSubstring(a: String, b: String, minLen: Int): String? {
+        if (a.length < minLen || b.length < minLen) return null
+        val dp = IntArray(b.length + 1)
+        var bestLen = 0
+        var bestEndInA = -1
+        for (i in 1..a.length) {
+            var prevDiag = 0
+            for (j in 1..b.length) {
+                val temp = dp[j]
+                if (a[i - 1] == b[j - 1]) {
+                    dp[j] = prevDiag + 1
+                    if (dp[j] > bestLen) {
+                        bestLen = dp[j]
+                        bestEndInA = i
+                    }
+                } else {
+                    dp[j] = 0
+                }
+                prevDiag = temp
+            }
+        }
+        if (bestLen < minLen || bestEndInA < bestLen) return null
+        val candidate = a.substring(bestEndInA - bestLen, bestEndInA).trim()
+        return candidate.takeIf { isValidOrderNoteToken(it) }
+    }
+
+    private fun hasRedPacketConflict(
+        existing: TransactionEntity,
+        incomingDraft: ParsedBillDraft,
+        existingLog: RawCaptureLogEntity?,
+        incomingRawText: String,
+        na: String,
+        nb: String
+    ): Boolean {
         // 若双方均含明确的红包发送者且互不相同（如 来自张三的红包 vs 来自李四的红包），严禁误并
         val existingSender = extractRedPacketSender(existing.note, existingLog?.content.orEmpty())
         val incomingSender = extractRedPacketSender(incomingDraft.note, incomingRawText)
@@ -1157,7 +1457,7 @@ class CaptureDeduplicator(
             val sa = existingSender.lowercase(Locale.ROOT)
             val sb = incomingSender.lowercase(Locale.ROOT)
             if (sa != sb && !sa.contains(sb) && !sb.contains(sa)) {
-                return false
+                return true
             }
         }
 
@@ -1167,7 +1467,7 @@ class CaptureDeduplicator(
             incomingRawText.isNotBlank() &&
             hasConflictingGroupRedPacketDetail(existingLog.content, incomingRawText)
         ) {
-            return false
+            return true
         }
 
         // 若一方是明确带发送者的红包，另一方带有非泛化商户名（如另一人名或真实商业门店）且与发送者完全无关，则不误并
@@ -1183,7 +1483,7 @@ class CaptureDeduplicator(
         ) {
             val s = incomingSender.lowercase(Locale.ROOT)
             if (na != s && !na.contains(s) && !s.contains(na)) {
-                return false
+                return true
             }
         }
         if (existingIsRedPacket && existingSender.isNotBlank() &&
@@ -1191,8 +1491,24 @@ class CaptureDeduplicator(
         ) {
             val s = existingSender.lowercase(Locale.ROOT)
             if (nb != s && !nb.contains(s) && !s.contains(nb)) {
-                return false
+                return true
             }
+        }
+        return false
+    }
+
+    internal fun isMerchantCompatible(
+        existing: TransactionEntity,
+        incomingDraft: ParsedBillDraft,
+        allowPlatformShellMerge: Boolean,
+        existingLog: RawCaptureLogEntity? = null,
+        incomingRawText: String = ""
+    ): Boolean {
+        val na = normalizeMerchantForMatch(existing.merchant)
+        val nb = normalizeMerchantForMatch(incomingDraft.merchant)
+
+        if (hasRedPacketConflict(existing, incomingDraft, existingLog, incomingRawText, na, nb)) {
+            return false
         }
 
         if (na.isBlank() || nb.isBlank()) return true
@@ -1233,10 +1549,24 @@ class CaptureDeduplicator(
         const val DEFAULT_WINDOW_MILLIS = 60_000L
         const val ORDER_DETAIL_WINDOW_MILLIS = 600_000L
         private const val SAME_PACKAGE_ORDER_UPGRADE_WINDOW_MILLIS = 120_000L
+        private val SAME_PACKAGE_ORDER_DETAIL_ELIGIBLE_PARSERS = setOf(
+            "SCREEN_ORDER_DETAIL",
+            "SCREEN_CHECKOUT_CONFIRMED",
+            "SCREEN_PAY_SUCCESS"
+        )
         const val DEFAULT_FX_TOLERANCE_BPS = 500 // 5.00%
         private const val SAME_CURRENCY_TOLERANCE_MICROS = 100L // 0.01 元容差
         private const val SMALL_EXACT_AMOUNT_THRESHOLD_MICROS = 10_000L // 1.00 元以下必须精确匹配
         private const val MIN_FX_TOLERANCE_MICROS = 1_000L // 0.10 元最低容差
+
+        private val CORPORATE_SETTLEMENT_SHELL_REGEX = Regex(
+            "(?:有限公司|有限责任公司|股份有限公司|信息技术|网络科技|电子商务|信息科技|科技公司|特约商户|收款商户|商户收款|平台商户)$"
+        )
+        private val TRAILING_QUANTITY_SUFFIX_REGEX = Regex("\\s*[x×*]\\s*\\d+\\s*$", RegexOption.IGNORE_CASE)
+        private val NOTE_SUBTOKEN_SPLIT_REGEX = Regex("[\\s,，;；/()（）\\[\\]【】]+")
+        private val NOTE_PLATFORM_FILLER_REGEX = Regex(
+            "(?:在|从|去)?(?:拼多多|淘宝|天猫|京东|美团|饿了么|抖音|小红书|得物|唯品会|盒马|山姆|微信|支付宝)?(?:购买了?|买了?个?|下单了?|网购了?|点的|买的|的)"
+        )
 
         private val CARD_HINT_REGEX = Regex(
             "(?:尾号|末四位|ending\\s+in|(?:信用|储蓄|借记|贷记|银行)卡(?:尾号)?|(?:账户|账号)(?:尾号)?)\\s*\\d{4}(?!\\d|\\.|元|块)",
@@ -1384,6 +1714,25 @@ class CaptureDeduplicator(
 
         private val PLATFORM_MATCH_TAGS = LocalRuleParser.SHOPPING_PLATFORM_TAGS + setOf(
             "天猫", "外卖", "网购"
+        )
+
+        private val PLATFORM_TAG_TO_CANONICAL: Map<String, String> =
+            LocalRuleParser.SHOPPING_PLATFORM_TAGS.associateBy { it.lowercase(Locale.ROOT) } +
+                mapOf("天猫" to "淘宝")
+
+        private val GENERIC_MERCHANTS_LOWER: Set<String> =
+            GENERIC_MERCHANTS.map { it.lowercase(Locale.ROOT) }.toSet() + setOf(
+                "手工记账", "现金消费", "未知商户", "其他商户", "默认商户", "扫码消费", "扫码付款", "二维码收款"
+            )
+
+        private val GENERIC_NOTE_TERM_EXCLUSIONS = setOf(
+            "旗舰店", "专卖店", "专营店", "官方店", "自营店", "大药房", "便利店", "有限公司",
+            "淘宝网", "淘宝闪购", "京东自营", "美团外卖", "小红书", "唯品会", "盒马鲜生", "山姆会员",
+            "支付宝", "微信支付", "微信零钱", "微信红包", "微信转账", "云闪付", "银行卡", "信用卡", "储蓄卡",
+            "借记卡", "花呗支付", "余额宝", "人民币", "实付款", "商品总价", "优惠券", "百亿补贴", "已优惠",
+            "打包费", "配送费", "订单号", "交易单号", "订单详情", "支付成功", "付款成功", "交易成功",
+            "买家已付款", "卖家已发货", "商家已发货", "待收货", "已签收", "已完成", "手工记账", "默认商品",
+            "购买商品", "平台订单", "商场订单"
         )
 
         private val FALLBACK_CATCHALL_CATEGORY_NAMES = setOf(

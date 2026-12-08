@@ -995,6 +995,7 @@ fun AutoCaptureSettingsScreen(
                                 CompactHairlineDivider(startIndent = 0.dp)
                                 CompactSwitchRow(
                                     title = "电商与外卖订单识别",
+                                    detail = "仅对刚下单的新订单触发提醒；日常查物流与已记账订单自动静默去重不弹窗",
                                     checked = settings.accessibilityOrderDetailEnabled,
                                     onCheckedChange = { checked ->
                                         viewModel.updateSettings { it.copy(accessibilityOrderDetailEnabled = checked) }
