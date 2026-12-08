@@ -606,7 +606,9 @@ class CaptureOrchestrator(
             screenDedupFingerprint = outcome.dedupFingerprint,
             capturedAtMillis = snapshot.capturedAtMillis,
             sourceBadge = sourceBadge,
-            aliases = aliases
+            aliases = aliases,
+            screenHasExplicitTimestamp = outcome.hasExplicitTimestamp,
+            screenIsPostFulfillmentReview = outcome.isPostFulfillmentReview
         )
     }
 
@@ -629,7 +631,9 @@ class CaptureOrchestrator(
         sourceBadge: String = "",
         aliases: List<AccountAliasEntity> = emptyList(),
         feeAmountMicros: Long = 0L,
-        discountAmountMicros: Long = 0L
+        discountAmountMicros: Long = 0L,
+        screenHasExplicitTimestamp: Boolean = false,
+        screenIsPostFulfillmentReview: Boolean = false
     ): CaptureHandleResult {
         val accountsById = activeAccounts.associateBy { it.id }
         val categoriesById = categories.associateBy { it.id }
@@ -723,22 +727,32 @@ class CaptureOrchestrator(
                     val existingTx = transactionDao.getById(linkedTxId)
                     if (existingTx != null) {
                         val dedupMsg = "同单号已记账（交易 #${existingTx.id}），跳过重复记录"
-                        rawCaptureLogDao.update(
-                            initialLog.copy(
-                                id = logId,
-                                parseStatus = ParseStatus.MERGED_DEDUP,
-                                parserUsed = finalDraft.parserUsed,
-                                extractedJson = draftJson,
-                                linkedTransactionId = existingTx.id,
-                                errorMessage = dedupMsg
-                            )
-                        )
-                        return@withLock CaptureHandleResult(
+                        return@withLock markLogMergedAndBuildResult(
                             logId = logId,
-                            status = ParseStatus.MERGED_DEDUP,
+                            initialLog = initialLog,
+                            finalDraft = finalDraft,
+                            draftJson = draftJson,
                             transactionId = existingTx.id,
-                            mergedIntoExisting = true,
-                            draft = finalDraft,
+                            message = dedupMsg
+                        )
+                    }
+                }
+                if (effectiveOrderNo.length >= ORDER_DEDUP_TX_MIN_LENGTH) {
+                    val existingByOrderNo = transactionDao.getAll()
+                        .asSequence()
+                        .take(ORDER_DEDUP_TX_SCAN_LIMIT)
+                        .firstOrNull { tx ->
+                            extractOrderNoFromRecord(tx, emptyList()).equals(effectiveOrderNo, ignoreCase = true) ||
+                                (effectiveOrderNo.length >= 8 && tx.note.contains(effectiveOrderNo, ignoreCase = true))
+                        }
+                    if (existingByOrderNo != null) {
+                        val dedupMsg = "同单号已记账（交易 #${existingByOrderNo.id}），跳过重复记录"
+                        return@withLock markLogMergedAndBuildResult(
+                            logId = logId,
+                            initialLog = initialLog,
+                            finalDraft = finalDraft,
+                            draftJson = draftJson,
+                            transactionId = existingByOrderNo.id,
                             message = dedupMsg
                         )
                     }
@@ -874,6 +888,67 @@ class CaptureOrchestrator(
                         transactionId = existingHistoricalTx.id,
                         mergedIntoExisting = true,
                         draft = finalDraft,
+                        message = dedupMsg
+                    )
+                }
+            }
+
+            // 2b. 电商/外卖订单详情页跨时段历史防重（显式时间 ±30 分钟；首屏无时间 30 天强关联回溯）
+            if (screenPageKind == ScreenPageKind.ORDER_DETAIL &&
+                finalDraft.parserUsed != "SCREEN_CHECKOUT_CONFIRMED"
+            ) {
+                val orderDetailMatch = findHistoricalOrderDetailMatch(
+                    finalDraft = finalDraft,
+                    sourcePackage = sourcePackage,
+                    rawText = rawText,
+                    capturedAtMillis = capturedAtMillis,
+                    excludeLogId = logId,
+                    screenHasExplicitTimestamp = screenHasExplicitTimestamp
+                )
+                if (orderDetailMatch != null) {
+                    val existingOrderTx = orderDetailMatch.existingTx
+                    if (orderDetailMatch.shouldEnrichExisting) {
+                        val dedupIncomingDraft = finalDraft.copy(timestamp = orderDetailMatch.anchorTimestamp)
+                        val dedupMatch = deduplicator.findMatchAndMerge(
+                            incomingDraft = dedupIncomingDraft,
+                            incomingChannel = channel,
+                            incomingSourcePackage = sourcePackage,
+                            incomingRawText = rawText,
+                            recentTransactions = listOf(existingOrderTx),
+                            recentLogsByTxId = orderDetailMatch.logsByTxId,
+                            accountsById = accountsById,
+                            categoriesById = categoriesById,
+                            customWindowMillis = orderDetailMatch.mergeWindowMillis,
+                            allowPlatformShellMerge = true
+                        )
+                        if (dedupMatch != null) {
+                            val enrichedRequest = enrichMergedRequest(
+                                base = dedupMatch.mergedRequest,
+                                incomingDraft = dedupIncomingDraft,
+                                orderNo = effectiveOrderNo,
+                                accountsById = accountsById
+                            )
+                            val mergeResult = ledgerService.saveTransaction(enrichedRequest)
+                            if (mergeResult.isSuccess) {
+                                val updatedTx = mergeResult.getOrThrow()
+                                return@withLock markLogMergedAndBuildResult(
+                                    logId = logId,
+                                    initialLog = initialLog,
+                                    finalDraft = finalDraft,
+                                    draftJson = draftJson,
+                                    transactionId = updatedTx.id,
+                                    message = dedupMatch.reason
+                                )
+                            }
+                        }
+                    }
+                    val dedupMsg = "历史订单已存在关联交易（交易 #${existingOrderTx.id}），跳过重复记录"
+                    return@withLock markLogMergedAndBuildResult(
+                        logId = logId,
+                        initialLog = initialLog,
+                        finalDraft = finalDraft,
+                        draftJson = draftJson,
+                        transactionId = existingOrderTx.id,
                         message = dedupMsg
                     )
                 }
@@ -1038,6 +1113,31 @@ class CaptureOrchestrator(
                             message = errMsg
                         )
                     }
+                )
+            }
+
+            // 3c. 策略 A：历史或已发货/已完成订单复查门控（未命中已有账单时跳过新建，避免查物流/拆单误报）
+            val isHistoricalOrderReview = screenHasExplicitTimestamp &&
+                (capturedAtMillis - finalDraft.timestamp) > ORDER_HISTORICAL_REVIEW_THRESHOLD_MILLIS
+            if (screenPageKind == ScreenPageKind.ORDER_DETAIL &&
+                finalDraft.parserUsed != "SCREEN_CHECKOUT_CONFIRMED" &&
+                (screenIsPostFulfillmentReview || isHistoricalOrderReview)
+            ) {
+                val ignoreMsg = "历史或已发货/已完成订单复查，未命中已有账单，跳过新建避免误报"
+                rawCaptureLogDao.update(
+                    initialLog.copy(
+                        id = logId,
+                        parseStatus = ParseStatus.IGNORED,
+                        parserUsed = finalDraft.parserUsed,
+                        extractedJson = draftJson,
+                        errorMessage = ignoreMsg
+                    )
+                )
+                return@withLock CaptureHandleResult(
+                    logId = logId,
+                    status = ParseStatus.IGNORED,
+                    draft = finalDraft,
+                    message = ignoreMsg
                 )
             }
 
@@ -1854,6 +1954,165 @@ class CaptureOrchestrator(
         val matchedByTimelessRedPacket: Boolean = false
     )
 
+    private data class HistoricalOrderDetailMatch(
+        val existingTx: TransactionEntity,
+        val anchorTimestamp: Long,
+        val logsByTxId: Map<Long, RawCaptureLogEntity>,
+        val mergeWindowMillis: Long,
+        val shouldEnrichExisting: Boolean
+    )
+
+    private suspend fun markLogMergedAndBuildResult(
+        logId: Long,
+        initialLog: RawCaptureLogEntity,
+        finalDraft: ParsedBillDraft,
+        draftJson: String,
+        transactionId: Long,
+        message: String
+    ): CaptureHandleResult {
+        rawCaptureLogDao.update(
+            initialLog.copy(
+                id = logId,
+                parseStatus = ParseStatus.MERGED_DEDUP,
+                parserUsed = finalDraft.parserUsed,
+                extractedJson = draftJson,
+                linkedTransactionId = transactionId,
+                errorMessage = message
+            )
+        )
+        return CaptureHandleResult(
+            logId = logId,
+            status = ParseStatus.MERGED_DEDUP,
+            transactionId = transactionId,
+            mergedIntoExisting = true,
+            draft = finalDraft,
+            message = message
+        )
+    }
+
+    private suspend fun findHistoricalOrderDetailMatch(
+        finalDraft: ParsedBillDraft,
+        sourcePackage: String,
+        rawText: String,
+        capturedAtMillis: Long,
+        excludeLogId: Long,
+        screenHasExplicitTimestamp: Boolean
+    ): HistoricalOrderDetailMatch? {
+        val timestampInfo = extractCandidateTimestamps(
+            primaryTimestamp = finalDraft.timestamp,
+            rawText = rawText,
+            fallbackMillis = capturedAtMillis
+        )
+        val explicitAnchors = LinkedHashSet<Long>().apply {
+            addAll(timestampInfo.explicitTextTimestamps)
+            if (screenHasExplicitTimestamp) {
+                add(finalDraft.timestamp)
+            }
+        }.toList()
+
+        // 分支 A：页面提取到显式时间（±30 分钟匹配）
+        if (explicitAnchors.isNotEmpty()) {
+            val bestAnchorByTxId = LinkedHashMap<Long, Pair<TransactionEntity, Long>>()
+            for (anchorTs in explicitAnchors) {
+                val windowTxs = transactionDao.getBetween(
+                    anchorTs - ORDER_EXPLICIT_TIME_DEDUP_WINDOW_MILLIS,
+                    anchorTs + ORDER_EXPLICIT_TIME_DEDUP_WINDOW_MILLIS
+                )
+                for (tx in windowTxs) {
+                    if (tx.type != finalDraft.type) continue
+                    if (!tx.origCurrency.equals(finalDraft.origCurrency, ignoreCase = true)) continue
+                    if (!deduplicator.isSameCurrencyAmountClose(tx.origAmountMicros, finalDraft.origAmountMicros)) continue
+                    val existingPair = bestAnchorByTxId[tx.id]
+                    if (existingPair == null ||
+                        abs(tx.timestamp - anchorTs) < abs(tx.timestamp - existingPair.second)
+                    ) {
+                        bestAnchorByTxId[tx.id] = tx to anchorTs
+                    }
+                }
+            }
+            val anchorCandidates = bestAnchorByTxId.values.toList()
+            if (anchorCandidates.isEmpty()) return null
+
+            val minAnchor = explicitAnchors.minOrNull() ?: finalDraft.timestamp
+            val logsByTxId = loadLogsByTxIdForCandidates(
+                candidates = anchorCandidates.map { it.first },
+                sinceMillis = minAnchor - ORDER_EXPLICIT_TIME_DEDUP_WINDOW_MILLIS - 60_000L,
+                excludeLogId = excludeLogId
+            )
+            val bestAnchorMatch = anchorCandidates
+                .asSequence()
+                .filter { (tx, _) ->
+                    val existingLog = logsByTxId[tx.id]
+                    if (deduplicator.hasConflictingOrderNo(tx, existingLog, finalDraft, sourcePackage)) {
+                        return@filter false
+                    }
+                    deduplicator.isMerchantCompatible(
+                        existing = tx,
+                        incomingDraft = finalDraft,
+                        allowPlatformShellMerge = true,
+                        existingLog = existingLog,
+                        incomingRawText = rawText
+                    )
+                }
+                .minByOrNull { (tx, anchorTs) -> abs(tx.timestamp - anchorTs) }
+                ?: return null
+
+            return HistoricalOrderDetailMatch(
+                existingTx = bestAnchorMatch.first,
+                anchorTimestamp = bestAnchorMatch.second,
+                logsByTxId = logsByTxId,
+                mergeWindowMillis = ORDER_EXPLICIT_TIME_DEDUP_WINDOW_MILLIS,
+                shouldEnrichExisting = true
+            )
+        }
+
+        // 分支 B：首屏未显示时间（30 天强关联回溯）
+        val lookbackStart = capturedAtMillis - ORDER_TIMELESS_LOOKBACK_MILLIS
+        val lookbackEnd = capturedAtMillis + ORDER_EXPLICIT_TIME_DEDUP_WINDOW_MILLIS
+        val candidates = transactionDao.getBetween(lookbackStart, lookbackEnd)
+            .asSequence()
+            .filter { tx ->
+                tx.type == finalDraft.type &&
+                    tx.origCurrency.equals(finalDraft.origCurrency, ignoreCase = true) &&
+                    deduplicator.isSameCurrencyAmountClose(tx.origAmountMicros, finalDraft.origAmountMicros)
+            }
+            .sortedWith(compareByDescending<TransactionEntity> { it.timestamp }.thenByDescending { it.id })
+            .toList()
+        if (candidates.isEmpty()) return null
+
+        val logsByTxId = loadLogsByTxIdForCandidates(
+            candidates = candidates,
+            sinceMillis = lookbackStart - 60_000L,
+            excludeLogId = excludeLogId
+        )
+        val matchedTx = candidates
+            .asSequence()
+            .filter { tx ->
+                val existingLog = logsByTxId[tx.id]
+                if (deduplicator.hasConflictingOrderNo(tx, existingLog, finalDraft, sourcePackage)) {
+                    return@filter false
+                }
+                deduplicator.hasStrongEcommerceOrderAssociation(
+                    existing = tx,
+                    existingLog = existingLog,
+                    incomingDraft = finalDraft,
+                    sourcePackage = sourcePackage,
+                    incomingRawText = rawText
+                )
+            }
+            .minByOrNull { abs(capturedAtMillis - it.timestamp) }
+            ?: return null
+
+        val withinEnrichWindow = abs(capturedAtMillis - matchedTx.timestamp) <= ORDER_TIMELESS_ENRICH_WINDOW_MILLIS
+        return HistoricalOrderDetailMatch(
+            existingTx = matchedTx,
+            anchorTimestamp = matchedTx.timestamp,
+            logsByTxId = logsByTxId,
+            mergeWindowMillis = CaptureDeduplicator.DEFAULT_WINDOW_MILLIS,
+            shouldEnrichExisting = withinEnrichWindow
+        )
+    }
+
     private fun extractCandidateTimestamps(
         primaryTimestamp: Long,
         rawText: String,
@@ -2518,6 +2777,12 @@ class CaptureOrchestrator(
 
     companion object {
         private const val ORDER_DEDUP_SCAN_LIMIT = 500
+        private const val ORDER_DEDUP_TX_SCAN_LIMIT = 1000
+        private const val ORDER_DEDUP_TX_MIN_LENGTH = 6
+        private const val ORDER_EXPLICIT_TIME_DEDUP_WINDOW_MILLIS = 1_800_000L
+        private const val ORDER_TIMELESS_LOOKBACK_MILLIS = 30L * 86_400_000L
+        private const val ORDER_TIMELESS_ENRICH_WINDOW_MILLIS = 86_400_000L
+        private const val ORDER_HISTORICAL_REVIEW_THRESHOLD_MILLIS = 15 * 60_000L
         private const val SMS_CONTENT_DEDUP_SCAN_LIMIT = 200
         private const val SMS_CONTENT_DEDUP_MIN_LENGTH = 8
         private const val SMS_NOTIFICATION_CONTENT_DEDUP_WINDOW_MILLIS = 7L * 86_400_000L

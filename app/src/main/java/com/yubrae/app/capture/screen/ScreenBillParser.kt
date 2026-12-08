@@ -1037,7 +1037,18 @@ class ScreenBillParser(
         }
 
         val txType = inferTransactionType(lines, fields, resolvedAmount.dominantSign, pageKind)
-        val timestamp = extractTransactionTimestamp(fields, lines, snapshot.capturedAtMillis)
+        val explicitTimestamp = extractExplicitTransactionTimestamp(fields, lines, snapshot.capturedAtMillis)
+        val timestamp = explicitTimestamp ?: snapshot.capturedAtMillis
+        val hasExplicitTimestamp = explicitTimestamp != null
+        val isPostFulfillmentReview = computeIsPostFulfillmentReview(
+            pageKind = pageKind,
+            lowerLines = lowerLines,
+            visibleLowerLines = visibleLowerLines,
+            fields = fields,
+            hasExplicitTimestamp = hasExplicitTimestamp,
+            timestampMillis = timestamp,
+            capturedAtMillis = snapshot.capturedAtMillis
+        )
         val rawPaymentMethod = sanitizePaymentMethodText(extractFirstFieldValue(fields, FieldKey.PAYMENT_METHOD))
         val basePaymentMethodText = rawPaymentMethod.ifBlank {
             if (pageKind == ScreenPageKind.PAY_SUCCESS) extractStandalonePaymentMethodLine(lines) else ""
@@ -1244,7 +1255,9 @@ class ScreenBillParser(
             dedupFingerprint = dedupFingerprint,
             summaryText = summaryText,
             shouldFallbackToLlm = false,
-            ignoredReason = ""
+            ignoredReason = "",
+            hasExplicitTimestamp = hasExplicitTimestamp,
+            isPostFulfillmentReview = isPostFulfillmentReview
         )
     }
 
@@ -2943,6 +2956,9 @@ class ScreenBillParser(
         fields: List<ExtractedField>,
         ignoredLineIndices: Set<Int>
     ): Pair<ScreenPageKind, String> {
+        if (isOrderListTabsOrHeader(visibleLowerLines)) {
+            return ScreenPageKind.UNKNOWN to "订单列表页不触发"
+        }
         val visibleTopLines = visibleLowerLines.take(6)
         if (ECOMMERCE_HARD_BLOCKERS.any { blocker -> visibleLowerLines.any { it.contains(blocker) } } ||
             hasHardCartOrShoppingBlocker(visibleLowerLines) ||
@@ -3486,7 +3502,26 @@ class ScreenBillParser(
             distinctDetailKeys < 2
     }
 
+    private fun isOrderListTabsOrHeader(visibleLowerLines: List<String>): Boolean {
+        if (visibleLowerLines.take(10).any { line ->
+                ORDER_LIST_SEARCH_OR_HEADER_MARKERS.any { marker -> line.contains(marker) }
+            }
+        ) {
+            return true
+        }
+        val matchedTabs = HashSet<String>(6)
+        for (rawLine in visibleLowerLines.take(14)) {
+            val normalizedTab = ORDER_LIST_TAB_BADGE_SUFFIX_REGEX.replace(rawLine.trim(), "").trim()
+            if (normalizedTab in ORDER_LIST_TAB_KEYWORDS) {
+                matchedTabs.add(normalizedTab)
+                if (matchedTabs.size >= 3) return true
+            }
+        }
+        return false
+    }
+
     private fun isMultiCardOrderList(lowerLines: List<String>): Boolean {
+        if (isOrderListTabsOrHeader(lowerLines)) return true
         val topLines = lowerLines.take(6)
         if (topLines.any { it == "全部订单" || it == "我的订单" }) return true
         val repeatedOrderNoCount = lowerLines.count { REPEATED_ORDER_NO_LINE_REGEX.containsMatchIn(it) }
@@ -5037,11 +5072,63 @@ class ScreenBillParser(
         return UNIT_SUFFIX_STRIP_REGEX.replace(normalized, "").trim()
     }
 
-    private fun extractTransactionTimestamp(
+    private fun computeIsPostFulfillmentReview(
+        pageKind: ScreenPageKind,
+        lowerLines: List<String>,
+        visibleLowerLines: List<String>,
+        fields: List<ExtractedField>,
+        hasExplicitTimestamp: Boolean,
+        timestampMillis: Long,
+        capturedAtMillis: Long
+    ): Boolean {
+        if (pageKind != ScreenPageKind.ORDER_DETAIL) return false
+        if (hasExplicitTimestamp &&
+            (capturedAtMillis - timestampMillis) > HISTORICAL_ORDER_REVIEW_THRESHOLD_MILLIS
+        ) {
+            return true
+        }
+        val statusValues = fields
+            .asSequence()
+            .filter { it.key == FieldKey.STATUS }
+            .map { it.value.lowercase(Locale.ROOT) }
+            .toList()
+        val hasPostFulfillmentStatus = POST_FULFILLMENT_ORDER_STATUS_KEYWORDS.any { kw ->
+            hasOrderReviewKeyword(lowerLines, visibleLowerLines, statusValues, kw)
+        }
+        if (hasPostFulfillmentStatus) return true
+
+        val hasConfirmReceipt = hasOrderReviewKeyword(lowerLines, visibleLowerLines, statusValues, "确认收货")
+        if (!hasConfirmReceipt) return false
+        val hasFreshConfirmStrongCue = FRESH_ORDER_CONFIRM_STRONG_KEYWORDS.any { cue ->
+            hasOrderReviewKeyword(lowerLines, visibleLowerLines, statusValues, cue)
+        }
+        return !hasFreshConfirmStrongCue
+    }
+
+    private fun hasOrderReviewKeyword(
+        lowerLines: List<String>,
+        visibleLowerLines: List<String>,
+        statusValues: List<String>,
+        keyword: String
+    ): Boolean {
+        val matchesText: (String) -> Boolean = { text ->
+            if (keyword == "已完成") {
+                val sanitized = text.replace("支付已完成", "").replace("付款已完成", "")
+                sanitized.contains(keyword)
+            } else {
+                text.contains(keyword)
+            }
+        }
+        return lowerLines.any(matchesText) ||
+            visibleLowerLines.any(matchesText) ||
+            statusValues.any(matchesText)
+    }
+
+    private fun extractExplicitTransactionTimestamp(
         fields: List<ExtractedField>,
         lines: List<String>,
         fallbackMillis: Long
-    ): Long {
+    ): Long? {
         val timeFields = fields.filter { it.key == FieldKey.TIME }
         val sortedTimeValues = timeFields.sortedBy { timeLabelPriority(it.rawLabel) }.map { it.value }
         for (raw in sortedTimeValues) {
@@ -5050,8 +5137,14 @@ class ScreenBillParser(
         for (line in lines) {
             parseDateTimeMillis(line, fallbackMillis)?.let { return it }
         }
-        return fallbackMillis
+        return null
     }
+
+    private fun extractTransactionTimestamp(
+        fields: List<ExtractedField>,
+        lines: List<String>,
+        fallbackMillis: Long
+    ): Long = extractExplicitTransactionTimestamp(fields, lines, fallbackMillis) ?: fallbackMillis
 
     private fun timeLabelPriority(rawLabel: String): Int {
         val lower = rawLabel.lowercase(Locale.ROOT)
@@ -8053,6 +8146,35 @@ class ScreenBillParser(
 
         private val ORDER_PAID_STATUS_KEYWORDS = ORDER_FULFILLMENT_STATUS_KEYWORDS + listOf(
             "交易成功", "已完成", "下单成功", "支付成功", "付款成功", "已支付"
+        )
+
+        private const val HISTORICAL_ORDER_REVIEW_THRESHOLD_MILLIS = 15 * 60_000L
+
+        private val POST_FULFILLMENT_ORDER_STATUS_KEYWORDS = listOf(
+            "卖家已发货", "商家已发货", "已发货",
+            "运输中", "派送中", "待收货",
+            "已签收", "包裹已签收", "快递已签收",
+            "已送达", "商品已送达",
+            "订单已完成", "交易成功", "交易完成", "已完成",
+            "待评价", "已评价"
+        )
+
+        private val FRESH_ORDER_CONFIRM_STRONG_KEYWORDS = listOf(
+            "支付成功", "付款成功", "下单成功",
+            "等待商家接单", "商家已接单", "备餐中", "正在备餐"
+        )
+
+        private val ORDER_LIST_TAB_KEYWORDS = setOf(
+            "全部", "待付款", "待发货", "待收货", "待评价", "待使用",
+            "退款/售后", "退款售后", "售后"
+        )
+
+        private val ORDER_LIST_SEARCH_OR_HEADER_MARKERS = listOf(
+            "搜索我的订单", "搜索订单", "搜索全部订单", "我的外卖订单"
+        )
+
+        private val ORDER_LIST_TAB_BADGE_SUFFIX_REGEX = Regex(
+            "\\s*(?:[（(]\\s*\\d+\\+?\\s*[）)]|\\d+\\+?)$"
         )
 
         private val ORDER_DETAIL_ANCHORS = listOf(

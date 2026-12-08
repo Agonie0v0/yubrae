@@ -17,6 +17,7 @@ import com.yubrae.app.core.model.MoneyAmount
 import com.yubrae.app.data.db.AccountAliasEntity
 import com.yubrae.app.data.db.AccountEntity
 import com.yubrae.app.data.db.CategoryEntity
+import com.yubrae.app.data.db.ParseStatus
 import com.yubrae.app.data.prefs.AppSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -501,6 +502,12 @@ class KairoAccessibilityService : AccessibilityService() {
             try {
                 val res = CaptureRuntimeHelper.orchestratorOrNull(applicationContext)
                     ?.handleScreenCapture(snap, confirmedOutcome)
+                maybeExtendSuppressedOrderCooldown(
+                    pageKind = confirmedOutcome.pageKind,
+                    status = res?.status,
+                    dedupKey = dedupKey,
+                    capturedAtMillis = snap.capturedAtMillis
+                )
                 debugLog(
                     "event-fast-path dispatch result: pkg=$pkg status=${res?.status} " +
                         "tx=${res?.transactionId} merged=${res?.mergedIntoExisting} msg=${res?.message}"
@@ -831,6 +838,12 @@ class KairoAccessibilityService : AccessibilityService() {
             try {
                 val res = CaptureRuntimeHelper.orchestratorOrNull(applicationContext)
                     ?.handleScreenCapture(snapshot, outcome)
+                maybeExtendSuppressedOrderCooldown(
+                    pageKind = outcome.pageKind,
+                    status = res?.status,
+                    dedupKey = dedupKey,
+                    capturedAtMillis = snapshot.capturedAtMillis
+                )
                 debugLog(
                     "dispatch result: pkg=$dispatchPkg status=${res?.status} " +
                         "tx=${res?.transactionId} merged=${res?.mergedIntoExisting} msg=${res?.message}"
@@ -1837,20 +1850,39 @@ class KairoAccessibilityService : AccessibilityService() {
             lastActiveRawAt = nowMillis
             return false
         }
-        val prevAt = recentPageCache[dedupKey]
-        if (prevAt != null && (nowMillis - prevAt) < cooldownMillis) {
+        val expiresAt = recentPageCache[dedupKey]
+        if (expiresAt != null && nowMillis < expiresAt) {
             lastActivePackage = pkg
             lastActiveDedupKey = dedupKey
             lastActiveRawKey = rawKey
             lastActiveRawAt = nowMillis
             return false
         }
-        recentPageCache[dedupKey] = nowMillis
+        recentPageCache[dedupKey] = nowMillis + cooldownMillis
         lastActivePackage = pkg
         lastActiveDedupKey = dedupKey
         lastActiveRawKey = rawKey
         lastActiveRawAt = nowMillis
         true
+    }
+
+    private fun maybeExtendSuppressedOrderCooldown(
+        pageKind: ScreenPageKind,
+        status: String?,
+        dedupKey: String,
+        capturedAtMillis: Long
+    ) {
+        if (pageKind == ScreenPageKind.ORDER_DETAIL &&
+            (status == ParseStatus.MERGED_DEDUP || status == ParseStatus.IGNORED)
+        ) {
+            val targetExpiry = capturedAtMillis + ORDER_DETAIL_SUPPRESSED_COOLDOWN_MILLIS
+            synchronized(cacheLock) {
+                val currentExpiry = recentPageCache[dedupKey] ?: 0L
+                if (targetExpiry > currentExpiry) {
+                    recentPageCache[dedupKey] = targetExpiry
+                }
+            }
+        }
     }
 
     private fun tryAcquireDiagnosticSlot(
@@ -1892,9 +1924,11 @@ class KairoAccessibilityService : AccessibilityService() {
             return "ORDER:$cleanOrderNo"
         }
         val draft = outcome.draft
-        if (outcome.pageKind == ScreenPageKind.PAY_SUCCESS && draft != null) {
+        if (draft != null &&
+            (outcome.pageKind == ScreenPageKind.PAY_SUCCESS || outcome.pageKind == ScreenPageKind.ORDER_DETAIL)
+        ) {
             val normalizedMerchant = normalizeMerchantForCooldown(draft.merchant)
-            return "PAY_SUCCESS:${snapshot.packageName}:${draft.type}:${draft.origCurrency}:${draft.origAmountMicros}:$normalizedMerchant"
+            return "${outcome.pageKind.name}:${snapshot.packageName}:${draft.type}:${draft.origCurrency}:${draft.origAmountMicros}:$normalizedMerchant"
         }
         return outcome.dedupFingerprint.ifBlank {
             "${outcome.pageKind.name}|${snapshot.packageName}|${outcome.ignoredReason}|${outcome.summaryText.hashCode()}"
@@ -1942,6 +1976,7 @@ class KairoAccessibilityService : AccessibilityService() {
         private const val MAX_DIAG_CACHE_ENTRIES = 64
         private const val SAME_PAGE_COOLDOWN_MILLIS = 15_000L
         private const val PAY_SUCCESS_COOLDOWN_MILLIS = 120_000L
+        private const val ORDER_DETAIL_SUPPRESSED_COOLDOWN_MILLIS = 300_000L
         private const val DIAG_DEBUG_COOLDOWN_MILLIS = 5_000L
         internal const val PENDING_DIAG_AUTO_FLUSH_DELAY_MS = 2_500L
         internal const val ACTIVE_WINDOW_IDLE_RESET_MS = 12_000L

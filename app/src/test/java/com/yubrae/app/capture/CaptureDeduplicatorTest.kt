@@ -24,6 +24,7 @@ import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -1686,5 +1687,244 @@ class CaptureDeduplicatorTest {
         )!!
         val tagsEqualTie = TagTextCodec.parse(mergeEqualTie.mergedRequest.tags)
         assertEquals(listOf("拼多多", "日用", "优惠"), tagsEqualTie)
+    }
+
+    @Test
+    fun matchesSamePackageOrderDetailAndChecksStrongEcommerceAssociationBoundaries() = runTest {
+        DefaultSeedData.ensurePresetCategories(categoryDao)
+        val categoriesById = categoryDao.getAll().associateBy { it.id }
+        val accountsById = accountDao.getAll().associateBy { it.id }
+        val wechatWallet = accountDao.getByName("微信零钱")!!
+        val alipayWallet = accountDao.getByName("支付宝")!!
+        val cmbCard = accountDao.getByName("招商信用卡6688")!!
+        val dailyShopping = categoryDao.findByNameAndType("日用购物", TransactionType.EXPENSE)!!
+        val deduplicator = CaptureDeduplicator()
+        val baseTime = 1_733_100_000_000L
+
+        // 1. 金额容差：< 1.00 元精确匹配，>= 1.00 元允许 <= 0.01 元误差
+        assertTrue(deduplicator.isSameCurrencyAmountClose(9_900L, 9_900L))
+        assertFalse(deduplicator.isSameCurrencyAmountClose(9_900L, 9_800L))
+        assertTrue(deduplicator.isSameCurrencyAmountClose(264_900L, 265_000L))
+        assertFalse(deduplicator.isSameCurrencyAmountClose(264_900L, 265_100L))
+
+        // 2. 同包名 SCREEN_CHECKOUT_CONFIRMED / SCREEN_PAY_SUCCESS / SCREEN_ORDER_DETAIL 与再次打开 SCREEN_ORDER_DETAIL 匹配
+        val checkoutTx = TransactionEntity(
+            id = 901L,
+            type = TransactionType.EXPENSE,
+            timestamp = baseTime,
+            origAmountMicros = MoneyAmount.parseToMicros("26.49")!!,
+            origCurrency = "CNY",
+            accountId = alipayWallet.id,
+            accountAmountMicros = MoneyAmount.parseToMicros("26.49")!!,
+            accountCurrency = "CNY",
+            categoryId = dailyShopping.id,
+            merchant = "南极人家纺旗舰店",
+            note = "纯棉四件套",
+            tags = "拼多多",
+            sourceType = CaptureChannel.SCREEN,
+            status = TransactionStatus.PENDING
+        )
+        val checkoutLog = RawCaptureLogEntity(
+            id = 901L,
+            channel = CaptureChannel.SCREEN,
+            sourcePackage = "com.xunmeng.pinduoduo",
+            title = "拼多多订单详情页",
+            content = "确认收银台支付",
+            capturedAt = baseTime,
+            parseStatus = ParseStatus.MATCHED_LOCAL,
+            parserUsed = "SCREEN_CHECKOUT_CONFIRMED",
+            linkedTransactionId = checkoutTx.id
+        )
+        val reopenOrderDraft = ParsedBillDraft(
+            type = TransactionType.EXPENSE,
+            origAmountMicros = MoneyAmount.parseToMicros("26.49")!!,
+            origCurrency = "CNY",
+            accountId = wechatWallet.id,
+            categoryId = dailyShopping.id,
+            categoryName = dailyShopping.name,
+            merchant = "南极人家纺旗舰店",
+            note = "纯棉四件套 · 待收货",
+            timestamp = baseTime + 1_200_000L, // 20 分钟后
+            parserUsed = "SCREEN_ORDER_DETAIL",
+            tags = "拼多多"
+        )
+        val samePackageMatch = deduplicator.findMatchAndMerge(
+            incomingDraft = reopenOrderDraft,
+            incomingChannel = CaptureChannel.SCREEN,
+            incomingSourcePackage = "com.xunmeng.pinduoduo",
+            incomingRawText = "订单详情\n待收货\n南极人家纺旗舰店\n实付款 ¥26.49",
+            recentTransactions = listOf(checkoutTx),
+            recentLogsByTxId = mapOf(checkoutTx.id to checkoutLog),
+            accountsById = accountsById,
+            categoriesById = categoriesById,
+            customWindowMillis = 1_800_000L,
+            allowPlatformShellMerge = true
+        )
+        assertNotNull(samePackageMatch)
+        assertEquals(checkoutTx.id, samePackageMatch!!.existingTransaction.id)
+        assertEquals(alipayWallet.id, samePackageMatch.mergedRequest.accountId)
+
+        // 3. hasStrongEcommerceOrderAssociation 正例：平台壳商户（拼多多平台商户/北京京东世纪信息/网银在线/三快在线/拉扎斯）关联成立
+        for ((shellMerchant, pkg, tag) in listOf(
+            Triple("拼多多平台商户", "com.xunmeng.pinduoduo", "拼多多"),
+            Triple("北京京东世纪信息", "com.jingdong.app.mall", "京东"),
+            Triple("网银在线", "com.jingdong.app.mall", "京东"),
+            Triple("三快在线", "com.sankuai.meituan", "美团"),
+            Triple("拉扎斯", "me.ele", "饿了么")
+        )) {
+            val shellTx = checkoutTx.copy(
+                id = 910L,
+                merchant = shellMerchant,
+                note = "第三方支付通知",
+                tags = "",
+                sourceType = CaptureChannel.NOTIFICATION
+            )
+            val shellLog = checkoutLog.copy(
+                id = 910L,
+                channel = CaptureChannel.NOTIFICATION,
+                sourcePackage = "com.eg.android.alipaygphone",
+                parserUsed = "LOCAL_RULE",
+                linkedTransactionId = shellTx.id
+            )
+            val incomingStoreDraft = reopenOrderDraft.copy(
+                merchant = "测试严选旗舰店",
+                note = "测试商品一箱",
+                tags = tag
+            )
+            assertTrue(
+                "Expected strong association for shell merchant '$shellMerchant' on $pkg",
+                deduplicator.hasStrongEcommerceOrderAssociation(
+                    existing = shellTx,
+                    existingLog = shellLog,
+                    incomingDraft = incomingStoreDraft,
+                    sourcePackage = pkg,
+                    incomingRawText = "订单详情\n测试严选旗舰店\n¥26.49"
+                )
+            )
+        }
+
+        // 4. hasStrongEcommerceOrderAssociation 正例：备注包含具体店铺名或 >=3 字商品名
+        val noteMatchedTx = checkoutTx.copy(
+            id = 911L,
+            merchant = "支付宝",
+            note = "给家里买了索尼降噪耳机",
+            tags = "",
+            sourceType = CaptureChannel.MANUAL
+        )
+        assertTrue(
+            deduplicator.hasStrongEcommerceOrderAssociation(
+                existing = noteMatchedTx,
+                existingLog = null,
+                incomingDraft = reopenOrderDraft.copy(
+                    merchant = "Sony官方旗舰店",
+                    note = "索尼降噪耳机 WH-1000XM5",
+                    tags = "淘宝"
+                ),
+                sourcePackage = "com.taobao.taobao",
+                incomingRawText = ""
+            )
+        )
+
+        // 5. hasStrongEcommerceOrderAssociation 反例：无平台标签的泛化银行短信严禁强行关联
+        val taglessBankSmsTx = checkoutTx.copy(
+            id = 912L,
+            merchant = "招商银行",
+            note = "【招商银行】您尾号6688信用卡消费人民币26.49元",
+            tags = "",
+            accountId = cmbCard.id,
+            sourceType = CaptureChannel.SMS
+        )
+        val bankSmsLog = checkoutLog.copy(
+            id = 912L,
+            channel = CaptureChannel.SMS,
+            sourcePackage = "95555",
+            parserUsed = "LOCAL_RULE",
+            linkedTransactionId = taglessBankSmsTx.id
+        )
+        assertFalse(
+            deduplicator.hasStrongEcommerceOrderAssociation(
+                existing = taglessBankSmsTx,
+                existingLog = bankSmsLog,
+                incomingDraft = reopenOrderDraft,
+                sourcePackage = "com.xunmeng.pinduoduo",
+                incomingRawText = "订单详情\n南极人家纺旗舰店\n实付款 ¥26.49"
+            )
+        )
+
+        // 6. hasStrongEcommerceOrderAssociation 反例：同平台两个明确不同的具体店铺（A旗舰店 vs B旗舰店）及不同单号均不关联
+        val distinctStoreTx = checkoutTx.copy(id = 913L, merchant = "小米官方旗舰店", note = "数据线", tags = "淘宝")
+        val distinctStoreLog = checkoutLog.copy(id = 913L, sourcePackage = "com.taobao.taobao", linkedTransactionId = distinctStoreTx.id)
+        assertFalse(
+            deduplicator.hasStrongEcommerceOrderAssociation(
+                existing = distinctStoreTx,
+                existingLog = distinctStoreLog,
+                incomingDraft = reopenOrderDraft.copy(merchant = "南极人家纺旗舰店", note = "四件套", tags = "淘宝"),
+                sourcePackage = "com.taobao.taobao",
+                incomingRawText = ""
+            )
+        )
+
+        val orderNoTx = checkoutTx.copy(id = 914L, note = "纯棉四件套 | 单号:PDD11111111")
+        assertFalse(
+            deduplicator.hasStrongEcommerceOrderAssociation(
+                existing = orderNoTx,
+                existingLog = checkoutLog.copy(id = 914L, linkedTransactionId = orderNoTx.id),
+                incomingDraft = reopenOrderDraft.copy(externalOrderNo = "PDD22222222"),
+                sourcePackage = "com.xunmeng.pinduoduo",
+                incomingRawText = ""
+            )
+        )
+    }
+
+    @Test
+    fun deduplicatesOrderDetailAgainstBankTxNoteOrderNoFallbackWhenLogsAreEmpty() = runTest {
+        val orchestrator = buildOrchestrator()
+        val alipayWallet = accountDao.getByName("支付宝")!!
+        val dailyShopping = categoryDao.findByNameAndType("日用购物", TransactionType.EXPENSE)!!
+        val baseTime = 1_733_200_000_000L
+        val orderNo = "TB2026120188997766"
+
+        // 仅在 transactions 表写入含 单号:xxx 的存量交易，raw_capture_logs 保持为空
+        val existingTxId = transactionDao.insert(
+            TransactionEntity(
+                type = TransactionType.EXPENSE,
+                timestamp = baseTime - 5L * 86_400_000L,
+                origAmountMicros = MoneyAmount.parseToMicros("88.00")!!,
+                origCurrency = "CNY",
+                accountId = alipayWallet.id,
+                accountAmountMicros = MoneyAmount.parseToMicros("88.00")!!,
+                accountCurrency = "CNY",
+                categoryId = dailyShopping.id,
+                merchant = "淘宝旗舰店",
+                note = "机械键盘 | 单号:$orderNo",
+                tags = "淘宝",
+                sourceType = CaptureChannel.IMPORT,
+                status = TransactionStatus.CONFIRMED
+            )
+        )
+        assertEquals(0, rawLogDao.getAll().size)
+
+        val screenParser = ScreenBillParser()
+        val snap = ScreenSnapshot(
+            packageName = "com.taobao.taobao",
+            className = "com.taobao.order.detail.OrderDetailActivity",
+            texts = listOf(
+                "订单详情",
+                "卖家已发货",
+                "淘宝旗舰店 >",
+                "机械键盘",
+                "实付款 ¥88.00",
+                "订单编号：$orderNo"
+            ),
+            capturedAtMillis = baseTime
+        )
+        val outcome = screenParser.parse(snap, aliasDao.getEnabled(), accountDao.getAll(), categoryDao.getAll())
+        val result = orchestrator.handleScreenCapture(snap, outcome)
+
+        assertEquals(ParseStatus.MERGED_DEDUP, result.status)
+        assertTrue(result.mergedIntoExisting)
+        assertEquals(existingTxId, result.transactionId)
+        assertEquals(1, transactionDao.getAll().size)
+        assertEquals(0, promptTriggerCount)
     }
 }

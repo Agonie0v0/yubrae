@@ -28,7 +28,9 @@ data class ScreenParseOutcome(
     val dedupFingerprint: String = "",
     val summaryText: String = "",
     val shouldFallbackToLlm: Boolean = false,
-    val ignoredReason: String = ""
+    val ignoredReason: String = "",
+    val hasExplicitTimestamp: Boolean = false,
+    val isPostFulfillmentReview: Boolean = false
 )
 
 /**

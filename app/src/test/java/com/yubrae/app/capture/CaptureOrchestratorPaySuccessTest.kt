@@ -6,6 +6,7 @@ import com.yubrae.app.capture.screen.ScreenPageKind
 import com.yubrae.app.capture.screen.ScreenParseOutcome
 import com.yubrae.app.capture.screen.ScreenSnapshot
 import com.yubrae.app.capture.screen.ScreenTextNode
+import com.yubrae.app.core.contract.CaptureInput
 import com.yubrae.app.core.contract.ParsedBillDraft
 import com.yubrae.app.core.model.MoneyAmount
 import com.yubrae.app.data.db.AccountAliasEntity
@@ -2317,5 +2318,473 @@ class CaptureOrchestratorPaySuccessTest {
             mergedTags.count { it in LocalRuleParser.SHOPPING_PLATFORM_TAGS }
         )
         assertTrue("Original platform 拼多多 should win over conflicting 淘宝: $mergedTags", mergedTags.contains("拼多多"))
+    }
+
+    @Test
+    fun deduplicatesPinduoduoOrderDetailWithinHoursAfterAlipayNotificationAndEnrichesSilently() = runTest {
+        val orchestrator = buildOrchestrator()
+        val testZone = ZoneId.of("Asia/Shanghai")
+        val screenParser = ScreenBillParser(zoneId = testZone)
+        val baseTime = LocalDateTime.of(2026, 12, 1, 14, 0, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+
+        // 1. 4 小时前通过支付宝通知记录「拼多多平台商户 ¥26.49」
+        val notifResult = orchestrator.handleIncomingCapture(
+            CaptureInput(
+                channel = CaptureChannel.NOTIFICATION,
+                sourcePackage = "com.eg.android.AlipayGphone",
+                title = "支付宝",
+                content = "你向拼多多平台商户付款26.49元",
+                timestamp = baseTime
+            )
+        )
+        assertEquals(ParseStatus.MATCHED_LOCAL, notifResult.status)
+        assertEquals(1, promptTriggerCount)
+        val initialTx = transactionDao.getById(notifResult.transactionId!!)!!
+        assertEquals("拼多多平台商户", initialTx.merchant)
+
+        // 2. 4 小时后打开拼多多订单详情（无显式时间、无单号、卖家已发货）-> MERGED_DEDUP、0 新弹窗、静默补全店铺与商品
+        val pddSnap = ScreenSnapshot(
+            packageName = "com.xunmeng.pinduoduo",
+            className = "com.xunmeng.pinduoduo.activity.NewPageActivity",
+            texts = listOf(
+                "订单详情",
+                "卖家已发货",
+                "洁柔官方旗舰店 >",
+                "洁柔抽纸整箱装 24包",
+                "实付款 ¥26.49"
+            ),
+            capturedAtMillis = baseTime + 4L * 3_600_000L
+        )
+        val pddOutcome = screenParser.parse(pddSnap, aliasDao.getEnabled(), accountDao.getAll(), categoryDao.getAll())
+        assertEquals(ScreenPageKind.ORDER_DETAIL, pddOutcome.pageKind)
+        assertFalse(pddOutcome.hasExplicitTimestamp)
+        assertTrue(pddOutcome.isPostFulfillmentReview)
+
+        val mergeResult = orchestrator.handleScreenCapture(pddSnap, pddOutcome)
+        assertEquals(ParseStatus.MERGED_DEDUP, mergeResult.status)
+        assertTrue(mergeResult.mergedIntoExisting)
+        assertEquals(notifResult.transactionId, mergeResult.transactionId)
+        assertEquals(1, promptTriggerCount)
+        assertEquals(1, transactionDao.getAll().size)
+
+        val enrichedTx = transactionDao.getById(notifResult.transactionId!!)!!
+        assertEquals("洁柔官方旗舰店", enrichedTx.merchant)
+        assertTrue("Expected goods summary in note, got: ${enrichedTx.note}", enrichedTx.note.contains("洁柔抽纸整箱装"))
+        assertEquals(baseTime, enrichedTx.timestamp)
+
+        // 3. 同样验证「买家已付款」且无显式时间无单号在 6 小时后打开 -> 同样 MERGED_DEDUP 补全店铺与商品
+        val notif2 = orchestrator.handleIncomingCapture(
+            CaptureInput(
+                channel = CaptureChannel.NOTIFICATION,
+                sourcePackage = "com.eg.android.AlipayGphone",
+                title = "支付宝",
+                content = "你向拼多多平台商户付款39.90元",
+                timestamp = baseTime + 60_000L
+            )
+        )
+        assertEquals(ParseStatus.MATCHED_LOCAL, notif2.status)
+        assertEquals(2, promptTriggerCount)
+
+        val pddPaidSnap = ScreenSnapshot(
+            packageName = "com.xunmeng.pinduoduo",
+            className = "com.xunmeng.pinduoduo.activity.NewPageActivity",
+            texts = listOf(
+                "订单详情",
+                "买家已付款",
+                "南极人家纺旗舰店 >",
+                "全棉枕套一对装",
+                "实付款 ¥39.90"
+            ),
+            capturedAtMillis = baseTime + 6L * 3_600_000L
+        )
+        val pddPaidOutcome = screenParser.parse(pddPaidSnap, aliasDao.getEnabled(), accountDao.getAll(), categoryDao.getAll())
+        assertEquals(ScreenPageKind.ORDER_DETAIL, pddPaidOutcome.pageKind)
+        assertFalse(pddPaidOutcome.hasExplicitTimestamp)
+        assertFalse(pddPaidOutcome.isPostFulfillmentReview)
+
+        val mergePaidResult = orchestrator.handleScreenCapture(pddPaidSnap, pddPaidOutcome)
+        assertEquals(ParseStatus.MERGED_DEDUP, mergePaidResult.status)
+        assertTrue(mergePaidResult.mergedIntoExisting)
+        assertEquals(notif2.transactionId, mergePaidResult.transactionId)
+        assertEquals(2, promptTriggerCount)
+        assertEquals(2, transactionDao.getAll().size)
+
+        val enrichedPaidTx = transactionDao.getById(notif2.transactionId!!)!!
+        assertEquals("南极人家纺旗舰店", enrichedPaidTx.merchant)
+        assertTrue("Expected goods summary in note, got: ${enrichedPaidTx.note}", enrichedPaidTx.note.contains("全棉枕套"))
+    }
+
+    @Test
+    fun deduplicatesTimelessTaobaoOrderDetailAgainstThreeDayOldRecordWithoutMutatingHistory() = runTest {
+        val orchestrator = buildOrchestrator()
+        val testZone = ZoneId.of("Asia/Shanghai")
+        val screenParser = ScreenBillParser(zoneId = testZone)
+        val alipayWallet = accountDao.getByName("支付宝")!!
+        val dailyShopping = categoryDao.findByNameAndType("日用购物", TransactionType.EXPENSE)!!
+
+        val threeDaysAgo = LocalDateTime.of(2026, 11, 28, 15, 20, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val nowMillis = LocalDateTime.of(2026, 12, 1, 18, 0, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+
+        val oldTxId = transactionDao.insert(
+            TransactionEntity(
+                type = TransactionType.EXPENSE,
+                timestamp = threeDaysAgo,
+                origAmountMicros = MoneyAmount.parseToMicros("79.90")!!,
+                origCurrency = "CNY",
+                accountId = alipayWallet.id,
+                accountAmountMicros = MoneyAmount.parseToMicros("79.90")!!,
+                accountCurrency = "CNY",
+                categoryId = dailyShopping.id,
+                merchant = "淘宝",
+                note = "旧淘宝账单原备注",
+                tags = "淘宝",
+                sourceType = CaptureChannel.NOTIFICATION,
+                status = TransactionStatus.CONFIRMED
+            )
+        )
+
+        val taobaoSnap = ScreenSnapshot(
+            packageName = "com.taobao.taobao",
+            className = "com.taobao.order.detail.OrderDetailActivity",
+            texts = listOf(
+                "订单详情",
+                "待收货",
+                "三只松鼠官方旗舰店 >",
+                "每日坚果大礼包 750g",
+                "实付款 ¥79.90"
+            ),
+            capturedAtMillis = nowMillis
+        )
+        val outcome = screenParser.parse(taobaoSnap, aliasDao.getEnabled(), accountDao.getAll(), categoryDao.getAll())
+        assertEquals(ScreenPageKind.ORDER_DETAIL, outcome.pageKind)
+        assertFalse(outcome.hasExplicitTimestamp)
+
+        val result = orchestrator.handleScreenCapture(taobaoSnap, outcome)
+        assertEquals(ParseStatus.MERGED_DEDUP, result.status)
+        assertTrue(result.mergedIntoExisting)
+        assertEquals(oldTxId, result.transactionId)
+        assertEquals(1, transactionDao.getAll().size)
+        assertEquals(0, promptTriggerCount)
+
+        // 超过 24 小时（3 天）历史交易的时间戳与内容必须保持原样
+        val preserved = transactionDao.getById(oldTxId)!!
+        assertEquals(threeDaysAgo, preserved.timestamp)
+        assertEquals("淘宝", preserved.merchant)
+        assertEquals("旧淘宝账单原备注", preserved.note)
+    }
+
+    @Test
+    fun deduplicatesSamePackageReopenedOrderDetailAfter20MinutesFromCheckoutOrOrderDetail() = runTest {
+        val orchestrator = buildOrchestrator()
+        val testZone = ZoneId.of("Asia/Shanghai")
+        val screenParser = ScreenBillParser(zoneId = testZone)
+        val tracker = CheckoutSessionTracker()
+        val accounts = accountDao.getAll()
+        val aliases = aliasDao.getEnabled()
+        val categories = categoryDao.getAll()
+
+        val baseTime = LocalDateTime.of(2026, 12, 1, 12, 0, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+
+        // 1. 先由 CheckoutSessionTracker (SCREEN_CHECKOUT_CONFIRMED) 落账
+        val stage0 = ScreenSnapshot(
+            packageName = "com.xunmeng.pinduoduo",
+            className = "com.xunmeng.pinduoduo.activity.ConfirmOrderActivity",
+            texts = listOf("确认订单", "良品铺子旗舰店 >", "芒果干组合装 x1", "实付 ¥35.80", "立即支付"),
+            capturedAtMillis = baseTime
+        )
+        tracker.recordCheckout(screenParser.extractPendingCheckout(stage0)!!)
+        val confirmSnap = ScreenSnapshot(
+            packageName = "com.xunmeng.pinduoduo",
+            className = "com.xunmeng.pinduoduo.pay.PaySuccessActivity",
+            texts = listOf("支付成功", "查看订单", "良品铺子旗舰店"),
+            capturedAtMillis = baseTime + 5_000L
+        )
+        val signal = screenParser.detectCheckoutCompletionSignal(confirmSnap)!!
+        val confirmedOutcome = tracker.consumeIfConfirmed(confirmSnap, signal, screenParser, aliases, accounts, categories)!!
+        assertEquals("SCREEN_CHECKOUT_CONFIRMED", confirmedOutcome.draft!!.parserUsed)
+
+        val r1 = orchestrator.handleScreenCapture(confirmSnap, confirmedOutcome)
+        assertEquals(ParseStatus.MATCHED_LOCAL, r1.status)
+        assertEquals(1, promptTriggerCount)
+        assertEquals(1, transactionDao.getAll().size)
+
+        // 2. 20 分钟后再次打开同一拼多多订单详情（无单号、待收货）-> MERGED_DEDUP、0 新弹窗
+        val reopenSnap = ScreenSnapshot(
+            packageName = "com.xunmeng.pinduoduo",
+            className = "com.xunmeng.pinduoduo.activity.NewPageActivity",
+            texts = listOf(
+                "订单详情",
+                "待收货",
+                "良品铺子旗舰店 >",
+                "芒果干组合装 x1",
+                "实付款 ¥35.80"
+            ),
+            capturedAtMillis = baseTime + 20L * 60_000L
+        )
+        val reopenOutcome = screenParser.parse(reopenSnap, aliases, accounts, categories)
+        assertEquals(ScreenPageKind.ORDER_DETAIL, reopenOutcome.pageKind)
+        assertTrue(reopenOutcome.isPostFulfillmentReview)
+
+        val r2 = orchestrator.handleScreenCapture(reopenSnap, reopenOutcome)
+        assertEquals(ParseStatus.MERGED_DEDUP, r2.status)
+        assertTrue(r2.mergedIntoExisting)
+        assertEquals(r1.transactionId, r2.transactionId)
+        assertEquals(1, promptTriggerCount)
+        assertEquals(1, transactionDao.getAll().size)
+    }
+
+    @Test
+    fun ignoresUnmatchedSplitSubOrderLogisticsReviewAndHistoricalOrderDetailWithoutCreatingOrPrompting() = runTest {
+        val orchestrator = buildOrchestrator()
+        val testZone = ZoneId.of("Asia/Shanghai")
+        val screenParser = ScreenBillParser(zoneId = testZone)
+        val alipayWallet = accountDao.getByName("支付宝")!!
+        val dailyShopping = categoryDao.findByNameAndType("日用购物", TransactionType.EXPENSE)!!
+
+        val nowMillis = LocalDateTime.of(2026, 12, 1, 18, 0, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+
+        // 1. 数据库已存在合并付款原单 ¥150.00
+        transactionDao.insert(
+            TransactionEntity(
+                type = TransactionType.EXPENSE,
+                timestamp = nowMillis - 3_600_000L,
+                origAmountMicros = MoneyAmount.parseToMicros("150.00")!!,
+                origCurrency = "CNY",
+                accountId = alipayWallet.id,
+                accountAmountMicros = MoneyAmount.parseToMicros("150.00")!!,
+                accountCurrency = "CNY",
+                categoryId = dailyShopping.id,
+                merchant = "淘宝",
+                tags = "淘宝",
+                sourceType = CaptureChannel.NOTIFICATION,
+                status = TransactionStatus.CONFIRMED
+            )
+        )
+
+        // 2. 打开合并付款拆单子单 ¥68.00（卖家已发货 / 待收货 / 已签收 / 已完成）-> 均返回 IGNORED、0 新建、0 弹窗
+        for (statusText in listOf("卖家已发货", "待收货", "已签收", "已完成")) {
+            val splitSnap = ScreenSnapshot(
+                packageName = "com.taobao.taobao",
+                className = "com.taobao.order.detail.OrderDetailActivity",
+                texts = listOf(
+                    "订单详情",
+                    statusText,
+                    "品牌服饰旗舰店 >",
+                    "纯棉卫衣",
+                    "实付款 ¥68.00"
+                ),
+                capturedAtMillis = nowMillis + 60_000L
+            )
+            val outcome = screenParser.parse(splitSnap, aliasDao.getEnabled(), accountDao.getAll(), categoryDao.getAll())
+            assertEquals(ScreenPageKind.ORDER_DETAIL, outcome.pageKind)
+            assertTrue("Expected isPostFulfillmentReview=true for '$statusText'", outcome.isPostFulfillmentReview)
+
+            val res = orchestrator.handleScreenCapture(splitSnap, outcome)
+            assertEquals(ParseStatus.IGNORED, res.status)
+            assertNull(res.transactionId)
+            assertFalse(res.mergedIntoExisting)
+        }
+
+        // 3. 显式下单时间为 2 小时前（无同金额旧单）-> IGNORED、0 新建、0 弹窗
+        val oldTimeSnap = ScreenSnapshot(
+            packageName = "com.jingdong.app.mall",
+            className = "com.jd.order.OrderDetailActivity",
+            texts = listOf(
+                "订单详情",
+                "买家已付款",
+                "罗技官方旗舰店 >",
+                "无线鼠标",
+                "下单时间", "2026-12-01 16:00:00",
+                "实付款 ¥199.00"
+            ),
+            capturedAtMillis = nowMillis
+        )
+        val oldOutcome = screenParser.parse(oldTimeSnap, aliasDao.getEnabled(), accountDao.getAll(), categoryDao.getAll())
+        assertEquals(ScreenPageKind.ORDER_DETAIL, oldOutcome.pageKind)
+        assertTrue(oldOutcome.hasExplicitTimestamp)
+        assertTrue(oldOutcome.isPostFulfillmentReview)
+
+        val oldRes = orchestrator.handleScreenCapture(oldTimeSnap, oldOutcome)
+        assertEquals(ParseStatus.IGNORED, oldRes.status)
+        assertNull(oldRes.transactionId)
+        assertEquals(1, transactionDao.getAll().size)
+        assertEquals(0, promptTriggerCount)
+    }
+
+    @Test
+    fun allowsNextDayCheckoutSessionPurchaseAtSameStoreAndPriceAndDistinctOrderNosAndIgnoresTaglessBankSms() = runTest {
+        val orchestrator = buildOrchestrator()
+        val testZone = ZoneId.of("Asia/Shanghai")
+        val screenParser = ScreenBillParser(zoneId = testZone)
+        val tracker = CheckoutSessionTracker()
+        val accounts = accountDao.getAll()
+        val aliases = aliasDao.getEnabled()
+        val categories = categoryDao.getAll()
+        val cmbCard = accountDao.getByName("招商信用卡6688")!!
+
+        val day1Time = LocalDateTime.of(2026, 12, 1, 9, 0, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val day2Time = LocalDateTime.of(2026, 12, 2, 9, 5, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+
+        // 1. 第一天经过 CheckoutSessionTracker 购买 ¥12.98 饮品
+        val stage0Day1 = ScreenSnapshot(
+            packageName = "com.taobao.taobao",
+            className = "com.taobao.order.ConfirmOrderActivity",
+            texts = listOf("淘宝闪购", "确认订单", "瑞幸咖啡(观音桥店) >", "生椰拿铁 x1", "实付 ¥12.98", "提交订单"),
+            capturedAtMillis = day1Time
+        )
+        tracker.recordCheckout(screenParser.extractPendingCheckout(stage0Day1)!!)
+        val confirmDay1 = ScreenSnapshot(
+            packageName = "com.taobao.taobao",
+            className = "com.taobao.pay.PaySuccessActivity",
+            texts = listOf("支付成功", "查看订单", "返回首页"),
+            capturedAtMillis = day1Time + 6_000L
+        )
+        val outDay1 = tracker.consumeIfConfirmed(
+            confirmDay1,
+            screenParser.detectCheckoutCompletionSignal(confirmDay1)!!,
+            screenParser, aliases, accounts, categories
+        )!!
+        val rDay1 = orchestrator.handleScreenCapture(confirmDay1, outDay1)
+        assertEquals(ParseStatus.MATCHED_LOCAL, rDay1.status)
+        assertEquals(1, promptTriggerCount)
+
+        // 2. 次日经过 CheckoutSessionTracker 购买同店同价 ¥12.98 -> 正常记为第 2 笔并弹窗，绝不误吞
+        val stage0Day2 = stage0Day1.copy(capturedAtMillis = day2Time)
+        tracker.recordCheckout(screenParser.extractPendingCheckout(stage0Day2)!!)
+        val confirmDay2 = confirmDay1.copy(capturedAtMillis = day2Time + 6_000L)
+        val outDay2 = tracker.consumeIfConfirmed(
+            confirmDay2,
+            screenParser.detectCheckoutCompletionSignal(confirmDay2)!!,
+            screenParser, aliases, accounts, categories
+        )!!
+        val rDay2 = orchestrator.handleScreenCapture(confirmDay2, outDay2)
+        assertEquals(ParseStatus.MATCHED_LOCAL, rDay2.status)
+        assertFalse(rDay2.mergedIntoExisting)
+        assertNotEquals(rDay1.transactionId, rDay2.transactionId)
+        assertEquals(2, promptTriggerCount)
+        assertEquals(2, transactionDao.getAll().size)
+
+        // 3. 同平台不同订单号的新单（¥49.90）不误合并
+        val order1Snap = ScreenSnapshot(
+            packageName = "com.xunmeng.pinduoduo",
+            className = "com.xunmeng.pinduoduo.activity.NewPageActivity",
+            texts = listOf("订单详情", "买家已付款", "严选好物旗舰店 >", "收纳箱 x1", "实付款 ¥49.90", "订单编号：PDD202612020001"),
+            capturedAtMillis = day2Time + 60_000L
+        )
+        val rOrder1 = orchestrator.handleScreenCapture(
+            order1Snap,
+            screenParser.parse(order1Snap, aliases, accounts, categories)
+        )
+        assertEquals(ParseStatus.MATCHED_LOCAL, rOrder1.status)
+        val order2Snap = order1Snap.copy(
+            texts = listOf("订单详情", "买家已付款", "严选好物旗舰店 >", "收纳箱 x1", "实付款 ¥49.90", "订单编号：PDD202612020002"),
+            capturedAtMillis = day2Time + 120_000L
+        )
+        val rOrder2 = orchestrator.handleScreenCapture(
+            order2Snap,
+            screenParser.parse(order2Snap, aliases, accounts, categories)
+        )
+        assertEquals(ParseStatus.MATCHED_LOCAL, rOrder2.status)
+        assertFalse(rOrder2.mergedIntoExisting)
+        assertNotEquals(rOrder1.transactionId, rOrder2.transactionId)
+        assertEquals(4, transactionDao.getAll().size)
+
+        // 4. 无任何平台标签的泛化银行短信（4 小时前 ¥66.60）不误吞刚下单的无单号拼多多新单
+        val bankSmsRes = orchestrator.handleIncomingCapture(
+            CaptureInput(
+                channel = CaptureChannel.SMS,
+                sourcePackage = "95555",
+                title = "短信 (95555)",
+                content = "【招商银行】您尾号6688信用卡消费人民币66.60元",
+                timestamp = day2Time - 4L * 3_600_000L
+            )
+        )
+        assertEquals(ParseStatus.MATCHED_LOCAL, bankSmsRes.status)
+        assertEquals(cmbCard.id, transactionDao.getById(bankSmsRes.transactionId!!)!!.accountId)
+
+        val freshPddNoOrderSnap = ScreenSnapshot(
+            packageName = "com.xunmeng.pinduoduo",
+            className = "com.xunmeng.pinduoduo.activity.NewPageActivity",
+            texts = listOf("订单详情", "买家已付款", "家居精选旗舰店 >", "乳胶枕 x1", "实付款 ¥66.60"),
+            capturedAtMillis = day2Time + 300_000L
+        )
+        val rFreshPdd = orchestrator.handleScreenCapture(
+            freshPddNoOrderSnap,
+            screenParser.parse(freshPddNoOrderSnap, aliases, accounts, categories)
+        )
+        assertEquals(ParseStatus.MATCHED_LOCAL, rFreshPdd.status)
+        assertFalse(rFreshPdd.mergedIntoExisting)
+        assertNotEquals(bankSmsRes.transactionId, rFreshPdd.transactionId)
+        assertEquals(6, transactionDao.getAll().size)
+    }
+
+    @Test
+    fun deduplicatesExplicitTimestampOrderDetailWithin30MinutesAgainstHistoricalTransaction() = runTest {
+        val orchestrator = buildOrchestrator()
+        val testZone = ZoneId.of("Asia/Shanghai")
+        val screenParser = ScreenBillParser(zoneId = testZone)
+        val alipayWallet = accountDao.getByName("支付宝")!!
+        val dailyShopping = categoryDao.findByNameAndType("日用购物", TransactionType.EXPENSE)!!
+
+        val orderPlacedTime = LocalDateTime.of(2026, 11, 25, 14, 20, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val paidTime = orderPlacedTime + 12L * 60_000L // 相差 12 分钟（在 ±30 分钟内）
+        val nowMillis = LocalDateTime.of(2026, 12, 1, 18, 0, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+
+        val histTxId = transactionDao.insert(
+            TransactionEntity(
+                type = TransactionType.EXPENSE,
+                timestamp = paidTime,
+                origAmountMicros = MoneyAmount.parseToMicros("58.80")!!,
+                origCurrency = "CNY",
+                accountId = alipayWallet.id,
+                accountAmountMicros = MoneyAmount.parseToMicros("58.80")!!,
+                accountCurrency = "CNY",
+                categoryId = dailyShopping.id,
+                merchant = "淘宝",
+                note = "支付宝付款58.80元",
+                tags = "淘宝",
+                sourceType = CaptureChannel.NOTIFICATION,
+                status = TransactionStatus.CONFIRMED
+            )
+        )
+
+        val snap = ScreenSnapshot(
+            packageName = "com.taobao.taobao",
+            className = "com.taobao.order.detail.OrderDetailActivity",
+            texts = listOf(
+                "订单详情",
+                "已签收",
+                "图灵图书旗舰店 >",
+                "深入理解Kotlin协程",
+                "下单时间", "2026-11-25 14:20:00",
+                "实付款 ¥58.80"
+            ),
+            capturedAtMillis = nowMillis
+        )
+        val outcome = screenParser.parse(snap, aliasDao.getEnabled(), accountDao.getAll(), categoryDao.getAll())
+        assertEquals(ScreenPageKind.ORDER_DETAIL, outcome.pageKind)
+        assertTrue(outcome.hasExplicitTimestamp)
+        assertTrue(outcome.isPostFulfillmentReview)
+
+        val res = orchestrator.handleScreenCapture(snap, outcome)
+        assertEquals(ParseStatus.MERGED_DEDUP, res.status)
+        assertTrue(res.mergedIntoExisting)
+        assertEquals(histTxId, res.transactionId)
+        assertEquals(1, transactionDao.getAll().size)
+        assertEquals(0, promptTriggerCount)
+
+        val merged = transactionDao.getById(histTxId)!!
+        assertEquals("图灵图书旗舰店", merged.merchant)
+        assertTrue(merged.note.contains("深入理解Kotlin协程"))
+        assertTrue(merged.timestamp <= paidTime)
     }
 }
