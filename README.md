@@ -39,25 +39,25 @@
 ├── ios/                       # iOS 端 SwiftUI 源码、XcodeGen 配置 (project.yml) 与单元测试
 ├── rules/                     # 云端热更新规则清单 (manifest.json) 与规则包 (rules.zip)
 ├── scripts/                   # 本地开发自动构建/重启脚本 (dev-run.ps1) 与规则打包脚本 (pack-rules.ps1)
-└── .github/workflows/         # 双端 CI 测试与自动发版工作流 (android-build.yml)
+└── .github/workflows/         # CI 测试与自动发版工作流 (android-build.yml，默认仅构建 Android，可按需开启 iOS)
 ```
 
-## 自动构建与双端发版
+## 自动构建与发版
 
-每次推送至 `main`（修改仅限 `rules/**` 时自动跳过）、发起 `pull_request` 或手动触发，都会运行单一 GitHub Actions 工作流（[android-build.yml](.github/workflows/android-build.yml) — `Yubrae Release CI (Android + iOS)`）：
+每次推送至 `main`（修改仅限 `rules/**` 时自动跳过）、发起 `pull_request` 或手动触发，都会运行单一 GitHub Actions 工作流（[android-build.yml](.github/workflows/android-build.yml) — `Yubrae Release CI (Android Default, Optional iOS)`）。工作流**默认仅构建并发布 Android 端**；仅当在 `workflow_dispatch` 将 `build_ios` 设为 `true` 或 commit message 包含 `[build ios]` 时，才会同步测试、构建并发布 iOS 端：
 
 1. **Meta Job (`Detect Release Metadata`)**：
-   - 校验 `app/build.gradle.kts` 的 `versionName` 与 `ios/project.yml` 的 `MARKETING_VERSION` 一致性。
-   - 推送至 `main` 时（提交信息不含 `[skip release]`）：若代码基线版本号高于远端最高 `v*` 标签则使用该基线版本，否则自动递增版本号并触发双端发版；PR、非 `main` 分支或包含 `[skip release]` 的提交仅执行测试与构建校验。
+   - 根据 `workflow_dispatch` 的 `build_ios` 输入与提交信息 `[build ios]` 标记解析 `build_ios`（默认 `false`）。
+   - 校验 `app/build.gradle.kts` 的 `versionName`（仅当 `build_ios=true` 时同步校验 `ios/project.yml` 的 `MARKETING_VERSION` 一致性）。
+   - 推送至 `main` 时（提交信息不含 `[skip release]`）：若代码基线版本号高于远端最高 `v*` 标签则使用该基线版本，否则自动递增版本号并触发发版；PR、非 `main` 分支或包含 `[skip release]` 的提交仅执行测试与构建校验。
 2. **Android Job (`ubuntu-latest`)**：
    - 发版时自动注入目标版本号，运行全部 JVM 单元测试（`testDebugUnitTest`）并上传测试报告。
    - 构建正式 Release APK（`assembleRelease`）：触发发版时强制校验正式签名 Secrets 并产出 `yubrae-<tag>-release.apk`；日常校验若未配置签名密钥则构建未签名包以验证 R8 编译与打包。
-3. **iOS Job (`macos-latest`)**：
-   - 发版时自动注入目标版本号，通过 `xcodegen generate` 由 `ios/project.yml` 生成 `ios/Yubrae.xcodeproj`。
-   - 自动选择最新可用 iOS 16+ iPhone Simulator 运行 `YubraeTests` 单元测试。
-   - 构建真机 Release App 并打包为标准未签名 IPA（`yubrae-<tag>-ios-unsigned.ipa`，可通过 AltStore / SideStore / Sideloadly / 巨魔等工具自签安装）。
+3. **iOS Job (`macos-latest`，默认跳过，按需开启)**：
+   - 仅当 `build_ios=true`（即提交信息含 `[build ios]` 或手动 `workflow_dispatch` 传入 `build_ios=true`）时运行。
+   - 发版时自动注入目标版本号，通过 `xcodegen generate` 由 `ios/project.yml` 生成 `ios/Yubrae.xcodeproj`，在最新可用 iOS 16+ iPhone Simulator 运行 `YubraeTests`，并构建打包为未签名 IPA（`yubrae-<tag>-ios-unsigned.ipa`）。
 4. **Release Job（触发发版时自动执行）**：
-   - 合并双端产物并生成统一 `SHA256SUMS.txt`（包含 `yubrae-<tag>-release.apk` 与 `yubrae-<tag>-ios-unsigned.ipa`）。
+   - 默认仅收集并校验 `yubrae-<tag>-release.apk` 并生成 `SHA256SUMS.txt`；若本次启用了 `build_ios=true`，则同步合并并校验 `yubrae-<tag>-ios-unsigned.ipa`。
    - 自动创建 `v<version>` 标签、生成更新日志并发布 GitHub Release。
 
 > **仓库 Secrets 配置说明（`Settings -> Secrets and variables -> Actions`）**：
