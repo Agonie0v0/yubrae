@@ -1,4 +1,4 @@
-name: Yubrae Release CI (Android + iOS)
+name: Yubrae Release CI (Android Default, Optional iOS)
 
 on:
   push:
@@ -9,6 +9,11 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      build_ios:
+        description: "同时构建并发布 iOS 端（默认仅构建 Android）"
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -22,6 +27,7 @@ jobs:
     name: Detect Release Metadata
     runs-on: ubuntu-latest
     outputs:
+      build_ios: ${{ steps.resolve.outputs.build_ios }}
       should_release: ${{ steps.resolve.outputs.should_release }}
       release_tag: ${{ steps.resolve.outputs.release_tag }}
       artifact_tag: ${{ steps.resolve.outputs.artifact_tag }}
@@ -36,6 +42,8 @@ jobs:
 
       - name: Resolve version and release eligibility
         id: resolve
+        env:
+          INPUT_BUILD_IOS: ${{ inputs.build_ios || 'false' }}
         run: |
           python3 - <<'PY'
           import os
@@ -51,29 +59,6 @@ jobs:
               print(f"::error::{msg}", file=sys.stderr)
               sys.exit(1)
 
-          gradle_text = read_text("app/build.gradle.kts")
-          ios_text = read_text("ios/project.yml")
-
-          m_android_ver = re.search(r'^\s*versionName\s*=\s*"([^"]+)"', gradle_text, re.MULTILINE)
-          m_android_code = re.search(r'^\s*versionCode\s*=\s*(\d+)', gradle_text, re.MULTILINE)
-          m_ios_ver = re.search(r'^\s*MARKETING_VERSION:\s*"([^"]+)"', ios_text, re.MULTILINE)
-          m_ios_code = re.search(r'^\s*CURRENT_PROJECT_VERSION:\s*"?(\d+)"?', ios_text, re.MULTILINE)
-
-          android_ver = m_android_ver.group(1).strip() if m_android_ver else ""
-          ios_ver = m_ios_ver.group(1).strip() if m_ios_ver else ""
-          android_code = int(m_android_code.group(1)) if m_android_code else 0
-          ios_code = int(m_ios_code.group(1)) if m_ios_code else 0
-
-          if not android_ver or not ios_ver or android_code <= 0 or ios_code <= 0:
-              fail(
-                  f"Failed to parse version metadata: "
-                  f"android_ver={android_ver!r}, android_code={android_code}, "
-                  f"ios_ver={ios_ver!r}, ios_code={ios_code}"
-              )
-
-          if not re.fullmatch(r"\d+\.\d+\.\d+", android_ver):
-              fail(f"Android versionName must be three-part semver (X.Y.Z), got {android_ver!r}")
-
           event_name = os.environ.get("GITHUB_EVENT_NAME", "")
           github_ref = os.environ.get("GITHUB_REF", "")
           github_ref_name = os.environ.get("GITHUB_REF_NAME", "")
@@ -81,6 +66,41 @@ jobs:
           commit_msg = subprocess.check_output(
               ["git", "log", "-1", "--pretty=%B"], text=True
           ).strip()
+
+          input_build_ios = os.environ.get("INPUT_BUILD_IOS", "false").strip().lower() == "true"
+          commit_requests_ios = "[build ios]" in commit_msg.lower()
+          build_ios = (event_name == "workflow_dispatch" and input_build_ios) or commit_requests_ios
+          build_ios_str = "true" if build_ios else "false"
+
+          gradle_text = read_text("app/build.gradle.kts")
+          m_android_ver = re.search(r'^\s*versionName\s*=\s*"([^"]+)"', gradle_text, re.MULTILINE)
+          m_android_code = re.search(r'^\s*versionCode\s*=\s*(\d+)', gradle_text, re.MULTILINE)
+
+          android_ver = m_android_ver.group(1).strip() if m_android_ver else ""
+          android_code = int(m_android_code.group(1)) if m_android_code else 0
+
+          if not android_ver or android_code <= 0:
+              fail(
+                  f"Failed to parse Android version metadata: "
+                  f"android_ver={android_ver!r}, android_code={android_code}"
+              )
+
+          if not re.fullmatch(r"\d+\.\d+\.\d+", android_ver):
+              fail(f"Android versionName must be three-part semver (X.Y.Z), got {android_ver!r}")
+
+          ios_ver = ""
+          ios_code = 0
+          if build_ios:
+              ios_text = read_text("ios/project.yml")
+              m_ios_ver = re.search(r'^\s*MARKETING_VERSION:\s*"([^"]+)"', ios_text, re.MULTILINE)
+              m_ios_code = re.search(r'^\s*CURRENT_PROJECT_VERSION:\s*"?(\d+)"?', ios_text, re.MULTILINE)
+              ios_ver = m_ios_ver.group(1).strip() if m_ios_ver else ""
+              ios_code = int(m_ios_code.group(1)) if m_ios_code else 0
+              if not ios_ver or ios_code <= 0:
+                  fail(
+                      f"Failed to parse iOS version metadata: "
+                      f"ios_ver={ios_ver!r}, ios_code={ios_code}"
+                  )
 
           def write_outputs(outputs: dict[str, str]) -> None:
               out_path = os.environ.get("GITHUB_OUTPUT", "")
@@ -91,6 +111,7 @@ jobs:
               summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
               summary_lines = [
                   "### Release Metadata",
+                  f"- `build_ios`: `{outputs['build_ios']}`",
                   f"- `should_release`: `{outputs['should_release']}`",
                   f"- `target_version`: `{outputs['target_version']}`",
                   f"- `target_build_number`: `{outputs['target_build_number']}`",
@@ -107,8 +128,9 @@ jobs:
 
           if event_name == "pull_request":
               safe_pr = sanitize_ref(github_ref_name, "pr")
-              print(f"Pull request detected; artifact_tag=pr-{safe_pr}, release skipped.")
+              print(f"Pull request detected; artifact_tag=pr-{safe_pr}, build_ios={build_ios_str}, release skipped.")
               write_outputs({
+                  "build_ios": build_ios_str,
                   "should_release": "false",
                   "release_tag": "",
                   "artifact_tag": f"pr-{safe_pr}",
@@ -119,8 +141,9 @@ jobs:
 
           if github_ref != "refs/heads/main":
               safe_ref = sanitize_ref(github_ref_name, "manual")
-              print(f"Non-main ref ({github_ref or 'unknown'}); running CI verification only.")
+              print(f"Non-main ref ({github_ref or 'unknown'}); build_ios={build_ios_str}, running CI verification only.")
               write_outputs({
+                  "build_ios": build_ios_str,
                   "should_release": "false",
                   "release_tag": "",
                   "artifact_tag": safe_ref,
@@ -130,8 +153,9 @@ jobs:
               sys.exit(0)
 
           if event_name == "push" and "[skip release]" in commit_msg.lower():
-              print("Commit message contains [skip release]; running CI verification only.")
+              print(f"Commit message contains [skip release]; build_ios={build_ios_str}, running CI verification only.")
               write_outputs({
+                  "build_ios": build_ios_str,
                   "should_release": "false",
                   "release_tag": "",
                   "artifact_tag": "main",
@@ -140,7 +164,7 @@ jobs:
               })
               sys.exit(0)
 
-          if android_ver != ios_ver:
+          if build_ios and android_ver != ios_ver:
               fail(
                   f"Version mismatch for release baseline: "
                   f"Android versionName={android_ver}, iOS MARKETING_VERSION={ios_ver}."
@@ -183,7 +207,7 @@ jobs:
           if target_tuple[1] >= 1000 or target_tuple[2] >= 1000:
               fail(
                   f"Minor/patch component exceeds 999 in {target_tuple}; "
-                  f"please bump minor or major version manually in app/build.gradle.kts and ios/project.yml."
+                  f"please bump minor or major version manually in app/build.gradle.kts (and ios/project.yml if building iOS)."
               )
 
           calc_code = target_tuple[0] * 1_000_000 + target_tuple[1] * 1_000 + target_tuple[2]
@@ -191,8 +215,9 @@ jobs:
           target_version = f"{target_tuple[0]}.{target_tuple[1]}.{target_tuple[2]}"
           release_tag = f"v{target_version}"
 
-          print(f"Resolved target release {release_tag} (build {target_code}): {reason}")
+          print(f"Resolved target release {release_tag} (build {target_code}, build_ios={build_ios_str}): {reason}")
           write_outputs({
+              "build_ios": build_ios_str,
               "should_release": "true",
               "release_tag": release_tag,
               "artifact_tag": release_tag,
@@ -334,6 +359,7 @@ jobs:
     name: iOS Test & Release IPA
     runs-on: macos-latest
     needs: [meta]
+    if: needs.meta.outputs.build_ios == 'true'
 
     steps:
       - name: Checkout repository
@@ -482,10 +508,15 @@ jobs:
           retention-days: 30
 
   release:
-    name: Publish Dual-Platform GitHub Release
+    name: Publish GitHub Release
     runs-on: ubuntu-latest
     needs: [meta, android, ios]
-    if: needs.meta.outputs.should_release == 'true'
+    if: >-
+      always() &&
+      needs.meta.result == 'success' &&
+      needs.meta.outputs.should_release == 'true' &&
+      needs.android.result == 'success' &&
+      (needs.ios.result == 'success' || (needs.meta.outputs.build_ios != 'true' && needs.ios.result == 'skipped'))
 
     steps:
       - name: Download Android Release artifact
@@ -495,6 +526,7 @@ jobs:
           path: dist
 
       - name: Download iOS Release artifact
+        if: needs.meta.outputs.build_ios == 'true'
         uses: actions/download-artifact@v4
         with:
           name: yubrae-ios-release
@@ -503,18 +535,26 @@ jobs:
       - name: Verify release assets and generate SHA256SUMS.txt
         env:
           SAFE_TAG: ${{ needs.meta.outputs.release_tag }}
+          BUILD_IOS: ${{ needs.meta.outputs.build_ios }}
         run: |
           set -euo pipefail
           EXPECTED_APK="yubrae-${SAFE_TAG}-release.apk"
           EXPECTED_IPA="yubrae-${SAFE_TAG}-ios-unsigned.ipa"
 
           test -f "dist/${EXPECTED_APK}" || { echo "::error::Missing expected Android APK: ${EXPECTED_APK}"; ls -la dist/; exit 1; }
-          test -f "dist/${EXPECTED_IPA}" || { echo "::error::Missing expected iOS IPA: ${EXPECTED_IPA}"; ls -la dist/; exit 1; }
 
-          (
-            cd dist
-            sha256sum "${EXPECTED_APK}" "${EXPECTED_IPA}" > SHA256SUMS.txt
-          )
+          if [ "${BUILD_IOS}" = "true" ]; then
+            test -f "dist/${EXPECTED_IPA}" || { echo "::error::Missing expected iOS IPA: ${EXPECTED_IPA}"; ls -la dist/; exit 1; }
+            (
+              cd dist
+              sha256sum "${EXPECTED_APK}" "${EXPECTED_IPA}" > SHA256SUMS.txt
+            )
+          else
+            (
+              cd dist
+              sha256sum "${EXPECTED_APK}" > SHA256SUMS.txt
+            )
+          fi
           ls -lh dist/
           cat dist/SHA256SUMS.txt
 
