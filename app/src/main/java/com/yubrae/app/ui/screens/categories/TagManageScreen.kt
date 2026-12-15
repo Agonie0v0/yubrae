@@ -50,7 +50,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -475,22 +474,13 @@ private fun TagEditorDialog(
 ) {
     val isEditing = editing != null
     var name by remember(editing?.id) { mutableStateOf(editing?.name ?: "") }
-    var selectedGroup by remember(editing?.id) {
-        mutableStateOf(
-            if (editing != null) resolveTagManageDisplayGroup(editing) else "自定义"
-        )
-    }
-    var chosenIcon by remember(editing?.id) {
-        mutableStateOf(editing?.displayIcon().orEmpty())
-    }
-    val selectedIcon = remember(name, chosenIcon) {
-        chosenIcon.ifBlank {
-            if (name.isBlank()) "" else RecordUsageRanker.suggestTagStyle(name).first
-        }
-    }
-    var selectedColor by remember(editing?.id) {
-        mutableLongStateOf(editing?.colorHex ?: KairoIcons.selectableColorPalette.first())
-    }
+    var chosenGroup by remember(editing?.id) { mutableStateOf(editing?.let(::resolveTagManageDisplayGroup)) }
+    var chosenIcon by remember(editing?.id) { mutableStateOf(editing?.displayIcon().orEmpty()) }
+    var chosenColor by remember(editing?.id) { mutableStateOf(editing?.colorHex) }
+    val suggestedStyle = remember(name) { RecordUsageRanker.suggestTagStyle(name) }
+    val selectedGroup = chosenGroup ?: remember(name) { RecordUsageRanker.suggestTagGroup(name) }
+    val selectedIcon = chosenIcon.ifBlank { if (name.isBlank()) "" else suggestedStyle.first }
+    val selectedColor = chosenColor ?: suggestedStyle.second
     var nameError by remember { mutableStateOf(false) }
 
     val groupChoices = remember(selectedGroup) {
@@ -587,7 +577,7 @@ private fun TagEditorDialog(
                     val isGroupSelected = selectedGroup == group
                     FilterChip(
                         selected = isGroupSelected,
-                        onClick = { selectedGroup = group },
+                        onClick = { chosenGroup = group },
                         label = { Text(group) },
                         colors = kairoFilterChipColors(),
                         border = kairoFilterChipBorder(selected = isGroupSelected)
@@ -637,7 +627,7 @@ private fun TagEditorDialog(
                                     Modifier
                                 }
                             )
-                            .clickable { selectedColor = hex },
+                            .clickable { chosenColor = hex },
                         contentAlignment = Alignment.Center
                     ) {
                         if (isSelected) {

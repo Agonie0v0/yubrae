@@ -191,15 +191,15 @@ internal object PresetCatalog {
         Tag("优惠立减", "tag_discount", 0xFF15803DL, 130, "消费特点", "消费属性", "立减", "优惠", "满减", "神券", "折扣", "返现"),
         Tag("冲动消费", "tag_impulse", 0xFFE11D48L, 140, "消费特点", "消费属性", "冲动", "种草", "剁手", "氪金"),
         Tag("大额", "tag_large", 0xFFDC2626L, 150, "消费特点", "消费属性", "贵重", "重磅"),
-        Tag("AA", "tag_aa", 0xFF0284C7L, 190, "结算方式", "对象账务", "均摊", "平摊", "分摊"),
-        Tag("分期", "tag_installment", 0xFF64748BL, 120, "结算方式", "消费属性", "白条", "花呗", "月供", "免息"),
-        Tag("可抵税", "tag_taxdeduct", 0xFF4F46E5L, 200, "结算方式", "对象账务", "抵税", "退税", "发票", "专项扣除"),
+        Tag("AA", "tag_aa", 0xFF0284C7L, 190, "结算与税务", "对象账务", "均摊", "平摊", "分摊"),
+        Tag("分期", "tag_installment", 0xFF64748BL, 120, "结算与税务", "消费属性", "白条", "花呗", "月供", "免息"),
+        Tag("可抵税", "tag_taxdeduct", 0xFF4F46E5L, 200, "结算与税务", "对象账务", "抵税", "退税", "发票", "专项扣除"),
         Tag("线下", "tag_offline", 0xFF0D9488L, 50, "渠道平台", "渠道平台", "门店", "实体", "堂食"),
         Tag("跨境", "tag_crossborder", 0xFF4F46E5L, 60, "渠道平台", "渠道平台", "海淘", "免税", "进口", "关税"),
         Tag("淘宝", "tag_taobao", 0xFFD97706L, 20, "渠道平台", "渠道平台", "天猫", "闲鱼"),
         Tag("京东", "tag_jd", 0xFFDC2626L, 30, "渠道平台", "渠道平台", "京喜"),
         Tag("拼多多", "tag_pdd", 0xFFE11D48L, 10, "渠道平台", "渠道平台", "拼单", "百亿补贴"),
-        Tag("美团", "tag_meituan", 0xFFF59E0BL, 40, "渠道平台", "渠道平台", "大众点评", "外卖", "闪购"),
+        Tag("美团", "tag_meituan", 0xFFF59E0BL, 40, "渠道平台", "渠道平台", "大众点评", "美团外卖", "闪购"),
         Tag("饿了么", "tag_ele", 0xFF0284C7L, 41, "渠道平台", "渠道平台", "拉扎斯", "ele.me"),
         Tag("抖音", "tag_douyin", 0xFF475569L, 42, "渠道平台", "渠道平台", "抖音商城", "douyin"),
         Tag("小红书", "tag_xhs", 0xFFE11D48L, 43, "渠道平台", "渠道平台", "xiaohongshu", "xhs"),
@@ -215,9 +215,9 @@ internal object PresetCatalog {
     // 两级分类共享同一份名称及图标索引，避免识别、样式推荐和选择器各维护一份词表。
     private val currentByOld = buildMap<Pair<String, String>, String> {
         for (group in categories) {
-            group.previousName?.let { put(it to group.type, group.name) }
+            group.previousName?.let { put(it.uppercase() to group.type, group.name) }
             for (child in group.children) {
-                child.previousName?.let { put(it to group.type, child.name) }
+                child.previousName?.let { put(it.uppercase() to group.type, child.name) }
             }
         }
     }
