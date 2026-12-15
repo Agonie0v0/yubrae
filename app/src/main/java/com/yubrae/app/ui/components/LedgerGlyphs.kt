@@ -1,5 +1,7 @@
 package com.yubrae.app.ui.components
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -97,21 +99,19 @@ internal val extraTagIcons = listOf(
     "sell" to "转卖", "auto_awesome" to "心愿"
 )
 
-/** 24 × 24 双色印章。首次使用时解析路径，滚动列表和明细复用同一矢量图。 */
+/** 同一分类的预置和自选图案共享配色，账本里用户选择的统计色独立保留。 */
 internal class LedgerGlyphs {
-    private val colors = buildMap {
+    private val families = buildMap {
         for (group in PresetCatalog.categories) {
-            put(group.icon, group.colorHex)
-            group.children.forEach { put(it.icon, group.colorHex) }
-            extraCategoryIcons[group.icon]?.forEach { (key, _) -> put(key, group.colorHex) }
+            group.children.forEach { put(it.icon, group.icon) }
+            extraCategoryIcons[group.icon]?.forEach { (key, _) -> put(key, group.icon) }
         }
-        for (tag in PresetCatalog.tags) put(tag.icon, tag.colorHex)
     }
     private val entries = mutableMapOf<String, Pair<Lazy<ImageVector>, Lazy<ImageVector>>>()
 
     fun glyph(key: String, draw: GlyphBuilder.() -> Unit) {
-        val color = colors[key] ?: 0xFF0D9488L
-        fun build(dark: Boolean) = lazy { GlyphBuilder(key, color, dark).apply(draw).build() }
+        val family = families[key] ?: key
+        fun build(dark: Boolean) = lazy { GlyphBuilder(key, family, dark).apply(draw).build() }
         check(entries.put(key, build(false) to build(true)) == null) { "重复图标 $key" }
     }
 
@@ -123,47 +123,82 @@ internal class LedgerGlyphs {
     operator fun contains(key: String): Boolean = key in entries
 }
 
-internal class GlyphBuilder(key: String, colorHex: Long, dark: Boolean) {
-    private val builder = ImageVector.Builder(key, 24.dp, 24.dp, 24f, 24f)
-    private val color = when (key) {
-        "tag_meituan" -> Color(0xFFFFD83F)
-        "tag_douyin" -> Color(0xFF252437)
-        "tag_sams" -> Color(0xFF146BCC)
-        else -> Color(colorHex)
+/** 左上受光面、右下主色、少量点缀色。浅色和深色主题共用同一组路径。 */
+private enum class GlyphPalette(val light: Long, val base: Long, val accent: Long) {
+    APRICOT(0xFFFFBD62, 0xFFFF7048, 0xFF44CE9D),
+    SKY(0xFF60D5FF, 0xFF418BFA, 0xFFFFC449),
+    PETAL(0xFFFFA29C, 0xFFFF6398, 0xFFFFC852),
+    ROSE(0xFFFF9DBB, 0xFFF6577E, 0xFF987AFF),
+    IRIS(0xFF80B9FF, 0xFF6D72F7, 0xFF56DBD4),
+    MINT(0xFF64E2B9, 0xFF14B7A2, 0xFFFFBF52),
+    LILAC(0xFFBBA3FF, 0xFF8668F5, 0xFF53DACA),
+    ORCHID(0xFFE2A4FA, 0xFFA76BF3, 0xFFFFCB55),
+    CORAL(0xFFFFA181, 0xFFFF526B, 0xFF45CCB1),
+    BLUE(0xFF78C6FF, 0xFF487EFA, 0xFF43D6AC),
+    HONEY(0xFFFFD75D, 0xFFFF9648, 0xFFFF7184),
+    LEAF(0xFF81E3A3, 0xFF22BA88, 0xFFFFCA53),
+    AQUA(0xFF64E5D2, 0xFF1EACCB, 0xFFFFC455),
+    MIST(0xFFA2CBE8, 0xFF688AC5, 0xFF60DDC4),
+    LEMON(0xFFFFE76A, 0xFFFFB51B, 0xFFFF8457),
+    INDIGO(0xFF8995FF, 0xFF6254DB, 0xFF23E4DD);
+
+    companion object {
+        fun forFamily(family: String): GlyphPalette = when (family) {
+            "restaurant", "storefront", "tag_family", "tag_taobao" -> APRICOT
+            "directions_car", "replay", "tag_commute", "tag_aa", "tag_ele", "tag_hema" -> SKY
+            "shopping_bag", "groups", "card_membership", "tag_partner", "tag_vipshop" -> PETAL
+            "style", "tag_pdd", "tag_xhs" -> ROSE
+            "devices", "school", "tag_crossborder", "tag_taxdeduct" -> IRIS
+            "subscriptions", "tag_stockup" -> LILAC
+            "theater_comedy" -> ORCHID
+            "medical_services", "tag_impulse", "tag_large", "tag_jd" -> CORAL
+            "explore", "business_center", "tag_businesstrip", "tag_sams" -> BLUE
+            "pets", "stroller" -> HONEY
+            "work", "star", "tag_essential", "tag_discount", "tag_self" -> LEAF
+            "assured_workload", "account_balance", "tag_travel", "tag_dewu" -> AQUA
+            "more_horiz", "attach_money", "tag_installment" -> MIST
+            "tag_meituan" -> LEMON
+            "tag_douyin" -> INDIGO
+            else -> MINT
+        }
     }
-    private val main = SolidColor(color)
-    private val paper = SolidColor(lerp(if (dark) Color(0xFF142133) else Color.White, color, 0.16f))
-    private val contour = SolidColor(
-        when {
-            dark -> lerp(Color.White, color, 0.22f)
-            key == "tag_meituan" -> Color(0xFF593810)
-            else -> lerp(Color(0xFF162538), color, 0.30f)
-        }
+}
+
+/** 24 × 24 无描边色块。细线只表示把手、缝隙等小尺寸下仍需分辨的结构。 */
+internal class GlyphBuilder(key: String, family: String, dark: Boolean) {
+    private val builder = ImageVector.Builder(key, 24.dp, 24.dp, 24f, 24f)
+    private val palette = GlyphPalette.forFamily(family)
+    private val base = Color(palette.base)
+    private val light = Color(palette.light)
+    private val main = SolidColor(lerp(light, base, if (dark) 0.45f else 0.70f))
+    private val wash = Brush.linearGradient(
+        colors = listOf(light, if (dark) lerp(base, light, 0.22f) else base),
+        start = Offset(5f, 3f),
+        end = Offset(17f, 21f)
     )
+    private val secondary = SolidColor(lerp(main.value, Color.White, 0.47f))
+    private val mist = SolidColor(lerp(main.value, Color.White, 0.73f))
+    private val detail = SolidColor(if (dark) base else lerp(base, Color(0xFF323777), 0.19f))
     private val highlight = SolidColor(Color.White)
-    private val contrast = SolidColor(
-        when (key) {
-            "tag_douyin" -> Color(0xFF24E5E9)
-            "tag_sams" -> Color(0xFF35CBA3)
-            else -> Color(0xFFFFCB50)
-        }
-    )
+    private val contrast = SolidColor(Color(palette.accent))
 
-    fun shape(path: String) = layer(path, paper, contour)
-    fun solid(path: String) = layer(path, main, contour)
-    fun fill(path: String) = layer(path, main)
-    fun accent(path: String) = layer(path, contrast)
-    fun white(path: String) = layer(path, highlight)
-    fun ink(path: String) = layer(path, contour)
-    fun line(path: String) = layer(path, stroke = contour)
-    fun shine(path: String) = layer(path, stroke = highlight)
+    fun solid(path: String) = layer(path, fill = wash)
+    fun fill(path: String) = layer(path, fill = main)
+    fun soft(path: String) = layer(path, fill = secondary)
+    fun pale(path: String) = layer(path, fill = mist)
+    fun accent(path: String) = layer(path, fill = contrast)
+    fun white(path: String) = layer(path, fill = highlight)
+    fun ink(path: String) = layer(path, fill = detail)
+    fun line(path: String) = layer(path, stroke = detail, width = 1.7f)
+    fun rim(path: String) = layer(path, stroke = main, width = 1.8f)
+    fun shine(path: String) = layer(path, stroke = highlight, width = 1.65f)
 
-    private fun layer(path: String, fill: SolidColor? = null, stroke: SolidColor? = null) {
+    private fun layer(path: String, fill: Brush? = null, stroke: Brush? = null, width: Float = 0f) {
         builder.addPath(
             pathData = PathParser().parsePathString(path).toNodes(),
             fill = fill,
             stroke = stroke,
-            strokeLineWidth = 1.65f,
+            strokeLineWidth = width,
             strokeLineCap = StrokeCap.Round,
             strokeLineJoin = StrokeJoin.Round
         )
