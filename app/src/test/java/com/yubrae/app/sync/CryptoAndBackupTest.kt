@@ -261,9 +261,10 @@ class CryptoAndBackupTest {
         assertEquals(2, summary.budgetsAndRecurringCount)
         assertEquals(1, summary.captureLogsCount)
 
-        // Verify all 9 tables restored with original IDs & values
+        // 旧系统分类升级标题和默认图标，子分类、预算与流水仍指向原 ID。
         assertEquals(listOf(acc1, acc2), db.accountDao.getAll())
-        assertEquals(listOf(catParent, catChild), db.categoryDao.getAll())
+        val upgradedParent = catParent.copy(name = "数字服务", icon = "subscriptions")
+        assertEquals(listOf(upgradedParent, catChild), db.categoryDao.getAll())
         assertEquals(listOf(rate), db.exchangeRateDao.getAll())
         assertEquals(listOf(alias), db.accountAliasDao.getAll())
         assertEquals(listOf(rule), db.parseRuleDao.getAll())
@@ -478,8 +479,10 @@ class CryptoAndBackupTest {
         assertEquals("JPY", db.settings.baseCurrency)
         assertEquals(ThemeStyle.FOREST_MATCHA, db.settings.themeStyle)
         val restoredTag = db.tagDao.getAll().single()
+        assertEquals(11L, restoredTag.id)
         assertEquals("旅行", restoredTag.name)
-        assertEquals("", restoredTag.icon)
+        assertEquals("使用场景", restoredTag.groupName)
+        assertEquals("tag_travel", restoredTag.icon)
     }
 
     @Test

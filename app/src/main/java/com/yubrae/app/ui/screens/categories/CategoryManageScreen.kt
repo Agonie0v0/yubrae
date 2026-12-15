@@ -70,6 +70,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.yubrae.app.data.db.CategoryEntity
 import com.yubrae.app.data.db.TransactionType
+import com.yubrae.app.domain.PresetCatalog
+import com.yubrae.app.domain.RecordUsageRanker
+import com.yubrae.app.ui.components.CartoonCategoryIcon
 import com.yubrae.app.ui.components.CategoryIconBadge
 import com.yubrae.app.ui.components.ConfirmActionDialog
 import com.yubrae.app.ui.components.EmptyStateCard
@@ -130,8 +133,8 @@ fun CategoryManageScreen(
         } else {
             parentCategories.mapNotNull { parent ->
                 val allChildren = childrenByParent[parent.id].orEmpty()
-                val parentMatches = parent.name.lowercase().contains(normalizedQuery)
-                val matchedChildren = allChildren.filter { it.name.lowercase().contains(normalizedQuery) }
+                val parentMatches = PresetCatalog.matches(parent, normalizedQuery)
+                val matchedChildren = allChildren.filter { PresetCatalog.matches(it, normalizedQuery) }
                 when {
                     parentMatches -> parent to allChildren
                     matchedChildren.isNotEmpty() -> parent to matchedChildren
@@ -144,7 +147,7 @@ fun CategoryManageScreen(
         if (normalizedQuery.isEmpty()) {
             orphanChildren
         } else {
-            orphanChildren.filter { it.name.lowercase().contains(normalizedQuery) }
+            orphanChildren.filter { PresetCatalog.matches(it, normalizedQuery) }
         }
     }
 
@@ -577,11 +580,10 @@ private fun CategoryEditorDialog(
     var selectedParentId by remember(editing?.id, presetParentId) {
         mutableStateOf(editing?.parentId ?: presetParentId)
     }
-    var selectedIcon by remember(editing?.id, presetParentId) {
-        mutableStateOf(
-            editing?.icon
-                ?: KairoIcons.selectableCategoryIcons.first().first
-        )
+    var chosenIcon by remember(editing?.id, presetParentId) { mutableStateOf(editing?.icon) }
+    val selectedIcon = chosenIcon ?: remember(name, selectedParentId, parentCandidates) {
+        val parent = parentCandidates.firstOrNull { it.id == selectedParentId }
+        RecordUsageRanker.suggestCategoryStyle(name, parent).first
     }
     var selectedColor by remember(editing?.id, presetParentId) {
         val parentColor = presetParentId?.let { pid ->
@@ -653,6 +655,9 @@ private fun CategoryEditorDialog(
                     if (it.isNotBlank()) nameError = false
                 },
                 label = { Text("分类名称") },
+                leadingIcon = {
+                    CartoonCategoryIcon(iconKey = selectedIcon, size = 24.dp, fallbackColorHex = selectedColor)
+                },
                 isError = nameError,
                 supportingText = if (nameError) {
                     { Text("请输入分类名称") }
@@ -685,11 +690,10 @@ private fun CategoryEditorDialog(
                         selected = isParentSelected,
                         onClick = { selectedParentId = parent.id },
                         leadingIcon = {
-                            Icon(
-                                imageVector = KairoIcons.iconFor(parent.icon),
-                                contentDescription = null,
-                                tint = Color(parent.colorHex),
-                                modifier = Modifier.size(15.dp)
+                            CartoonCategoryIcon(
+                                iconKey = parent.icon,
+                                size = 18.dp,
+                                fallbackColorHex = parent.colorHex
                             )
                         },
                         label = { Text(parent.name) },
@@ -707,7 +711,7 @@ private fun CategoryEditorDialog(
             GroupedIconPicker(
                 groups = KairoIcons.categoryIconGroups,
                 selectedKey = selectedIcon,
-                onSelect = { selectedIcon = it },
+                onSelect = { chosenIcon = it },
                 accentColor = Color(selectedColor),
                 gridMaxHeight = 230.dp,
                 useCartoonCategoryIcons = true

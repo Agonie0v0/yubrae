@@ -52,7 +52,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -66,6 +65,7 @@ import com.yubrae.app.data.db.CaptureChannel
 import com.yubrae.app.data.db.CategoryEntity
 import com.yubrae.app.data.db.ReimburseStatus
 import com.yubrae.app.data.db.TagEntity
+import com.yubrae.app.ui.components.CartoonCategoryIcon
 import com.yubrae.app.ui.components.KairoFormats
 import com.yubrae.app.ui.components.KairoIcons
 import com.yubrae.app.ui.components.TagBadgeChip
@@ -631,11 +631,10 @@ internal fun AdvancedFilterPanel(
                         colors = txGlassFilterChipColors(),
                         border = txGlassFilterChipBorder(parentSelected),
                         leadingIcon = {
-                            Icon(
-                                imageVector = KairoIcons.iconFor(cat.icon),
-                                contentDescription = null,
-                                tint = Color(cat.colorHex),
-                                modifier = Modifier.size(15.dp)
+                            CartoonCategoryIcon(
+                                iconKey = cat.icon,
+                                size = 18.dp,
+                                fallbackColorHex = cat.colorHex
                             )
                         },
                         label = { Text(cat.name) }
@@ -657,6 +656,13 @@ internal fun AdvancedFilterPanel(
                             },
                             colors = txGlassFilterChipColors(),
                             border = txGlassFilterChipBorder(subSelected),
+                            leadingIcon = {
+                                CartoonCategoryIcon(
+                                    iconKey = sub.icon,
+                                    size = 16.dp,
+                                    fallbackColorHex = sub.colorHex
+                                )
+                            },
                             label = { Text(sub.name, style = MaterialTheme.typography.labelSmall) }
                         )
                     }

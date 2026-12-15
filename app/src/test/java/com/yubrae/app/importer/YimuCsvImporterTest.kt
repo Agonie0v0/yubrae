@@ -20,6 +20,7 @@ import com.yubrae.app.data.db.CaptureChannel
 import com.yubrae.app.data.db.CategoryDao
 import com.yubrae.app.data.db.CategoryEntity
 import com.yubrae.app.data.db.DebtRecordEntity
+import com.yubrae.app.data.db.DefaultSeedData
 import com.yubrae.app.data.db.ExchangeRateEntity
 import com.yubrae.app.data.db.InstallmentPlanEntity
 import com.yubrae.app.data.db.LedgerDao
@@ -146,6 +147,46 @@ class YimuCsvImporterTest {
         assertEquals(TransactionType.TRANSFER, saved[2].type)
         assertEquals(CaptureChannel.IMPORT, saved[1].sourceType)
         assertEquals("ChatGPT \"Plus\", monthly", saved[1].note)
+    }
+
+    @Test
+    fun previewAndImportReuseRenamedAndMovedPresetsWithoutStealingExactCustomMatches() = runTest {
+        val env = TestEnv()
+        DefaultSeedData.ensurePresetCategories(env.categoryDao)
+        val presets = env.categoryDao.getAll().associateBy { it.name }
+        val customSubscriptionId = env.categoryDao.insert(
+            CategoryEntity(
+                name = "数字订阅",
+                parentId = presets.getValue("日用购物").id,
+                type = TransactionType.EXPENSE,
+                isSystem = false
+            )
+        )
+        val customId = env.categoryDao.insert(
+            CategoryEntity(
+                name = "看病挂号",
+                parentId = presets.getValue("医疗健康").id,
+                type = TransactionType.EXPENSE,
+                isSystem = false
+            )
+        )
+        val csv = """
+            日期,收支类型,金额,一级分类,二级分类,账户
+            2026-03-01 09:00:00,支出,10,数字订阅,ai与云服务,现金
+            2026-03-02 09:00:00,支出,20,差旅住宿,机票船票,现金
+            2026-03-03 09:00:00,收入,30,工资薪金,年终奖,现金
+            2026-03-04 09:00:00,收入,40,兼职副业,二手闲置,现金
+            2026-03-05 09:00:00,收入,50,公司报销,,现金
+            2026-03-06 09:00:00,支出,60,医疗健康,看病挂号,现金
+            2026-03-07 09:00:00,支出,70,数字订阅,,现金
+        """.trimIndent().toByteArray()
+
+        val preview = env.importer.previewCsv(csv.inputStream()).getOrThrow()
+        assertEquals(emptyList<String>(), preview.newCategoryNames)
+        val summary = env.importer.importCsv(csv.inputStream()).getOrThrow()
+        assertEquals(0, summary.createdCategories)
+        val expected = listOf("AI云服务", "机票船票", "年终奖", "闲置转卖", "费用报销").map { presets.getValue(it).id }
+        assertEquals(expected + customId + customSubscriptionId, env.ledgerService.savedRequests.map { it.categoryId })
     }
 
     @Test

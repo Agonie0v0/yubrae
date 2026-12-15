@@ -428,10 +428,10 @@ class FloatingConfirmService : Service() {
             loaded.accounts.any { it.id == id } && id != resolvedAccountId
         } ?: loaded.accounts.firstOrNull { it.id != resolvedAccountId }?.id
         val resolvedCategoryId = tx?.categoryId?.takeIf { id -> loaded.categories.any { it.id == id } }
-            ?: loaded.categories.firstOrNull {
-                it.type.equals(normalizedType, ignoreCase = true) &&
-                    it.name.equals(payload.categoryName, ignoreCase = true)
-            }?.id
+            ?: findExactCategoryMatch(
+                payload.categoryName,
+                loaded.categories.filter { it.type.equals(normalizedType, ignoreCase = true) }
+            )?.id
             ?: loaded.categories.firstOrNull {
                 it.type.equals(normalizedType, ignoreCase = true) && it.parentId == null
             }?.id

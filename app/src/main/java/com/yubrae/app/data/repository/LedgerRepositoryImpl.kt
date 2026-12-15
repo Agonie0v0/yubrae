@@ -1,7 +1,6 @@
 package com.yubrae.app.data.repository
 
 import androidx.room.withTransaction
-import com.yubrae.app.capture.LocalRuleParser
 import com.yubrae.app.core.contract.BudgetProgress
 import com.yubrae.app.core.contract.CategoryStat
 import com.yubrae.app.core.contract.ConversionPreview
@@ -96,13 +95,9 @@ class LedgerRepositoryImpl(
         inTransaction = { block -> db.withTransaction { block() } },
         tagDao = db.tagDao(),
         presetCatalogSeeder = {
-            DefaultSeedData.ensurePresetCategories(
-                categoryDao = db.categoryDao(),
-                transactionDao = db.transactionDao(),
-                budgetDao = db.budgetDao(),
-                recurringRuleDao = db.recurringRuleDao(),
-                installmentPlanDao = db.installmentPlanDao()
-            ) to DefaultSeedData.ensurePresetTags(db.tagDao())
+            db.withTransaction {
+                DefaultSeedData.ensurePresetCategories(db) to DefaultSeedData.ensurePresetTags(db)
+            }
         },
         updateSettings = { transform -> settingsStore.update(transform) },
         accountAliasDao = db.accountAliasDao()
@@ -338,11 +333,7 @@ class LedgerRepositoryImpl(
             if (clean.isEmpty()) continue
             if (!existingKeys.add(clean.lowercase(Locale.ROOT))) continue
             val (suggestedIcon, suggestedColor) = RecordUsageRanker.suggestTagStyle(clean)
-            val groupName = if (clean in LocalRuleParser.SHOPPING_PLATFORM_TAGS || clean in CHANNEL_PLATFORM_EXTRA_TAGS) {
-                "渠道平台"
-            } else {
-                "自定义"
-            }
+            val groupName = RecordUsageRanker.suggestTagGroup(clean)
             toInsert.add(
                 TagEntity(
                     name = clean,
@@ -1610,6 +1601,5 @@ class LedgerRepositoryImpl(
         private const val SOURCE_MANUAL_AMOUNT = "MANUAL_AMOUNT"
         private const val SOURCE_MANUAL_RATE = "MANUAL_RATE"
         private const val MAX_RECURRING_CATCHUP_RUNS = 24
-        private val CHANNEL_PLATFORM_EXTRA_TAGS = setOf("线下", "跨境")
     }
 }

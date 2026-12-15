@@ -1,5 +1,6 @@
 package com.yubrae.app.domain
 
+import androidx.compose.ui.graphics.vector.VectorPath
 import com.yubrae.app.capture.FakeAccountAliasDao
 import com.yubrae.app.capture.FakeParseRuleDao
 import com.yubrae.app.capture.LocalRuleParser
@@ -84,7 +85,7 @@ class DefaultSeedDataTest {
         assertTrue(added > 0)
 
         val all = categoryDao.getAll()
-        val feeMatches = all.filter { it.name == "汇损手续费" && it.type == TransactionType.EXPENSE }
+        val feeMatches = all.filter { it.name == "手续费" && it.type == TransactionType.EXPENSE }
         assertEquals(1, feeMatches.size)
         assertEquals(legacyFeeId, feeMatches.first().id)
         assertEquals(null, feeMatches.first().parentId)
@@ -95,7 +96,7 @@ class DefaultSeedDataTest {
     }
 
     @Test
-    fun ensurePresetTags_seeds28TagsIn4GroupsAndPreservesCustomAndUpgradesSystemIcons() = runTest {
+    fun ensurePresetTags_seeds28TagsIn5GroupsAndPreservesCustomAndUpgradesSystemIcons() = runTest {
         val tagDao = FakeTagDao()
         val customSameNameId = tagDao.insert(
             TagEntity(name = "外卖", groupName = "自定义组", colorHex = 0xFF123456L, sortOrder = 1, isSystem = false)
@@ -132,13 +133,13 @@ class DefaultSeedDataTest {
             "淘宝" to "tag_taobao",
             "京东" to "tag_jd",
             "美团" to "tag_meituan",
-            "饿了么" to "tag_meituan",
-            "抖音" to "music_note",
-            "小红书" to "book",
-            "得物" to "sport_shoe",
-            "唯品会" to "style",
-            "盒马" to "local_grocery_store",
-            "山姆" to "loyalty",
+            "饿了么" to "tag_ele",
+            "抖音" to "tag_douyin",
+            "小红书" to "tag_xhs",
+            "得物" to "tag_dewu",
+            "唯品会" to "tag_vipshop",
+            "盒马" to "tag_hema",
+            "山姆" to "tag_sams",
             "线下" to "tag_offline",
             "跨境" to "tag_crossborder",
             "通勤" to "tag_commute",
@@ -203,27 +204,124 @@ class DefaultSeedDataTest {
         val catVisualVariants = catIcons.map { CartoonCategoryIcons.resolveVisualVariantId(it) }.toSet()
         assertEquals("Expected 115 distinct cartoon drawings, got ${catVisualVariants.size}", 115, catVisualVariants.size)
 
-        // 3. 全部 28 个内置标签均适配卡通绘与标签图标库；21 个核心 tag_* 专属图标与 115 分类保持 100% 物理隔离
         val tagIcons = tags.map { it.icon }
-        assertTrue(tagIcons.all { it.isNotBlank() && CartoonCategoryIcons.hasBespokeIcon(it) })
-        assertTrue(tagIcons.all { KairoIcons.tagIcon(it) != null })
-        val coreBespokeTagIcons = tags.filter { it.icon.startsWith("tag_") }.map { it.icon }.distinct()
-        assertEquals(21, coreBespokeTagIcons.size)
-        assertEquals(21, coreBespokeTagIcons.mapNotNull { KairoIcons.tagIcon(it) }.toSet().size)
+        assertTrue(tagIcons.all { it.startsWith("tag_") && CartoonCategoryIcons.hasBespokeIcon(it) })
+        assertEquals(28, tagIcons.mapNotNull { KairoIcons.tagIcon(it) }.toSet().size)
+        assertEquals(143, (catIcons + tagIcons).toSet().size)
+        assertEquals(5, tags.map { it.groupName }.distinct().size)
+        assertTrue((categories.map { it.name } + tags.map { it.name }).all { it.length <= 4 || it == "AI云服务" })
+        val categoryLabels = KairoIcons.selectableCategoryIcons.toMap()
+        val tagLabels = KairoIcons.selectableTagIcons.toMap()
+        categories.forEach { category ->
+            assertEquals(category.name, categoryLabels[category.icon])
+            assertEquals(category.icon, RecordUsageRanker.suggestCategoryStyle(category.name).first)
+        }
+        tags.forEach { tag ->
+            assertEquals(tag.name, tagLabels[tag.icon])
+            assertEquals(tag.groupName, RecordUsageRanker.suggestTagGroup(tag.name))
+            assertEquals(tag.icon to tag.colorHex, RecordUsageRanker.suggestTagStyle(tag.name))
+        }
+    }
 
-        // 4. 全部 115 分类 + 21 核心专属标签共计 136 个图标键与卡通绘图全局 100% 唯一、零跨界撞图
-        val combinedIcons = catIcons + coreBespokeTagIcons
-        assertEquals(136, combinedIcons.toSet().size)
-        val combinedVariants = combinedIcons.map { CartoonCategoryIcons.resolveVisualVariantId(it) }.toSet()
-        assertEquals(
-            "Expected 136 globally unique cartoon drawings across 115 categories + 21 core tags, got ${combinedVariants.size}",
-            136,
-            combinedVariants.size
-        )
-        assertTrue(
-            CartoonCategoryIcons.resolveVisualVariantId("more_horiz") !=
-                CartoonCategoryIcons.resolveVisualVariantId("category")
-        )
+    @Test
+    fun allSelectableIcons_haveDistinctGeometryAndBothThemeVariants() {
+        val keys = (KairoIcons.selectableCategoryIcons + KairoIcons.selectableTagIcons).map { it.first }.toSet()
+        assertEquals(254, keys.size)
+        val paths = keys.map { key ->
+            val light = requireNotNull(CartoonCategoryIcons.vector(key)) { key }
+            val dark = requireNotNull(CartoonCategoryIcons.vector(key, dark = true)) { key }
+            val geometry = light.root.map { (it as VectorPath).pathData }
+            assertTrue(key, geometry.isNotEmpty() && geometry.all { it.isNotEmpty() })
+            assertEquals(key, geometry, dark.root.map { (it as VectorPath).pathData })
+            geometry
+        }
+        assertEquals(keys.size, paths.distinct().size)
+    }
+
+    @Test
+    fun legacyTitlesAndMoves_preserveIdsCustomChoicesAndReferences() = runTest {
+        val dao = FakeCategoryDao()
+        val type = TransactionType.EXPENSE
+        val trip = dao.insert(CategoryEntity(name = "差旅住宿", type = type, icon = "explore", sortOrder = 100))
+        val flight = dao.insert(CategoryEntity(parentId = trip, name = "机票船票", type = type, icon = "flight", sortOrder = 101))
+        val gift = dao.insert(CategoryEntity(name = "送礼请客", type = type, icon = "diamond", colorHex = 0xFF123456L, sortOrder = 87))
+        val custom = CategoryEntity(name = "旅行住宿", type = TransactionType.INCOME, icon = "star", isSystem = false)
+        val customId = dao.insert(custom)
+        DefaultSeedData.ensurePresetCategories(dao)
+        val upgraded = dao.getAll()
+        assertEquals("旅行住宿", dao.getById(trip)?.name)
+        assertEquals(upgraded.single { it.name == "交通出行" }.id, dao.getById(flight)?.parentId)
+        assertEquals("赠送礼物", dao.getById(gift)?.name)
+        assertEquals("diamond", dao.getById(gift)?.icon)
+        assertEquals(0xFF123456L, dao.getById(gift)?.colorHex)
+        assertEquals(87, dao.getById(gift)?.sortOrder)
+        assertEquals(custom.copy(id = customId), dao.getById(customId))
+        assertEquals(gift, RecordUsageRanker.searchCategories("送礼请客", type, upgraded).single().category.id)
+        assertEquals(0, DefaultSeedData.ensurePresetCategories(dao))
+        assertEquals(upgraded, dao.getAll())
+    }
+
+    @Test
+    fun upgradeKeepsTwoLevelsWhenCustomChildUsesNewParentTitle() = runTest {
+        val dao = FakeCategoryDao()
+        val type = TransactionType.EXPENSE
+        val trip = dao.insert(CategoryEntity(name = "差旅住宿", type = type, icon = "explore", sortOrder = 100))
+        val custom = CategoryEntity(parentId = trip, name = "旅行住宿", type = type, icon = "star", isSystem = false)
+        val customId = dao.insert(custom)
+        val flight = dao.insert(CategoryEntity(parentId = trip, name = "机票船票", type = type, icon = "flight", sortOrder = 108))
+        DefaultSeedData.ensurePresetCategories(dao)
+        val rows = dao.getAll()
+        assertEquals(custom.copy(id = customId), dao.getById(customId))
+        assertEquals(trip, rows.single { it.name == "纪念品" }.parentId)
+        assertEquals(rows.single { it.name == "交通出行" }.id, dao.getById(flight)?.parentId)
+        assertEquals(108, dao.getById(flight)?.sortOrder)
+        assertEquals(0, DefaultSeedData.ensurePresetCategories(dao))
+        assertEquals(rows, dao.getAll())
+    }
+
+    @Test
+    fun migratingOnlyOnceRespectsSubsequentManualSortingAndReparenting() = runTest {
+        val dao = FakeCategoryDao()
+        val income = TransactionType.INCOME
+        val salary = dao.insert(CategoryEntity(name = "工资薪金", type = income, icon = "work", sortOrder = 10))
+        val bonus = dao.insert(CategoryEntity(parentId = salary, name = "年终奖", type = income, icon = "emoji_events", sortOrder = 13))
+        val side = dao.insert(CategoryEntity(name = "兼职副业", type = income, icon = "business_center", sortOrder = 50))
+        val resell = dao.insert(CategoryEntity(parentId = side, name = "二手闲置", type = income, icon = "sell", sortOrder = 53))
+        DefaultSeedData.ensurePresetCategories(dao)
+        val rows = dao.getAll()
+        assertEquals(rows.single { it.name == "奖金福利" }.id, dao.getById(bonus)?.parentId)
+        assertEquals(24, dao.getById(bonus)?.sortOrder)
+        assertEquals(rows.single { it.name == "其他收入" }.id, dao.getById(resell)?.parentId)
+        assertEquals("闲置转卖", dao.getById(resell)?.name)
+        assertEquals(91, dao.getById(resell)?.sortOrder)
+        val trip = rows.single { it.name == "旅行住宿" }
+        val flight = rows.single { it.name == "机票船票" }.copy(parentId = trip.id, sortOrder = 108, icon = "category")
+        dao.update(flight)
+        DefaultSeedData.ensurePresetCategories(dao)
+        assertEquals(flight, dao.getById(flight.id))
+    }
+
+    @Test
+    fun onlyOldDefaultTagFieldsAreUpgraded() = runTest {
+        val dao = FakeTagDao()
+        val ele = dao.insert(TagEntity(name = "饿了么", groupName = "渠道平台", icon = "tag_meituan", colorHex = 0xFFF59E0BL))
+        val custom = TagEntity(name = "得物", groupName = "收藏", icon = "sport_shoe", isSystem = false)
+        val customId = dao.insert(custom)
+        val family = dao.insert(TagEntity(name = "家人", groupName = "对象账务", icon = "star"))
+        val userGroup = dao.insert(TagEntity(name = "装修", groupName = "我的项目", icon = "tag_renovation"))
+        DefaultSeedData.ensurePresetTags(dao)
+        assertEquals("tag_ele", dao.getById(ele)?.icon)
+        assertEquals("消费对象", dao.getById(family)?.groupName)
+        assertEquals("star", dao.getById(family)?.icon)
+        assertEquals("我的项目", dao.getById(userGroup)?.groupName)
+        assertEquals(custom.copy(id = customId), dao.getById(customId))
+        assertEquals("tag_ele", RecordUsageRanker.suggestTagStyle("饿了么外卖").first)
+        assertEquals("tag_meituan", RecordUsageRanker.suggestTagStyle("通勤美团").first)
+        assertEquals("渠道平台", RecordUsageRanker.suggestTagGroup("旅行淘宝"))
+        assertEquals("自定义", RecordUsageRanker.suggestTagGroup("日常手冲咖啡"))
+        val once = dao.getAll()
+        assertEquals(0, DefaultSeedData.ensurePresetTags(dao))
+        assertEquals(once, dao.getAll())
     }
 
     @Test
@@ -452,7 +550,7 @@ class DefaultSeedDataTest {
         assertTrue(tagDao.getAll().all { it.icon.isNotBlank() })
         assertEquals("tag_pdd", tagDao.getAll().first { it.name == "拼多多" }.icon)
         assertEquals("tag_family", tagDao.getAll().first { it.name == "家人" }.icon)
-        assertEquals("loyalty", tagDao.getAll().first { it.name == "山姆" }.icon)
+        assertEquals("tag_sams", tagDao.getAll().first { it.name == "山姆" }.icon)
     }
 
     @Test
@@ -686,8 +784,8 @@ class DefaultSeedDataTest {
         val travelParent = rootCats.first { it.name == "交通出行" && it.type == TransactionType.EXPENSE }
         val shoppingParent = rootCats.first { it.name == "日用购物" && it.type == TransactionType.EXPENSE }
         val foodParent = rootCats.first { it.name == "餐饮美食" && it.type == TransactionType.EXPENSE }
-        val homeParent = rootCats.first { it.name == "居家物业" && it.type == TransactionType.EXPENSE }
-        val socialParent = rootCats.first { it.name == "人情社交" && it.type == TransactionType.EXPENSE }
+        val homeParent = rootCats.first { it.name == "居家缴费" && it.type == TransactionType.EXPENSE }
+        val socialParent = rootCats.first { it.name == "社交人情" && it.type == TransactionType.EXPENSE }
         val healthParent = rootCats.first { it.name == "医疗健康" && it.type == TransactionType.EXPENSE }
         val otherParent = rootCats.first { it.name == "其他支出" && it.type == TransactionType.EXPENSE }
         val canonicalBroadband = allCats.first { it.parentId == homeParent.id && it.name == "话费宽带" }
