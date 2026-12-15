@@ -724,6 +724,7 @@ fun KairoAppRoot(
                             }
                             Scaffold(
                                 containerColor = KairoTheme.screenContainerColor,
+                                contentColor = MaterialTheme.colorScheme.onBackground,
                                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                                 floatingActionButtonPosition = FabPosition.End,
                                 floatingActionButton = {

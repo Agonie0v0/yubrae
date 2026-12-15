@@ -206,6 +206,7 @@ fun DebtCenterScreen(
             Modifier
         },
         containerColor = KairoTheme.screenContainerColor,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         topBar = {
             TopAppBar(
                 title = { Text("借贷往来中心") },
@@ -478,6 +479,7 @@ private fun DebtNetSummaryCard(
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = Color.Transparent,
+        contentColor = titleColor,
         border = heroBorder,
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -512,6 +514,7 @@ private fun DebtNetSummaryCard(
                         Surface(
                             shape = CircleShape,
                             color = Color.Transparent,
+                            contentColor = netBadgeColor,
                             modifier = Modifier.liquidGlassWithin(
                                 shape = CircleShape,
                                 active = true,
@@ -630,6 +633,11 @@ private fun DebtNetSummaryCard(
                             Surface(
                                 shape = CircleShape,
                                 color = if (active) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                contentColor = if (active) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(CircleShape)
@@ -730,6 +738,7 @@ private fun PersonDebtGroupCard(
                         Surface(
                             shape = CircleShape,
                             color = Color.Transparent,
+                            contentColor = avatarColor,
                             modifier = Modifier
                                 .size(32.dp)
                                 .liquidGlassWithin(
@@ -1122,6 +1131,7 @@ private fun DebtNestedBadge(
         Surface(
             shape = shape,
             color = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.liquidGlassWithin(
                 shape = shape,
                 active = active,

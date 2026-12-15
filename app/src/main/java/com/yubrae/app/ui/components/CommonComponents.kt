@@ -308,6 +308,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -1443,6 +1444,7 @@ fun EmptyStateCard(
             Surface(
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 modifier = Modifier.size(48.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -1627,7 +1629,8 @@ fun YubraeDialog(
                         Surface(
                             modifier = Modifier.size(40.dp),
                             shape = RoundedCornerShape(12.dp),
-                            color = iconContainerColor
+                            color = iconContainerColor,
+                            contentColor = iconTint
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
@@ -1922,11 +1925,15 @@ fun YimuCard(
     }
 
     val border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.32f))
+    val nonGlassContentColor = contentColorFor(containerColor).takeOrElse {
+        MaterialTheme.colorScheme.onSurface
+    }
     if (onClick != null) {
         Surface(
             modifier = baseModifier,
             shape = shape,
             color = containerColor,
+            contentColor = nonGlassContentColor,
             border = border,
             onClick = onClick
         ) {
@@ -1937,6 +1944,7 @@ fun YimuCard(
             modifier = baseModifier,
             shape = shape,
             color = containerColor,
+            contentColor = nonGlassContentColor,
             border = border
         ) {
             Column(content = content)
@@ -1967,6 +1975,7 @@ fun CategoryIconBadge(
             modifier = modifier.size(size),
             shape = CircleShape,
             color = accentColor.copy(alpha = 0.14f),
+            contentColor = MaterialTheme.colorScheme.onSurface,
             border = BorderStroke(1.5.dp, accentColor)
         ) {
             Box(contentAlignment = Alignment.Center) {
@@ -2183,6 +2192,7 @@ fun GroupedIconPicker(
         Surface(
             shape = RoundedCornerShape(10.dp),
             color = if (isGlass) glass!!.inputFill else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
+            contentColor = MaterialTheme.colorScheme.onSurface,
             border = BorderStroke(
                 width = if (isGlass) 0.7.dp else 0.5.dp,
                 color = if (isGlass) glass!!.rimMid else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
@@ -2298,6 +2308,7 @@ fun GroupedIconPicker(
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = if (isGlass) glass!!.cardFill else MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.55f),
+            contentColor = MaterialTheme.colorScheme.onSurface,
             border = BorderStroke(
                 width = if (isGlass) 0.7.dp else 0.5.dp,
                 color = if (isGlass) glass!!.rimMid else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f)
@@ -2336,6 +2347,7 @@ fun GroupedIconPicker(
                                 .clickable { onSelect(item.key) },
                             shape = RoundedCornerShape(10.dp),
                             color = if (isSelected) accentColor.copy(alpha = 0.13f) else Color.Transparent,
+                            contentColor = if (isSelected) accentColor else MaterialTheme.colorScheme.onSurface,
                             border = if (isSelected) BorderStroke(1.2.dp, accentColor) else null
                         ) {
                             Column(
@@ -2426,6 +2438,7 @@ private fun PickerFilterPill(
             selected -> accentColor.copy(alpha = 0.14f)
             else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f)
         },
+        contentColor = if (selected) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
         border = when {
             isGlass -> null
             selected -> BorderStroke(1.dp, accentColor.copy(alpha = 0.75f))

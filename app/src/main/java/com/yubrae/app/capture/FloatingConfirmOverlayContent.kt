@@ -436,7 +436,8 @@ private fun FloatingHeaderBar(
 
         Surface(
             shape = CircleShape,
-            color = badgeBg
+            color = badgeBg,
+            contentColor = badgeFg
         ) {
             Text(
                 text = badgeText,
@@ -452,6 +453,7 @@ private fun FloatingHeaderBar(
             Surface(
                 shape = CircleShape,
                 color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier
                     .clip(CircleShape)
                     .then(if (isGlass) Modifier.liquidGlassPill(selected = false) else Modifier)
@@ -469,6 +471,7 @@ private fun FloatingHeaderBar(
             Surface(
                 shape = CircleShape,
                 color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.primary,
                 modifier = Modifier
                     .clip(CircleShape)
                     .then(if (isGlass) Modifier.liquidGlassPill(selected = false) else Modifier)
@@ -537,6 +540,7 @@ private fun FloatingCompactCard(
             Surface(
                 shape = CircleShape,
                 color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier
                     .size(44.dp)
                     .clip(CircleShape)
@@ -628,6 +632,7 @@ private fun FloatingCompactCard(
             Surface(
                 shape = actionShape,
                 color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.error,
                 modifier = Modifier
                     .weight(0.85f)
                     .height(40.dp)
@@ -648,6 +653,7 @@ private fun FloatingCompactCard(
             Surface(
                 shape = actionShape,
                 color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 border = if (isGlass) {
                     null
                 } else {
@@ -1003,6 +1009,7 @@ private fun FloatingRichEditorCard(
                         Surface(
                             shape = keypadAmountShape,
                             color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .then(
@@ -1202,6 +1209,7 @@ private fun FloatingMainEditorBody(
                 Surface(
                     shape = tabShape,
                     color = if (isGlass) Color.Transparent else bg,
+                    contentColor = fg,
                     modifier = Modifier
                         .weight(1f)
                         .clip(tabShape)
@@ -1238,6 +1246,7 @@ private fun FloatingMainEditorBody(
         Surface(
             shape = summaryShape,
             color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+            contentColor = MaterialTheme.colorScheme.onSurface,
             border = if (isGlass) {
                 null
             } else {
@@ -1337,6 +1346,7 @@ private fun FloatingMainEditorBody(
                         Surface(
                             shape = CircleShape,
                             color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier
                                 .height(24.dp)
                                 .clip(CircleShape)
@@ -1421,6 +1431,7 @@ private fun FloatingMainEditorBody(
                             selected -> catColor.copy(alpha = 0.16f)
                             else -> MaterialTheme.colorScheme.surfaceContainerLow
                         },
+                        contentColor = if (selected) catColor else MaterialTheme.colorScheme.onSurface,
                         border = if (isGlass) {
                             null
                         } else {
@@ -1465,6 +1476,7 @@ private fun FloatingMainEditorBody(
                     Surface(
                         shape = CircleShape,
                         color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier
                             .height(30.dp)
                             .clip(CircleShape)
@@ -1638,6 +1650,7 @@ private fun FloatingMainEditorBody(
                     Surface(
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
                         modifier = Modifier
                             .clip(CircleShape)
                             .clickable { onReleaseImeFocus() }
@@ -1692,6 +1705,7 @@ private fun FloatingMainEditorBody(
             Surface(
                 shape = actionShape,
                 color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.error,
                 modifier = Modifier
                     .weight(0.85f)
                     .height(40.dp)
@@ -1712,6 +1726,7 @@ private fun FloatingMainEditorBody(
             Surface(
                 shape = actionShape,
                 color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 border = if (isGlass) {
                     null
                 } else {
@@ -1789,6 +1804,7 @@ private fun FloatingMoreSubPage(
                                 selected -> ledgerColor.copy(alpha = 0.15f)
                                 else -> MaterialTheme.colorScheme.surfaceContainerLow
                             },
+                            contentColor = if (selected) ledgerColor else MaterialTheme.colorScheme.onSurface,
                             border = if (isGlass) {
                                 null
                             } else {
@@ -1884,6 +1900,7 @@ private fun FloatingMoreSubPage(
                                 selected -> MaterialTheme.colorScheme.primaryContainer
                                 else -> MaterialTheme.colorScheme.surfaceContainerLow
                             },
+                            contentColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                             border = if (isGlass) {
                                 null
                             } else {
@@ -1932,6 +1949,7 @@ private fun FloatingMoreSubPage(
         Surface(
             shape = switchCardShape,
             color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+            contentColor = MaterialTheme.colorScheme.onSurface,
             border = if (isGlass) {
                 null
             } else {
@@ -1978,6 +1996,7 @@ private fun OverlaySubPageTopBar(
         Surface(
             shape = CircleShape,
             color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier
                 .size(30.dp)
                 .clip(CircleShape)
@@ -2018,6 +2037,7 @@ private fun OverlayAttrPill(
     Surface(
         shape = CircleShape,
         color = if (isGlass) Color.Transparent else bgColor,
+        contentColor = if (selected) accentColor else MaterialTheme.colorScheme.onSurface,
         border = if (isGlass) null else BorderStroke(if (selected) 0.8.dp else 0.5.dp, borderColor),
         modifier = modifier
             .height(30.dp)
@@ -2073,6 +2093,7 @@ private fun OverlayCompactTextField(
     Surface(
         shape = fieldShape,
         color = if (isGlass) glass!!.inputFill else MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(
             width = if (isGlass) 0.7.dp else 0.5.dp,
             color = if (isGlass) glass!!.rimMid else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
