@@ -357,7 +357,8 @@ jobs:
 
   ios:
     name: iOS Test & Release IPA
-    runs-on: macos-latest
+    # ARM 构建机排队超时时，可在 [build ios] 旁加 [ios intel] 使用 Intel Mac。
+    runs-on: ${{ contains(github.event.head_commit.message, '[ios intel]') && 'macos-26-intel' || 'macos-latest' }}
     needs: [meta]
     if: needs.meta.outputs.build_ios == 'true'
 
