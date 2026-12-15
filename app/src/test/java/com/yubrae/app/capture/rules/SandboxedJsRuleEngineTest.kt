@@ -351,7 +351,11 @@ class SandboxedJsRuleEngineTest {
         assertTrue(JsCategoryMapper.mapToYubraeCandidates("早餐", TransactionType.EXPENSE).contains("三餐外食"))
         assertTrue(JsCategoryMapper.mapToYubraeCandidates("下午茶", TransactionType.EXPENSE).contains("咖啡茶饮"))
         assertTrue(JsCategoryMapper.mapToYubraeCandidates("夜宵", TransactionType.EXPENSE).contains("三餐外食"))
-        assertTrue(JsCategoryMapper.mapToYubraeCandidates("收红包", TransactionType.INCOME).contains("微信红包"))
+        assertEquals(
+            listOf("收到红包", "微信红包"),
+            JsCategoryMapper.mapToYubraeCandidates("收红包", TransactionType.INCOME).take(2)
+        )
+        assertEquals("工作薪酬", JsCategoryMapper.mapToYubraeCandidates("工资薪金", TransactionType.INCOME).first())
         assertTrue(JsCategoryMapper.mapToYubraeCandidates("工资", TransactionType.INCOME).contains("工资薪金"))
 
         // 验证 parseIncoming 中 LocalRuleParser 兜底到 "其他支出" 时会自动经由 category.js + JsCategoryMapper 补全精确分类

@@ -6,6 +6,7 @@ import com.yubrae.app.data.db.AccountDao
 import com.yubrae.app.data.db.BudgetDao
 import com.yubrae.app.data.db.CategoryDao
 import com.yubrae.app.data.db.DebtRecordDao
+import com.yubrae.app.data.db.DefaultSeedData
 import com.yubrae.app.data.db.ExchangeRateDao
 import com.yubrae.app.data.db.InstallmentPlanDao
 import com.yubrae.app.data.db.KairoDatabase
@@ -132,7 +133,8 @@ class BackupSerializer(
 
     suspend fun restoreSnapshot(snapshot: KairoBackupSnapshot): RestoreSummary {
         val accounts = snapshot.accounts.map { it.toEntity() }
-        val categories = snapshot.categories.map { it.toEntity() }
+        // 写入前只升级快照中已有的预置项，保留原始 ID 及账单引用。
+        val categories = DefaultSeedData.upgradeCategories(snapshot.categories.map { it.toEntity() })
         val transactions = snapshot.transactions.map { it.toEntity() }
         val exchangeRates = snapshot.exchangeRates.map { it.toEntity() }
         val aliases = snapshot.accountAliases.map { it.toEntity() }
@@ -143,7 +145,7 @@ class BackupSerializer(
         val ledgers = snapshot.ledgers.map { it.toEntity() }
         val debts = snapshot.debts.map { it.toEntity() }
         val installments = snapshot.installments.map { it.toEntity() }
-        val tags = snapshot.tags.map { it.toEntity() }
+        val tags = snapshot.tags.map { DefaultSeedData.upgradeTag(it.toEntity()) }
 
         runInTransaction {
             transactionDao.clearAll()

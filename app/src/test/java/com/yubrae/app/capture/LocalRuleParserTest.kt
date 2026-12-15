@@ -344,7 +344,7 @@ class LocalRuleParserTest {
             fullRules, fullAliases, fullAccounts, fullCategories
         )
         assertNotNull(catFoodDraft)
-        assertEquals("宠物食品", catFoodDraft!!.categoryName)
+        assertEquals("宠物口粮", catFoodDraft!!.categoryName)
         assertEquals(listOf("淘宝"), TagTextCodec.parse(catFoodDraft.tags))
 
         val takeoutDraft = parser.parse(
@@ -423,7 +423,7 @@ class LocalRuleParserTest {
         )
         assertEquals("三餐外食", merchantFirstCategory?.name)
 
-        // 泛平台壳商户仍保留商品关键词匹配（如“淘宝买猫粮 -> 宠物食品”）
+        // 泛平台壳商户仍保留商品关键词匹配（如“淘宝买猫粮 -> 宠物口粮”）
         val taobaoCatFood = parser.parse(
             CaptureInput(
                 channel = CaptureChannel.NOTIFICATION,
@@ -433,7 +433,7 @@ class LocalRuleParserTest {
             ),
             fullRules, fullAliases, fullAccounts, fullCategories
         )
-        assertEquals("宠物食品", taobaoCatFood!!.categoryName)
+        assertEquals("宠物口粮", taobaoCatFood!!.categoryName)
 
         // 当用户自建了“早餐”分类时，中式早餐词条优先命中“早餐”
         val categoriesWithBreakfast = fullCategories + CategoryEntity(
@@ -462,7 +462,30 @@ class LocalRuleParserTest {
     }
 
     @Test
-    fun distinguishesAlipayPasswordRedPacketFromWeChatRedPacketCategory() = runTest {
+    fun matchesRenamedChildBeforeParentAndHonorsExactCustomNames() {
+        val parent = CategoryEntity(id = 1, name = "数字服务", type = TransactionType.EXPENSE)
+        val current = parent.copy(id = 2, parentId = 1, name = "AI云服务")
+        val previous = current.copy(id = 3, name = "AI与云服务", isSystem = false)
+        val candidates = listOf(previous.name, parent.name)
+        assertEquals(current, findBestCategoryMatch(candidates, listOf(parent, current)))
+        assertEquals(previous, findBestCategoryMatch(candidates, listOf(parent, current, previous)))
+        assertEquals(previous, findBestCategoryMatch(listOf(current.name), listOf(parent, previous)))
+        assertEquals(current, findExactCategoryMatch("ai与云服务", listOf(parent, current)))
+        assertEquals(previous, findExactCategoryMatch("ai云服务", listOf(parent, previous)))
+    }
+
+    @Test
+    fun classifiesMealsAndGiftsSeparately() = runTest {
+        val dao = FakeCategoryDao()
+        DefaultSeedData.ensurePresetCategories(dao)
+        val presets = dao.getAll()
+        fun classify(text: String) = parser.resolveCategory(TransactionType.EXPENSE, "", text, "", presets)?.name
+        assertEquals("聚餐宴请", classify("周末请客吃饭"))
+        assertEquals("赠送礼物", classify("朋友生日礼物"))
+    }
+
+    @Test
+    fun distinguishesReceivedAndSentRedPacketsAcrossPlatforms() = runTest {
         val fullCatDao = FakeCategoryDao()
         DefaultSeedData.ensurePresetCategories(fullCatDao)
         val fullCategories = fullCatDao.getAll()
@@ -474,7 +497,7 @@ class LocalRuleParserTest {
             ruleDefaultCategoryName = "其他收入",
             categories = fullCategories
         )
-        assertEquals("人情礼金", alipayReceiveRedPacketCat?.name)
+        assertEquals("收到红包", alipayReceiveRedPacketCat?.name)
 
         val wechatReceiveRedPacketCat = parser.resolveCategory(
             type = TransactionType.INCOME,
@@ -483,7 +506,7 @@ class LocalRuleParserTest {
             ruleDefaultCategoryName = "其他收入",
             categories = fullCategories
         )
-        assertEquals("微信红包", wechatReceiveRedPacketCat?.name)
+        assertEquals("收到红包", wechatReceiveRedPacketCat?.name)
 
         val alipaySendRedPacketCat = parser.resolveCategory(
             type = TransactionType.EXPENSE,

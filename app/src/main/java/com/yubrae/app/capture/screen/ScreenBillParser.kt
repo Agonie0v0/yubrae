@@ -1160,7 +1160,7 @@ class ScreenBillParser(
                 lines.take(8).any { it.contains("微信红包") || it.contains("群红包") }) &&
             !FULL_REFUND_STATUS_KEYWORDS.any { cleanSummary.contains(it, ignoreCase = true) }
         val resolvedCategory = if (isWeChatRedPacketBill) {
-            val redPacketDefaultCat = if (txType == TransactionType.INCOME) "微信红包" else "红包礼金"
+            val redPacketDefaultCat = if (txType == TransactionType.INCOME) "收到红包" else "红包礼金"
             localRuleParser.resolveCategory(
                 type = txType,
                 merchant = "微信红包",
@@ -1184,7 +1184,7 @@ class ScreenBillParser(
             )
         }
         val resolvedCategoryName = resolvedCategory?.name ?: if (isWeChatRedPacketBill) {
-            if (txType == TransactionType.INCOME) "微信红包" else "红包礼金"
+            if (txType == TransactionType.INCOME) "收到红包" else "红包礼金"
         } else {
             defaultCat
         }
@@ -1643,7 +1643,7 @@ class ScreenBillParser(
             accounts = activeAccounts
         )
 
-        val preferredDefaultCat = if (txType == TransactionType.INCOME) "微信红包" else "红包礼金"
+        val preferredDefaultCat = if (txType == TransactionType.INCOME) "收到红包" else "红包礼金"
         val cleanSummary = buildCleanClassificationSummary(lines, ScreenPageKind.BILL_DETAIL, snapshot.packageName)
         val categoryContext = listOf(merchant, goodsDesc)
             .filter { it.isNotBlank() }
@@ -7641,7 +7641,8 @@ class ScreenBillParser(
             "收入", "其他收入", "退款", "转入", "收款", "工资", "薪资", "奖金", "报销",
             "理财收益", "投资收益", "收益", "分红", "利息", "红包收入", "转账收款",
             "经营收入", "经营所得", "二手闲置", "兼职", "兼职副业", "礼金", "礼金往来",
-            "租金收入", "政策补贴", "个税退税", "公积金提取"
+            "租金收入", "政策补贴", "个税退税", "公积金提取", "补贴退税", "公积金", "闲置转卖",
+            "工作薪酬", "奖金福利", "费用报销", "收到礼金", "收到红包", "创作收入", "兼职接单"
         )
 
         private val EXPENSE_CATEGORY_EXCLUSION_KEYWORDS = listOf(

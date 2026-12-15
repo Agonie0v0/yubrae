@@ -11,6 +11,7 @@ import com.yubrae.app.data.db.CaptureChannel
 import com.yubrae.app.data.db.CategoryEntity
 import com.yubrae.app.data.db.TransactionType
 import com.yubrae.app.data.prefs.AppSettings
+import com.yubrae.app.domain.PresetCatalog
 import java.time.Instant
 import java.time.ZoneId
 import java.util.Locale
@@ -135,7 +136,17 @@ class SmartInputParser(
         val (amountMicros, currency, matchedToken) = amountMatch
         if (amountMicros <= 0L) return null
 
-        val txType = inferTransactionType(normalizedClause)
+        // “分类名 + 金额”本身就是完整的记账指令，优先使用它指定的分类和收支方向。
+        val title = normalizedClause.replace(matchedToken, "").trim()
+        val presetType = PresetCatalog.categories.firstOrNull { group ->
+            group.name.equals(title, true) || group.previousName.equals(title, true) || group.children.any {
+                it.name.equals(title, true) || it.previousName.equals(title, true)
+            }
+        }?.type
+        val explicitCategory = presetType?.let { type ->
+            findExactCategoryMatch(title, categories.filter { it.type == type })
+        }
+        val txType = presetType ?: inferTransactionType(normalizedClause)
         val transferPair = if (txType == TransactionType.TRANSFER) {
             extractTransferAccounts(normalizedClause, accounts, aliases, currency)
         } else {
@@ -167,7 +178,7 @@ class SmartInputParser(
         } else {
             val defaultCat = if (txType == TransactionType.INCOME) "其他收入" else "其他支出"
             val augmentedContext = augmentCategoryKeywords(normalizedClause)
-            val cat = localRuleParser.resolveCategory(
+            val cat = explicitCategory ?: localRuleParser.resolveCategory(
                 type = txType,
                 merchant = merchant,
                 fullText = augmentedContext,
@@ -726,6 +737,8 @@ class SmartInputParser(
         private val INCOME_KEYWORDS = listOf(
             "发工资", "工资", "薪资", "收款", "奖金", "退款", "退回", "报销",
             "入账", "到账", "分红", "返现", "兼职", "稿费", "收入", "收到",
+            "工作薪酬", "工作补贴", "餐补", "交通补贴", "加班费", "加班津贴", "年终奖",
+            "闲置转卖", "转卖闲置", "卖掉闲置", "理财收益", "个税退税",
             "salary", "bonus", "refund", "reimburse", "income", "received"
         )
 

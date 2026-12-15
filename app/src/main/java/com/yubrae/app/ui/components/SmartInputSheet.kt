@@ -49,7 +49,6 @@ import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CameraAlt
-import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Info
@@ -1822,13 +1821,10 @@ private fun DraftEditorCard(
                             colors = kairoFilterChipColors(),
                             border = kairoFilterChipBorder(selected = selectedCategory != null),
                             leadingIcon = {
-                                Icon(
-                                    imageVector = selectedCategory?.let { KairoIcons.iconFor(it.icon) }
-                                        ?: Icons.Rounded.Category,
-                                    contentDescription = null,
-                                    tint = selectedCategory?.let { Color(it.colorHex) }
-                                        ?: MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp)
+                                CartoonCategoryIcon(
+                                    iconKey = selectedCategory?.icon ?: "category",
+                                    size = 18.dp,
+                                    fallbackColorHex = selectedCategory?.colorHex ?: 0xFF2AA876L
                                 )
                             },
                             trailingIcon = {
@@ -1847,9 +1843,21 @@ private fun DraftEditorCard(
                             onDismissRequest = { showCategoryMenu = false }
                         ) {
                             typedCategories.forEach { cat ->
+                                val isChild = cat.parentId != null
                                 DropdownMenuItem(
+                                    contentPadding = PaddingValues(start = if (isChild) 36.dp else 12.dp, end = 12.dp),
+                                    leadingIcon = {
+                                        CartoonCategoryIcon(
+                                            iconKey = cat.icon,
+                                            size = if (isChild) 20.dp else 24.dp,
+                                            fallbackColorHex = cat.colorHex
+                                        )
+                                    },
                                     text = {
-                                        Text(if (cat.parentId != null) "  └ ${cat.name}" else cat.name)
+                                        Text(
+                                            text = cat.name,
+                                            fontWeight = if (isChild) FontWeight.Normal else FontWeight.SemiBold
+                                        )
                                     },
                                     onClick = {
                                         onUpdate(draft.copy(categoryId = cat.id, categoryName = cat.name))

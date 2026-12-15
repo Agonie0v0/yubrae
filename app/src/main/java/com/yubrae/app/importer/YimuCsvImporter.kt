@@ -27,6 +27,7 @@ import com.yubrae.app.data.db.TransactionStatus
 import com.yubrae.app.data.db.TransactionType
 import com.yubrae.app.data.prefs.AppSettings
 import com.yubrae.app.data.prefs.SettingsStore
+import com.yubrae.app.domain.PresetCatalog
 import com.yubrae.app.domain.RecordUsageRanker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -430,7 +431,8 @@ class YimuCsvImporter(
                     val catType = row.type
                     val parentName = row.categoryName.ifBlank { defaultCategoryName(catType) }
                     val parentKey = CategoryKey(null, normalizeNameKey(parentName), catType)
-                    var parentCat = resolveExistingParentCategory(categoriesByKey, parentName, catType)
+                    val subName = row.subCategoryName?.takeIf { it.isNotBlank() }
+                    var parentCat = resolveExistingParentCategory(categoriesByKey, parentName, catType, allowChild = subName == null)
                     if (parentCat == null) {
                         val toInsert = CategoryEntity(
                             parentId = null,
@@ -446,10 +448,9 @@ class YimuCsvImporter(
                         createdCategories++
                     }
 
-                    val subName = row.subCategoryName?.takeIf { it.isNotBlank() }
                     if (subName != null && !subName.equals(parentName, ignoreCase = true)) {
                         val subKey = CategoryKey(parentCat.id, normalizeNameKey(subName), catType)
-                        var subCat = categoriesByKey[subKey]
+                        var subCat = resolveExistingChildCategory(categoriesByKey, parentCat, subName)
                         if (subCat == null) {
                             val siblingIcons = categoriesByKey.values
                                 .asSequence()
@@ -1028,15 +1029,16 @@ class YimuCsvImporter(
                 }
             }
             if (txType == TransactionType.EXPENSE || txType == TransactionType.INCOME) {
-                val existingParent = resolveExistingParentCategory(existingCategoryKeys, categoryName, txType)
+                val existingParent = resolveExistingParentCategory(
+                    existingCategoryKeys, categoryName, txType, allowChild = rawSubCategory == null
+                )
                 if (existingParent == null) {
                     newCategoryNames.add(categoryName)
                 }
                 if (rawSubCategory != null && !rawSubCategory.equals(categoryName, ignoreCase = true)) {
-                    val parentId = existingParent?.id
-                    val subExists = parentId != null &&
-                        existingCategoryKeys[CategoryKey(parentId, normalizeNameKey(rawSubCategory), txType)] != null
-                    if (!subExists) {
+                    if (existingParent == null ||
+                        resolveExistingChildCategory(existingCategoryKeys, existingParent, rawSubCategory) == null
+                    ) {
                         newCategoryNames.add(rawSubCategory)
                     }
                 }
@@ -1709,28 +1711,39 @@ class YimuCsvImporter(
     private fun resolveExistingParentCategory(
         categoriesByKey: Map<CategoryKey, CategoryEntity>,
         parentName: String,
-        catType: String
+        catType: String,
+        allowChild: Boolean = false
     ): CategoryEntity? {
-        val parentKey = CategoryKey(null, normalizeNameKey(parentName), catType)
-        categoriesByKey[parentKey]?.let { return it }
-        findTopOrAnyCategory(categoriesByKey.values, parentName, catType)?.let { return it }
-        val canonicalName = DefaultSeedData.canonicalImportedParentName(parentName, catType) ?: return null
-        val canonicalKey = CategoryKey(null, normalizeNameKey(canonicalName), catType)
-        return categoriesByKey[canonicalKey]
-            ?: findTopOrAnyCategory(categoriesByKey.values, canonicalName, catType)
+        // 仅单列账单允许直接命中二级名称，避免将新的子类挂成三级。
+        fun lookup(name: String): CategoryEntity? {
+            val key = normalizeNameKey(name)
+            categoriesByKey[CategoryKey(null, key, catType)]?.let { return it }
+            if (!allowChild) return null
+            return categoriesByKey.values.firstOrNull { it.type == catType && normalizeNameKey(it.name) == key }
+        }
+        return lookup(parentName)
+            ?: PresetCatalog.alternateName(parentName, catType)?.let(::lookup)
+            ?: DefaultSeedData.canonicalImportedParentName(parentName, catType)?.let(::lookup)
     }
 
-    private fun findTopOrAnyCategory(
-        categories: Collection<CategoryEntity>,
-        name: String,
-        type: String
+    private fun resolveExistingChildCategory(
+        categoriesByKey: Map<CategoryKey, CategoryEntity>,
+        parent: CategoryEntity,
+        childName: String
     ): CategoryEntity? {
-        val key = normalizeNameKey(name)
-        return categories.firstOrNull {
-            it.type == type && it.parentId == null && normalizeNameKey(it.name) == key
-        } ?: categories.firstOrNull {
-            it.type == type && normalizeNameKey(it.name) == key
+        val type = parent.type
+        val alternate = PresetCatalog.alternateName(childName, type)
+        fun lookup(parentId: Long): CategoryEntity? {
+            return categoriesByKey[CategoryKey(parentId, normalizeNameKey(childName), type)]
+                ?: alternate?.let { categoriesByKey[CategoryKey(parentId, normalizeNameKey(it), type)] }
         }
+        lookup(parent.id)?.let { return it }
+        if (parent.name.equals(childName, true) || parent.name.equals(alternate, true)) return parent
+
+        // 仅在预置目录明确调整过归属时跨组查找，避免把用户同名子类合并到别的组。
+        val targetName = PresetCatalog.movedParent(parent.name, childName, type) ?: return null
+        val target = resolveExistingParentCategory(categoriesByKey, targetName, type) ?: return null
+        return lookup(target.id)
     }
 
     private fun normalizeNameKey(name: String): String = name.trim().lowercase(Locale.ROOT)

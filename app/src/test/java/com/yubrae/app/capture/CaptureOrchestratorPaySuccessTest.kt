@@ -1879,7 +1879,7 @@ class CaptureOrchestratorPaySuccessTest {
     fun backfillsMissingCategoryIdInOrchestratorWhenUpstreamOutcomeProvidesNullCategoryId() = runTest {
         val orchestrator = buildOrchestrator()
         val wechatWallet = accountDao.getByName("微信零钱")!!
-        val wechatRedPacketCat = categoryDao.findByNameAndType("微信红包", TransactionType.INCOME)!!
+        val wechatRedPacketCat = categoryDao.findByNameAndType("收到红包", TransactionType.INCOME)!!
         val amount1 = MoneyAmount.parseToMicros("8.88")!!
         val amount2 = MoneyAmount.parseToMicros("6.66")!!
 
@@ -1911,7 +1911,7 @@ class CaptureOrchestratorPaySuccessTest {
         val saved1 = transactionDao.getById(r1.transactionId!!)!!
         assertEquals(wechatRedPacketCat.id, saved1.categoryId)
 
-        // 场景 2：上游 categoryName="其他收入" 且 categoryId=null，仅凭 merchant/rawText="微信红包" 恢复为「微信红包」
+        // 场景 2：上游 categoryName="其他收入" 且 categoryId=null，仅凭 merchant/rawText="微信红包" 恢复为「收到红包」
         val snap2 = ScreenSnapshot(
             packageName = "com.tencent.mm",
             className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyNewDetailUI",
@@ -1949,7 +1949,7 @@ class CaptureOrchestratorPaySuccessTest {
         val aliases = aliasDao.getEnabled()
         val categories = categoryDao.getAll()
         val wechatWallet = accountDao.getByName("微信零钱")!!
-        val wechatRedPacketCat = categoryDao.findByNameAndType("微信红包", TransactionType.INCOME)!!
+        val wechatRedPacketCat = categoryDao.findByNameAndType("收到红包", TransactionType.INCOME)!!
         val amount001 = MoneyAmount.parseToMicros("0.01")!!
 
         // 昨天 16:02 已存在同群「不只是面筋（满15免费配送）」的 0.01 元群红包
