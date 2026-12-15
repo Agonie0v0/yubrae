@@ -52,6 +52,7 @@ import com.yubrae.app.data.db.TransactionStatus
 import com.yubrae.app.data.db.TransactionType
 import com.yubrae.app.data.prefs.AppSettings
 import com.yubrae.app.domain.LedgerAnalytics
+import com.yubrae.app.domain.PresetCatalog
 import com.yubrae.app.ui.components.KairoIcons
 import com.yubrae.app.update.AppUpdateInfo
 import com.yubrae.app.update.AppUpdateManager
@@ -247,8 +248,8 @@ internal fun matchesTransactionSearchQuery(
     return tx.merchant.lowercase().contains(queryLower) ||
         tx.note.lowercase().contains(queryLower) ||
         tx.tags.lowercase().contains(queryLower) ||
-        (category?.name?.lowercase()?.contains(queryLower) == true) ||
-        (parentCategory?.name?.lowercase()?.contains(queryLower) == true) ||
+        (category != null && PresetCatalog.matches(category, queryLower)) ||
+        (parentCategory != null && PresetCatalog.matches(parentCategory, queryLower)) ||
         (fallbackTypeLabel.isNotEmpty() && fallbackTypeLabel.lowercase().contains(queryLower)) ||
         (fromAccountName?.lowercase()?.contains(queryLower) == true) ||
         (toAccountName?.lowercase()?.contains(queryLower) == true)

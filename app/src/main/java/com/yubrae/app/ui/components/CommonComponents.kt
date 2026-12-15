@@ -41,46 +41,27 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.AirplaneTicket
 import androidx.compose.material.icons.automirrored.rounded.Assignment
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
-import androidx.compose.material.icons.automirrored.rounded.Label
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.MultilineChart
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.automirrored.rounded.ShowChart
-import androidx.compose.material.icons.automirrored.rounded.TrendingDown
 import androidx.compose.material.icons.automirrored.rounded.TrendingUp
-import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.AccountBox
 import androidx.compose.material.icons.rounded.AddCard
-import androidx.compose.material.icons.rounded.AddShoppingCart
 import androidx.compose.material.icons.rounded.AssuredWorkload
 import androidx.compose.material.icons.rounded.Atm
 import androidx.compose.material.icons.rounded.AttachMoney
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.AutoFixHigh
-import androidx.compose.material.icons.rounded.Backpack
 import androidx.compose.material.icons.rounded.Badge
-import androidx.compose.material.icons.rounded.BakeryDining
 import androidx.compose.material.icons.rounded.BarChart
-import androidx.compose.material.icons.rounded.Bathtub
 import androidx.compose.material.icons.rounded.BeachAccess
-import androidx.compose.material.icons.rounded.Bed
-import androidx.compose.material.icons.rounded.Bento
-import androidx.compose.material.icons.rounded.Bloodtype
-import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Book
-import androidx.compose.material.icons.rounded.Bookmark
-import androidx.compose.material.icons.rounded.BreakfastDining
-import androidx.compose.material.icons.rounded.BrunchDining
-import androidx.compose.material.icons.rounded.Brush
-import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.BusinessCenter
-import androidx.compose.material.icons.rounded.Cake
 import androidx.compose.material.icons.rounded.Calculate
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CameraAlt
@@ -89,19 +70,11 @@ import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.CardMembership
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.Celebration
-import androidx.compose.material.icons.rounded.Chair
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Checkroom
 import androidx.compose.material.icons.rounded.ChildCare
-import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.CloudDone
-import androidx.compose.material.icons.rounded.Coffee
 import androidx.compose.material.icons.rounded.ConfirmationNumber
 import androidx.compose.material.icons.rounded.Contactless
-import androidx.compose.material.icons.rounded.ContentCut
-import androidx.compose.material.icons.rounded.Cookie
 import androidx.compose.material.icons.rounded.CorporateFare
 import androidx.compose.material.icons.rounded.Cottage
 import androidx.compose.material.icons.rounded.CreditCard
@@ -110,176 +83,64 @@ import androidx.compose.material.icons.rounded.CurrencyBitcoin
 import androidx.compose.material.icons.rounded.CurrencyExchange
 import androidx.compose.material.icons.rounded.CurrencyPound
 import androidx.compose.material.icons.rounded.CurrencyYen
-import androidx.compose.material.icons.rounded.DeliveryDining
-import androidx.compose.material.icons.rounded.DesktopWindows
-import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Diamond
-import androidx.compose.material.icons.rounded.DinnerDining
-import androidx.compose.material.icons.rounded.DirectionsBoat
 import androidx.compose.material.icons.rounded.DirectionsBus
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.DocumentScanner
-import androidx.compose.material.icons.rounded.DryCleaning
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.EditNote
-import androidx.compose.material.icons.rounded.EggAlt
-import androidx.compose.material.icons.rounded.Elderly
-import androidx.compose.material.icons.rounded.ElectricCar
-import androidx.compose.material.icons.rounded.ElectricScooter
-import androidx.compose.material.icons.rounded.EmojiEvents
-import androidx.compose.material.icons.rounded.EmojiFoodBeverage
 import androidx.compose.material.icons.rounded.Euro
-import androidx.compose.material.icons.rounded.EvStation
 import androidx.compose.material.icons.rounded.EventRepeat
 import androidx.compose.material.icons.rounded.Explore
-import androidx.compose.material.icons.rounded.FaceRetouchingNatural
 import androidx.compose.material.icons.rounded.FamilyRestroom
-import androidx.compose.material.icons.rounded.Fastfood
 import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FilterVintage
 import androidx.compose.material.icons.rounded.FitnessCenter
-import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Flight
-import androidx.compose.material.icons.rounded.Forest
-import androidx.compose.material.icons.rounded.FreeBreakfast
-import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Handshake
 import androidx.compose.material.icons.rounded.Handyman
-import androidx.compose.material.icons.rounded.Headphones
-import androidx.compose.material.icons.rounded.Healing
-import androidx.compose.material.icons.rounded.HealthAndSafety
-import androidx.compose.material.icons.rounded.Hiking
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Hotel
-import androidx.compose.material.icons.rounded.Icecream
-import androidx.compose.material.icons.rounded.Inventory2
-import androidx.compose.material.icons.rounded.Iron
-import androidx.compose.material.icons.rounded.Keyboard
-import androidx.compose.material.icons.rounded.Kitchen
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LaptopMac
-import androidx.compose.material.icons.rounded.Lightbulb
-import androidx.compose.material.icons.rounded.Liquor
 import androidx.compose.material.icons.rounded.LocalAtm
-import androidx.compose.material.icons.rounded.LocalBar
-import androidx.compose.material.icons.rounded.LocalCafe
-import androidx.compose.material.icons.rounded.LocalCarWash
-import androidx.compose.material.icons.rounded.LocalConvenienceStore
-import androidx.compose.material.icons.rounded.LocalFlorist
-import androidx.compose.material.icons.rounded.LocalGasStation
 import androidx.compose.material.icons.rounded.LocalGroceryStore
-import androidx.compose.material.icons.rounded.LocalHospital
-import androidx.compose.material.icons.rounded.LocalLaundryService
-import androidx.compose.material.icons.rounded.LocalMall
-import androidx.compose.material.icons.rounded.LocalOffer
-import androidx.compose.material.icons.rounded.LocalParking
-import androidx.compose.material.icons.rounded.LocalPharmacy
-import androidx.compose.material.icons.rounded.LocalPizza
-import androidx.compose.material.icons.rounded.LocalPostOffice
-import androidx.compose.material.icons.rounded.LocalShipping
-import androidx.compose.material.icons.rounded.LocalTaxi
 import androidx.compose.material.icons.rounded.Loyalty
 import androidx.compose.material.icons.rounded.Luggage
-import androidx.compose.material.icons.rounded.LunchDining
 import androidx.compose.material.icons.rounded.Map
-import androidx.compose.material.icons.rounded.MedicalServices
-import androidx.compose.material.icons.rounded.Medication
-import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MonetizationOn
-import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Nfc
-import androidx.compose.material.icons.rounded.Nightlife
 import androidx.compose.material.icons.rounded.Notifications
-import androidx.compose.material.icons.rounded.OutdoorGrill
 import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.Park
 import androidx.compose.material.icons.rounded.Payments
-import androidx.compose.material.icons.rounded.PedalBike
 import androidx.compose.material.icons.rounded.Percent
-import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Pets
-import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PieChart
 import androidx.compose.material.icons.rounded.PointOfSale
-import androidx.compose.material.icons.rounded.Pool
-import androidx.compose.material.icons.rounded.Print
-import androidx.compose.material.icons.rounded.PriorityHigh
-import androidx.compose.material.icons.rounded.PropaneTank
-import androidx.compose.material.icons.rounded.Psychology
-import androidx.compose.material.icons.rounded.Public
-import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.QrCodeScanner
-import androidx.compose.material.icons.rounded.RamenDining
-import androidx.compose.material.icons.rounded.Redeem
-import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.RequestQuote
 import androidx.compose.material.icons.rounded.Restaurant
-import androidx.compose.material.icons.rounded.RiceBowl
-import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.Savings
-import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.School
-import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.SelfImprovement
 import androidx.compose.material.icons.rounded.Sell
-import androidx.compose.material.icons.rounded.SetMeal
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.ShoppingBag
-import androidx.compose.material.icons.rounded.ShoppingBasket
-import androidx.compose.material.icons.rounded.ShoppingCart
-import androidx.compose.material.icons.rounded.SimCard
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Sms
-import androidx.compose.material.icons.rounded.SoupKitchen
-import androidx.compose.material.icons.rounded.Spa
-import androidx.compose.material.icons.rounded.Speaker
-import androidx.compose.material.icons.rounded.SportsBar
-import androidx.compose.material.icons.rounded.SportsBasketball
 import androidx.compose.material.icons.rounded.SportsEsports
-import androidx.compose.material.icons.rounded.SportsSoccer
-import androidx.compose.material.icons.rounded.SportsTennis
-import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material.icons.rounded.Store
 import androidx.compose.material.icons.rounded.Storefront
-import androidx.compose.material.icons.rounded.Stroller
-import androidx.compose.material.icons.rounded.Style
-import androidx.compose.material.icons.rounded.Subscriptions
 import androidx.compose.material.icons.rounded.Subway
 import androidx.compose.material.icons.rounded.SwapHoriz
-import androidx.compose.material.icons.rounded.TabletMac
-import androidx.compose.material.icons.rounded.TakeoutDining
 import androidx.compose.material.icons.rounded.TapAndPlay
-import androidx.compose.material.icons.rounded.Tapas
-import androidx.compose.material.icons.rounded.TheaterComedy
-import androidx.compose.material.icons.rounded.Today
-import androidx.compose.material.icons.rounded.Toll
-import androidx.compose.material.icons.rounded.Toys
 import androidx.compose.material.icons.rounded.Train
-import androidx.compose.material.icons.rounded.Tram
-import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.Tv
-import androidx.compose.material.icons.rounded.TwoWheeler
 import androidx.compose.material.icons.rounded.UploadFile
-import androidx.compose.material.icons.rounded.Vaccines
-import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.VerifiedUser
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VolunteerActivism
 import androidx.compose.material.icons.rounded.WarningAmber
-import androidx.compose.material.icons.rounded.Watch
-import androidx.compose.material.icons.rounded.WaterDrop
-import androidx.compose.material.icons.rounded.Weekend
-import androidx.compose.material.icons.rounded.Wifi
-import androidx.compose.material.icons.rounded.WineBar
 import androidx.compose.material.icons.rounded.Work
-import androidx.compose.material.icons.rounded.Yard
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -308,8 +169,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
@@ -326,6 +189,7 @@ import com.yubrae.app.core.model.MoneyAmount
 import com.yubrae.app.data.db.CaptureChannel
 import com.yubrae.app.data.db.ParseStatus
 import com.yubrae.app.data.db.TransactionType
+import com.yubrae.app.domain.PresetCatalog
 import com.yubrae.app.ui.theme.KairoTheme
 import com.yubrae.app.ui.theme.liquidGlassPill
 import com.yubrae.app.ui.theme.liquidGlassSurface
@@ -342,9 +206,12 @@ import java.util.Locale
 data class IconChoice(
     val key: String,
     val label: String,
-    val vector: ImageVector,
-    val group: String
-)
+    val group: String,
+    private val source: ImageVector? = null
+) {
+    val vector: ImageVector
+        get() = source ?: CartoonCategoryIcons.vector(key) ?: Icons.Rounded.Category
+}
 
 data class IconGroupSpec(
     val group: String,
@@ -357,7 +224,7 @@ private fun iconGroup(
 ): IconGroupSpec = IconGroupSpec(
     group = group,
     items = entries.map { (key, label, vector) ->
-        IconChoice(key = key, label = label, vector = vector, group = group)
+        IconChoice(key = key, label = label, source = vector, group = group)
     }
 )
 
@@ -489,322 +356,18 @@ object KairoIcons {
         )
     )
 
-    val categoryIconGroups: List<IconGroupSpec> = listOf(
-        iconGroup(
-            "餐饮美食",
-            Triple("restaurant", "餐饮", Icons.Rounded.Restaurant),
-            Triple("breakfast_egg", "早餐", Icons.Rounded.BreakfastDining),
-            Triple("lunch_bento", "午餐便当", Icons.Rounded.LunchDining),
-            Triple("dinner_bowl", "晚餐", Icons.Rounded.DinnerDining),
-            Triple("snack_bag", "零食", Icons.Rounded.Cookie),
-            Triple("lunch_dining", "正餐", Icons.Rounded.LunchDining),
-            Triple("delivery_dining", "外卖", Icons.Rounded.DeliveryDining),
-            Triple("fastfood", "快餐", Icons.Rounded.Fastfood),
-            Triple("ramen_dining", "面食", Icons.Rounded.RamenDining),
-            Triple("local_pizza", "披萨", Icons.Rounded.LocalPizza),
-            Triple("local_grocery_store", "生鲜", Icons.Rounded.LocalGroceryStore),
-            Triple("kitchen", "做饭", Icons.Rounded.Kitchen),
-            Triple("breakfast_dining", "早点", Icons.Rounded.BreakfastDining),
-            Triple("brunch_dining", "早午餐", Icons.Rounded.BrunchDining),
-            Triple("dinner_dining", "晚宴", Icons.Rounded.DinnerDining),
-            Triple("rice_bowl", "米饭", Icons.Rounded.RiceBowl),
-            Triple("soup_kitchen", "汤锅", Icons.Rounded.SoupKitchen),
-            Triple("bento", "盒饭", Icons.Rounded.Bento),
-            Triple("outdoor_grill", "烧烤", Icons.Rounded.OutdoorGrill),
-            Triple("takeout_dining", "打包", Icons.Rounded.TakeoutDining)
-        ),
-        iconGroup(
-            "饮品零食",
-            Triple("local_cafe", "咖啡", Icons.Rounded.LocalCafe),
-            Triple("coffee", "茶饮", Icons.Rounded.Coffee),
-            Triple("bakery_dining", "甜品", Icons.Rounded.BakeryDining),
-            Triple("icecream", "冷饮", Icons.Rounded.Icecream),
-            Triple("cake", "蛋糕", Icons.Rounded.Cake),
-            Triple("local_bar", "聚餐", Icons.Rounded.LocalBar),
-            Triple("wine_bar", "酒水", Icons.Rounded.WineBar),
-            Triple("emoji_food_beverage", "热茶", Icons.Rounded.EmojiFoodBeverage),
-            Triple("free_breakfast", "下午茶", Icons.Rounded.FreeBreakfast),
-            Triple("cookie", "饼干", Icons.Rounded.Cookie),
-            Triple("egg_alt", "轻食", Icons.Rounded.EggAlt),
-            Triple("tapas", "小吃", Icons.Rounded.Tapas),
-            Triple("sports_bar", "夜宵", Icons.Rounded.SportsBar),
-            Triple("liquor", "洋酒", Icons.Rounded.Liquor)
-        ),
-        iconGroup(
-            "日常出行",
-            Triple("directions_car", "汽车", Icons.Rounded.DirectionsCar),
-            Triple("electric_car", "电车", Icons.Rounded.ElectricCar),
-            Triple("subway", "地铁", Icons.Rounded.Subway),
-            Triple("directions_bus", "公交", Icons.Rounded.DirectionsBus),
-            Triple("local_taxi", "打车", Icons.Rounded.LocalTaxi),
-            Triple("pedal_bike", "单车", Icons.Rounded.PedalBike),
-            Triple("two_wheeler", "骑行", Icons.Rounded.TwoWheeler),
-            Triple("train", "高铁", Icons.Rounded.Train),
-            Triple("directions_boat", "轮渡", Icons.Rounded.DirectionsBoat),
-            Triple("local_gas_station", "加油", Icons.Rounded.LocalGasStation),
-            Triple("local_parking", "停车", Icons.Rounded.LocalParking),
-            Triple("build", "维修", Icons.Rounded.Build),
-            Triple("explore", "旅行探索", Icons.Rounded.Explore),
-            Triple("flight", "差旅", Icons.Rounded.Flight),
-            Triple("hotel", "住宿", Icons.Rounded.Hotel),
-            Triple("luggage", "旅游", Icons.Rounded.Luggage),
-            Triple("ev_station", "充电", Icons.Rounded.EvStation),
-            Triple("local_car_wash", "养车", Icons.Rounded.LocalCarWash),
-            Triple("toll", "高速费", Icons.Rounded.Toll),
-            Triple("tram", "轻轨", Icons.Rounded.Tram),
-            Triple("electric_scooter", "滑板车", Icons.Rounded.ElectricScooter),
-            Triple("airplane_ticket", "机票", Icons.AutoMirrored.Rounded.AirplaneTicket)
-        ),
-        iconGroup(
-            "购物百货",
-            Triple("shopping_bag", "购物", Icons.Rounded.ShoppingBag),
-            Triple("local_mall", "百货", Icons.Rounded.LocalMall),
-            Triple("shopping_cart", "超市", Icons.Rounded.ShoppingCart),
-            Triple("store", "商店", Icons.Rounded.Store),
-            Triple("storefront", "门店", Icons.Rounded.Storefront),
-            Triple("local_shipping", "快递", Icons.Rounded.LocalShipping),
-            Triple("local_offer", "补贴", Icons.Rounded.LocalOffer),
-            Triple("loyalty", "会员", Icons.Rounded.Loyalty),
-            Triple("sell", "闲置", Icons.Rounded.Sell),
-            Triple("add_shopping_cart", "囤货", Icons.Rounded.AddShoppingCart),
-            Triple("local_convenience_store", "便利店", Icons.Rounded.LocalConvenienceStore),
-            Triple("inventory_2", "包裹", Icons.Rounded.Inventory2),
-            Triple("backpack", "特产", Icons.Rounded.Backpack),
-            Triple("qr_code_scanner", "扫码购", Icons.Rounded.QrCodeScanner),
-            Triple("refund_parcel", "购物退款", Icons.Rounded.LocalPostOffice),
-            Triple("local_post_office", "退货寄回", Icons.Rounded.LocalPostOffice)
-        ),
-        iconGroup(
-            "服饰美妆",
-            Triple("checkroom", "服饰", Icons.Rounded.Checkroom),
-            Triple("sport_shoe", "运动鞋服", Icons.Rounded.SportsSoccer),
-            Triple("face_retouching_natural", "美妆护肤", Icons.Rounded.FaceRetouchingNatural),
-            Triple("personal_care", "个护洗护", Icons.Rounded.Spa),
-            Triple("spa", "美容", Icons.Rounded.Spa),
-            Triple("content_cut", "理发", Icons.Rounded.ContentCut),
-            Triple("diamond", "首饰", Icons.Rounded.Diamond),
-            Triple("wrist_watch", "腕表", Icons.Rounded.Watch),
-            Triple("watch", "手表", Icons.Rounded.Watch),
-            Triple("dry_cleaning", "干洗", Icons.Rounded.DryCleaning),
-            Triple("iron", "熨烫", Icons.Rounded.Iron),
-            Triple("style", "穿搭", Icons.Rounded.Style),
-            Triple("auto_fix_high", "彩妆", Icons.Rounded.AutoFixHigh),
-            Triple("filter_vintage", "香氛", Icons.Rounded.FilterVintage),
-            Triple("brush", "美甲", Icons.Rounded.Brush)
-        ),
-        iconGroup(
-            "居家生活",
-            Triple("home", "居家", Icons.Rounded.Home),
-            Triple("cottage", "房租", Icons.Rounded.Cottage),
-            Triple("house_contract", "房租还贷", Icons.Rounded.Home),
-            Triple("property_fee", "物业费", Icons.Rounded.CorporateFare),
-            Triple("household_lamp", "日常家居", Icons.Rounded.Weekend),
-            Triple("chair", "家具", Icons.Rounded.Chair),
-            Triple("bed", "床品", Icons.Rounded.Bed),
-            Triple("bolt", "水电", Icons.Rounded.Bolt),
-            Triple("electric_plug", "电费", Icons.Rounded.Lightbulb),
-            Triple("water_drop", "水费", Icons.Rounded.WaterDrop),
-            Triple("lightbulb", "照明", Icons.Rounded.Lightbulb),
-            Triple("wifi", "网络", Icons.Rounded.Wifi),
-            Triple("cleaning_services", "家政", Icons.Rounded.CleaningServices),
-            Triple("local_laundry_service", "洗护", Icons.Rounded.LocalLaundryService),
-            Triple("yard", "园艺", Icons.Rounded.Yard),
-            Triple("pets", "宠物", Icons.Rounded.Pets),
-            Triple("pet_food", "宠粮", Icons.Rounded.SetMeal),
-            Triple("set_meal", "喂食", Icons.Rounded.SetMeal),
-            Triple("pet_supplies", "宠用品", Icons.Rounded.ShoppingBasket),
-            Triple("shopping_basket", "篮筐", Icons.Rounded.ShoppingBasket),
-            Triple("child_care", "育儿", Icons.Rounded.ChildCare),
-            Triple("stroller", "童车", Icons.Rounded.Stroller),
-            Triple("baby_rattle", "母婴玩具", Icons.Rounded.ChildCare),
-            Triple("toys", "玩具", Icons.Rounded.Toys),
-            Triple("weekend", "家居", Icons.Rounded.Weekend),
-            Triple("bathtub", "卫浴", Icons.Rounded.Bathtub),
-            Triple("ac_unit", "空调", Icons.Rounded.AcUnit),
-            Triple("propane_tank", "燃气", Icons.Rounded.PropaneTank),
-            Triple("handyman", "维修", Icons.Rounded.Handyman),
-            Triple("local_florist", "绿植", Icons.Rounded.LocalFlorist)
-        ),
-        iconGroup(
-            "数码通信",
-            Triple("devices", "数码", Icons.Rounded.Devices),
-            Triple("smartphone_dev", "手机数码", Icons.Rounded.Smartphone),
-            Triple("laptop_mac", "电脑", Icons.Rounded.LaptopMac),
-            Triple("phone_android", "话费", Icons.Rounded.PhoneAndroid),
-            Triple("headphones", "配件", Icons.Rounded.Headphones),
-            Triple("tv", "电视", Icons.Rounded.Tv),
-            Triple("appliance_washer", "生活电器", Icons.Rounded.LocalLaundryService),
-            Triple("server_rack", "服务器", Icons.Rounded.CloudDone),
-            Triple("virtual_recharge", "虚拟充值", Icons.Rounded.Bolt),
-            Triple("camera_alt", "摄影", Icons.Rounded.CameraAlt),
-            Triple("subscriptions", "订阅", Icons.Rounded.Subscriptions),
-            Triple("cloud_done", "软件会员", Icons.Rounded.CloudDone),
-            Triple("smart_toy", "AI", Icons.Rounded.SmartToy),
-            Triple("tablet_mac", "平板", Icons.Rounded.TabletMac),
-            Triple("desktop_windows", "外包", Icons.Rounded.DesktopWindows),
-            Triple("keyboard", "外设", Icons.Rounded.Keyboard),
-            Triple("router", "宽带", Icons.Rounded.Router),
-            Triple("sim_card", "流量卡", Icons.Rounded.SimCard),
-            Triple("speaker", "音响", Icons.Rounded.Speaker),
-            Triple("print", "打印", Icons.Rounded.Print)
-        ),
-        iconGroup(
-            "娱乐休闲",
-            Triple("music_note", "音乐", Icons.Rounded.MusicNote),
-            Triple("sports_esports", "游戏", Icons.Rounded.SportsEsports),
-            Triple("movie", "电影", Icons.Rounded.Movie),
-            Triple("celebration", "聚会", Icons.Rounded.Celebration),
-            Triple("confirmation_number", "门票", Icons.Rounded.ConfirmationNumber),
-            Triple("fitness_center", "健身", Icons.Rounded.FitnessCenter),
-            Triple("sports_soccer", "运动", Icons.Rounded.SportsSoccer),
-            Triple("self_improvement", "瑜伽", Icons.Rounded.SelfImprovement),
-            Triple("forest", "露营", Icons.Rounded.Forest),
-            Triple("beach_access", "度假", Icons.Rounded.BeachAccess),
-            Triple("theater_comedy", "娱乐", Icons.Rounded.TheaterComedy),
-            Triple("mic", "稿费", Icons.Rounded.Mic),
-            Triple("sports_basketball", "球类", Icons.Rounded.SportsBasketball),
-            Triple("sports_tennis", "网球", Icons.Rounded.SportsTennis),
-            Triple("pool", "游泳", Icons.Rounded.Pool),
-            Triple("hiking", "徒步", Icons.Rounded.Hiking),
-            Triple("park", "公园", Icons.Rounded.Park),
-            Triple("nightlife", "夜生活", Icons.Rounded.Nightlife)
-        ),
-        iconGroup(
-            "医疗健康",
-            Triple("medical_services", "医疗", Icons.Rounded.MedicalServices),
-            Triple("local_hospital", "挂号", Icons.Rounded.LocalHospital),
-            Triple("medication", "买药", Icons.Rounded.Medication),
-            Triple("health_and_safety", "医保", Icons.Rounded.HealthAndSafety),
-            Triple("local_pharmacy", "药房", Icons.Rounded.LocalPharmacy),
-            Triple("vaccines", "疫苗", Icons.Rounded.Vaccines),
-            Triple("monitor_heart", "体检", Icons.Rounded.MonitorHeart),
-            Triple("healing", "护宠", Icons.Rounded.Healing),
-            Triple("bloodtype", "化验", Icons.Rounded.Bloodtype),
-            Triple("psychology", "心理", Icons.Rounded.Psychology),
-            Triple("visibility", "眼科", Icons.Rounded.Visibility),
-            Triple("elderly", "长辈", Icons.Rounded.Elderly)
-        ),
-        iconGroup(
-            "教育金融与人情",
-            Triple("school", "学习", Icons.Rounded.School),
-            Triple("book", "书籍", Icons.Rounded.Book),
-            Triple("menu_book", "读本", Icons.AutoMirrored.Rounded.MenuBook),
-            Triple("edit_note", "考证", Icons.Rounded.EditNote),
-            Triple("calculate", "退税", Icons.Rounded.Calculate),
-            Triple("stationery", "文具", Icons.AutoMirrored.Rounded.MenuBook),
-            Triple("office_folder", "办公用品", Icons.Rounded.Inventory2),
-            Triple("palette", "画材", Icons.Rounded.Palette),
-            Triple("favorite", "恋爱", Icons.Rounded.Favorite),
-            Triple("card_giftcard", "红包", Icons.Rounded.CardGiftcard),
-            Triple("card_membership", "礼金", Icons.Rounded.CardMembership),
-            Triple("redeem", "礼物", Icons.Rounded.Redeem),
-            Triple("volunteer_activism", "捐赠", Icons.Rounded.VolunteerActivism),
-            Triple("handshake", "往来", Icons.Rounded.Handshake),
-            Triple("groups", "社交", Icons.Rounded.Groups),
-            Triple("chat", "微信包", Icons.AutoMirrored.Rounded.Chat),
-            Triple("work", "工资", Icons.Rounded.Work),
-            Triple("schedule", "津贴", Icons.Rounded.Schedule),
-            Triple("payments", "底薪", Icons.Rounded.Payments),
-            Triple("commute_allowance", "餐车补", Icons.Rounded.Payments),
-            Triple("star", "奖金", Icons.Rounded.Star),
-            Triple("account_balance_wallet", "钱包", Icons.Rounded.AccountBalanceWallet),
-            Triple("account_balance", "政务", Icons.Rounded.AccountBalance),
-            Triple("assured_workload", "金融", Icons.Rounded.AssuredWorkload),
-            Triple("verified_user", "商保", Icons.Rounded.VerifiedUser),
-            Triple("credit_card", "刷卡", Icons.Rounded.CreditCard),
-            Triple("savings", "利息", Icons.Rounded.Savings),
-            Triple("trending_up", "理财", Icons.AutoMirrored.Rounded.TrendingUp),
-            Triple("trending_down", "亏损", Icons.AutoMirrored.Rounded.TrendingDown),
-            Triple("candlestick_chart", "股基", Icons.Rounded.CandlestickChart),
-            Triple("bar_chart", "绩效", Icons.Rounded.BarChart),
-            Triple("pie_chart", "分红", Icons.Rounded.PieChart),
-            Triple("monetization_on", "汇益", Icons.Rounded.MonetizationOn),
-            Triple("attach_money", "其他收", Icons.Rounded.AttachMoney),
-            Triple("currency_exchange", "汇兑", Icons.Rounded.CurrencyExchange),
-            Triple("percent", "利息税", Icons.Rounded.Percent),
-            Triple("receipt_long", "报销", Icons.AutoMirrored.Rounded.ReceiptLong),
-            Triple("request_quote", "理赔", Icons.Rounded.RequestQuote),
-            Triple("replay", "退款", Icons.Rounded.Replay),
-            Triple("point_of_sale", "营收", Icons.Rounded.PointOfSale),
-            Triple("corporate_fare", "租金", Icons.Rounded.CorporateFare),
-            Triple("badge", "公积金", Icons.Rounded.Badge),
-            Triple("priority_high", "丢失", Icons.Rounded.PriorityHigh),
-            Triple("label", "标签", Icons.AutoMirrored.Rounded.Label),
-            Triple("category", "分类", Icons.Rounded.Category),
-            Triple("more_horiz", "其他", Icons.Rounded.MoreHoriz),
-            Triple("menu_course", "课程", Icons.Rounded.Science),
-            Triple("science", "实验课", Icons.Rounded.Science),
-            Triple("early_edu", "早教", Icons.Rounded.Translate),
-            Triple("translate", "语言", Icons.Rounded.Translate),
-            Triple("business_center", "副业", Icons.Rounded.BusinessCenter),
-            Triple("emoji_events", "年终奖", Icons.Rounded.EmojiEvents)
-        )
-    )
+    val categoryIconGroups: List<IconGroupSpec> = PresetCatalog.categories.map { parent ->
+        val choices = buildList {
+            add(IconChoice(parent.icon, parent.name, parent.name))
+            parent.children.forEach { child -> add(IconChoice(child.icon, child.name, parent.name)) }
+            extraCategoryIcons[parent.icon]?.forEach { (key, label) -> add(IconChoice(key, label, parent.name)) }
+        }
+        IconGroupSpec(parent.name, choices)
+    }
 
-    val tagIconGroups: List<IconGroupSpec> = listOf(
-        iconGroup(
-            "渠道平台",
-            Triple("tag_pdd", "拼多多", Icons.Rounded.Loyalty),
-            Triple("tag_taobao", "淘宝", Icons.Rounded.ShoppingBag),
-            Triple("tag_jd", "京东", Icons.Rounded.LocalShipping),
-            Triple("tag_meituan", "美团", Icons.Rounded.Fastfood),
-            Triple("tag_offline", "线下", Icons.Rounded.Storefront),
-            Triple("tag_crossborder", "跨境", Icons.Rounded.Public)
-        ),
-        iconGroup(
-            "场景行程",
-            Triple("tag_commute", "通勤", Icons.Rounded.Subway),
-            Triple("tag_businesstrip", "差旅", Icons.Rounded.Luggage),
-            Triple("tag_travel", "旅行", Icons.Rounded.Flight),
-            Triple("tag_stockup", "囤货", Icons.Rounded.AddShoppingCart)
-        ),
-        iconGroup(
-            "消费属性",
-            Triple("tag_essential", "刚需", Icons.Rounded.Verified),
-            Triple("tag_installment", "分期", Icons.Rounded.CreditCard),
-            Triple("tag_discount", "立减", Icons.Rounded.LocalOffer),
-            Triple("tag_impulse", "冲动", Icons.Rounded.Bolt),
-            Triple("tag_large", "大额", Icons.Rounded.Diamond)
-        ),
-        iconGroup(
-            "对象账务",
-            Triple("tag_self", "自己", Icons.Rounded.Person),
-            Triple("tag_family", "家人", Icons.Rounded.FamilyRestroom),
-            Triple("tag_partner", "伴侣", Icons.Rounded.Favorite),
-            Triple("tag_aa", "AA", Icons.Rounded.Groups),
-            Triple("tag_taxdeduct", "抵税", Icons.Rounded.Calculate),
-            Triple("tag_renovation", "装修", Icons.Rounded.Handyman)
-        ),
-        iconGroup(
-            "更多扩展",
-            Triple("receipt_long", "报销", Icons.AutoMirrored.Rounded.ReceiptLong),
-            Triple("subscriptions", "订阅", Icons.Rounded.Subscriptions),
-            Triple("savings", "攒钱", Icons.Rounded.Savings),
-            Triple("replay", "退款", Icons.Rounded.Replay),
-            Triple("delivery_dining", "外卖", Icons.Rounded.DeliveryDining),
-            Triple("shopping_cart", "网购", Icons.Rounded.ShoppingCart),
-            Triple("celebration", "聚会", Icons.Rounded.Celebration),
-            Triple("hotel", "住宿", Icons.Rounded.Hotel),
-            Triple("schedule", "日常", Icons.Rounded.Schedule),
-            Triple("today", "周末", Icons.Rounded.Today),
-            Triple("event_repeat", "周期", Icons.Rounded.EventRepeat),
-            Triple("beach_access", "假日", Icons.Rounded.BeachAccess),
-            Triple("pets", "宠物", Icons.Rounded.Pets),
-            Triple("redeem", "送礼", Icons.Rounded.Redeem),
-            Triple("child_care", "孩子", Icons.Rounded.ChildCare),
-            Triple("elderly", "长辈", Icons.Rounded.Elderly),
-            Triple("handshake", "同事", Icons.Rounded.Handshake),
-            Triple("card_giftcard", "红包", Icons.Rounded.CardGiftcard),
-            Triple("star", "精选", Icons.Rounded.Star),
-            Triple("flag", "重点", Icons.Rounded.Flag),
-            Triple("bookmark", "待查", Icons.Rounded.Bookmark),
-            Triple("push_pin", "置顶", Icons.Rounded.PushPin),
-            Triple("priority_high", "注意", Icons.Rounded.PriorityHigh),
-            Triple("check_circle", "已核", Icons.Rounded.CheckCircle),
-            Triple("sell", "标记", Icons.Rounded.Sell),
-            Triple("auto_awesome", "心愿", Icons.Rounded.AutoAwesome)
-        )
-    )
+    val tagIconGroups: List<IconGroupSpec> = PresetCatalog.tagGroups.map { (group, tags) ->
+        IconGroupSpec(group, tags.map { IconChoice(it.icon, it.name, group) })
+    } + IconGroupSpec("更多图标", extraTagIcons.map { (key, label) -> IconChoice(key, label, "更多图标") })
 
     val selectableCategoryIcons: List<Pair<String, String>> =
         categoryIconGroups.flatMap { group -> group.items.map { it.key to it.label } }
@@ -821,12 +384,6 @@ object KairoIcons {
     val selectableTagIcons: List<Pair<String, String>> =
         tagIconGroups.flatMap { group -> group.items.map { it.key to it.label } }
 
-    private val categoryIconMap: Map<String, ImageVector> = buildMap {
-        categoryIconGroups.forEach { group ->
-            group.items.forEach { put(it.key, it.vector) }
-        }
-    }
-
     private val accountIconMap: Map<String, ImageVector> = buildMap {
         accountIconGroups.forEach { group ->
             group.items.forEach { put(it.key, it.vector) }
@@ -840,28 +397,15 @@ object KairoIcons {
         }
     }
 
-    private val tagIconMap: Map<String, ImageVector> = buildMap {
-        tagIconGroups.forEach { group ->
-            group.items.forEach { put(it.key, it.vector) }
-        }
-    }
-
     private val allIconMap: Map<String, ImageVector> = buildMap {
-        putAll(categoryIconMap)
         putAll(accountIconMap)
         putAll(ledgerIconMap)
-        putAll(tagIconMap)
         put("swap_horiz", Icons.Rounded.SwapHoriz)
         put("tune", Icons.Rounded.Tune)
     }
 
-    fun iconFor(key: String): ImageVector =
-        allIconMap[key.trim().lowercase(Locale.ROOT)] ?: Icons.Rounded.Category
-
-    fun categoryIcon(key: String): ImageVector {
-        val normalized = key.trim().lowercase(Locale.ROOT)
-        return categoryIconMap[normalized] ?: allIconMap[normalized] ?: Icons.Rounded.Category
-    }
+    fun categoryIcon(key: String): ImageVector = CartoonCategoryIcons.vector(key)
+        ?: allIconMap[key.trim().lowercase(Locale.ROOT)] ?: Icons.Rounded.Category
 
     fun accountIcon(key: String): ImageVector {
         val normalized = key.trim().lowercase(Locale.ROOT)
@@ -876,8 +420,7 @@ object KairoIcons {
     fun tagIcon(key: String): ImageVector? {
         val normalized = key.trim().lowercase(Locale.ROOT)
         if (normalized.isEmpty()) return null
-        return tagIconMap[normalized]
-            ?: categoryIconMap[normalized]
+        return CartoonCategoryIcons.vector(normalized)
             ?: allIconMap[normalized]
             ?: Icons.Rounded.Sell
     }
@@ -2031,6 +1574,11 @@ fun AmountText(
     )
 }
 
+/** 在浅色和深色的选中底色上保留分类色相，提高小字的对比度。 */
+@Composable
+internal fun catalogLabelColor(accent: Color): Color =
+    lerp(accent, MaterialTheme.colorScheme.onSurface, if (KairoTheme.semantic.isDark) 0.62f else 0.50f)
+
 /**
  * 彩色标签胶囊组件（支持展示态、可选前置小图标与多选交互态）。
  */
@@ -2054,11 +1602,7 @@ fun TagBadgeChip(
         onClick == null -> tagColor.copy(alpha = 0.10f)
         else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
     }
-    val fgColor = when {
-        selected -> tagColor
-        onClick == null -> tagColor
-        else -> MaterialTheme.colorScheme.onSurface
-    }
+    val fgColor = if (selected || onClick == null) catalogLabelColor(tagColor) else MaterialTheme.colorScheme.onSurface
     val border = when {
         isGlass && selected -> BorderStroke(1.dp, tagColor.copy(alpha = 0.85f))
         isGlass -> null
@@ -2102,7 +1646,7 @@ fun TagBadgeChip(
             if (iconKey.isNotBlank()) {
                 CartoonCategoryIcon(
                     iconKey = iconKey,
-                    size = if (compact) 13.dp else 15.dp,
+                    size = if (compact) 15.dp else 18.dp,
                     fallbackColorHex = colorHex
                 )
             } else {
@@ -2330,7 +1874,9 @@ fun GroupedIconPicker(
                 }
             } else {
                 LazyVerticalGrid(
-                    columns = GridCells.Fixed(5),
+                    columns = if (useCartoonCategoryIcons) {
+                        GridCells.Adaptive(with(LocalDensity.current) { 44.sp.toDp().coerceAtLeast(48.dp) })
+                    } else GridCells.Fixed(5),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 140.dp, max = gridMaxHeight.coerceAtLeast(140.dp)),
@@ -2364,7 +1910,7 @@ fun GroupedIconPicker(
                                     when {
                                         useCartoonCategoryIcons -> CartoonCategoryIcon(
                                             iconKey = item.key,
-                                            size = 26.dp,
+                                            size = 28.dp,
                                             fallbackColorHex = KairoIcons.fallbackTagColorHex(item.group)
                                         )
                                         useCartoonAccountIcons -> CartoonAccountIcon(
@@ -2398,7 +1944,7 @@ fun GroupedIconPicker(
                                         lineHeight = 13.sp
                                     ),
                                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (isSelected) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = if (isSelected) catalogLabelColor(accentColor) else MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     softWrap = false,
                                     overflow = TextOverflow.Ellipsis,
@@ -2452,7 +1998,7 @@ private fun PickerFilterPill(
                 lineHeight = 14.sp
             ),
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (selected) catalogLabelColor(accentColor) else MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             softWrap = false,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)

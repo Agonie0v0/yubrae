@@ -42,13 +42,7 @@ object RecordUsageRanker {
     const val TAG_TAB_ALL = "全部"
     const val TAG_TAB_FREQUENT = "常用"
 
-    val CANONICAL_TAG_GROUPS: List<String> = listOf(
-        "渠道平台",
-        "场景行程",
-        "消费属性",
-        "对象账务",
-        "自定义"
-    )
+    val CANONICAL_TAG_GROUPS: List<String> = PresetCatalog.tagGroups.keys.toList() + "自定义"
 
     private const val DAY_MILLIS = 86_400_000L
 
@@ -162,8 +156,9 @@ object RecordUsageRanker {
                 nameLower == needle -> 0
                 nameLower.startsWith(needle) -> 1
                 nameLower.contains(needle) -> 2
+                PresetCatalog.matchesAlias(cat, needle) -> 2
                 parentLower.startsWith(needle) -> 3
-                parentLower.contains(needle) -> 4
+                parentLower.contains(needle) || (parent != null && PresetCatalog.matchesAlias(parent, needle)) -> 4
                 else -> -1
             }
             if (score >= 0) {
@@ -190,7 +185,8 @@ object RecordUsageRanker {
         if (normalized.isEmpty()) return false
         return categories.any {
             it.type.equals(type, ignoreCase = true) &&
-                it.name.trim().equals(normalized, ignoreCase = true)
+                (it.name.trim().equals(normalized, ignoreCase = true) ||
+                    (it.isSystem && PresetCatalog.alternateName(it.name, it.type).equals(normalized, ignoreCase = true)))
         }
     }
 
@@ -250,7 +246,7 @@ object RecordUsageRanker {
                 entity.groupName.trim().isBlank() -> inferredGroup
                 !entity.isSystem &&
                     entity.groupName.trim() == "自定义" &&
-                    inferredGroup == "渠道平台" &&
+                    inferredGroup != "自定义" &&
                     entity.icon.trim().isEmpty() -> inferredGroup
                 else -> entity.groupName.trim()
             }
@@ -264,7 +260,7 @@ object RecordUsageRanker {
                 ?: stableFallbackColorHex(clean)
             val resolvedIcon = entity?.icon?.trim()?.takeIf { it.isNotEmpty() }
                 ?: matchedRule?.icon
-                ?: if (entity != null || inferredGroup == "渠道平台") {
+                ?: if (entity != null || inferredGroup != "自定义") {
                     suggestTagStyle(clean).first
                 } else {
                     ""
@@ -368,13 +364,12 @@ object RecordUsageRanker {
     fun suggestCategoryIconCandidates(name: String): List<String> {
         val text = name.trim().lowercase(Locale.ROOT)
         if (text.isEmpty()) return emptyList()
-        return KEYWORD_STYLE_RULES
-            .asSequence()
+        val preset = PresetCatalog.categoryStyle(text)?.first
+        val candidates = KEYWORD_STYLE_RULES.asSequence()
             .filter { rule -> rule.keywords.any { kw -> text.contains(kw) } }
             .map { it.icon }
             .filter { it != "category" }
-            .distinct()
-            .toList()
+        return (listOfNotNull(preset) + candidates).distinct()
     }
 
     /**
@@ -386,6 +381,7 @@ object RecordUsageRanker {
     ): Pair<String, Long> {
         val text = name.trim().lowercase(Locale.ROOT)
         if (text.isNotEmpty()) {
+            PresetCatalog.categoryStyle(text)?.let { (icon, color) -> return icon to (parent?.colorHex ?: color) }
             val matched = KEYWORD_STYLE_RULES.firstOrNull { rule ->
                 rule.keywords.any { kw -> text.contains(kw) }
             }
@@ -421,28 +417,21 @@ object RecordUsageRanker {
         return icon to color
     }
 
-    /**
-     * 根据标签名称推荐所属分组（7 大新增电商平台及主流渠道标签准确归类到「渠道平台」，其余回落「自定义」）。
-     */
     fun suggestTagGroup(name: String): String {
         val text = name.trim().lowercase(Locale.ROOT)
-        if (text.isNotEmpty()) {
-            val matched = TAG_STYLE_RULES.firstOrNull { rule ->
-                rule.groupName != null && rule.keywords.any { kw -> text.contains(kw) }
-            }
-            if (matched?.groupName != null) {
-                return matched.groupName
-            }
-        }
-        return "自定义"
+        val rule = findMatchedTagStyleRule(text) ?: return "自定义"
+        // 对泛词只推荐图案，避免把“日常手冲咖啡”一类自定义标签自动分到“消费特点”。
+        return rule.groupName?.takeIf { text in rule.keywords || text.contains(rule.keywords.first()) } ?: "自定义"
     }
 
     private fun findMatchedTagStyleRule(name: String): StyleRule? {
         val text = name.trim().lowercase(Locale.ROOT)
         if (text.isEmpty()) return null
-        return TAG_STYLE_RULES.firstOrNull { rule ->
-            rule.keywords.any { kw -> text.contains(kw) }
-        }
+        // 先识别平台名称，再匹配泛词。例如“饿了么外卖”不能被“外卖”抢先命中。
+        return PLATFORM_RULES.firstOrNull { text.contains(it.keywords.first()) }
+            ?: PRESET_TAG_RULES.firstOrNull { text.contains(it.keywords.first()) }
+            ?: PRESET_TAG_RULES.firstOrNull { rule -> rule.keywords.any { text.contains(it) } }
+            ?: EXTRA_TAG_RULES.firstOrNull { rule -> rule.keywords.any { text.contains(it) } }
     }
 
     fun stableFallbackColorHex(label: String): Long {
@@ -462,34 +451,14 @@ object RecordUsageRanker {
         "tag_offline", "sell", "bookmark", "star", "flag"
     )
 
-    private val TAG_STYLE_RULES: List<StyleRule> = listOf(
-        StyleRule(listOf("拼多多", "拼单", "百亿补贴"), "tag_pdd", 0xFFE11D48L, "渠道平台"),
-        StyleRule(listOf("淘宝", "天猫", "闲鱼"), "tag_taobao", 0xFFD97706L, "渠道平台"),
-        StyleRule(listOf("京东", "京喜"), "tag_jd", 0xFFDC2626L, "渠道平台"),
-        StyleRule(listOf("美团", "大众点评", "饿了么", "外卖", "闪购"), "tag_meituan", 0xFFF59E0BL, "渠道平台"),
-        StyleRule(listOf("抖音", "抖音商城", "douyin"), "music_note", 0xFF475569L, "渠道平台"),
-        StyleRule(listOf("小红书", "xiaohongshu", "xhs"), "book", 0xFFE11D48L, "渠道平台"),
-        StyleRule(listOf("得物", "识装", "duapp"), "sport_shoe", 0xFF0D9488L, "渠道平台"),
-        StyleRule(listOf("唯品会", "唯品", "vipshop"), "style", 0xFFDB2777L, "渠道平台"),
-        StyleRule(listOf("盒马", "盒马鲜生", "freshippo"), "local_grocery_store", 0xFF0284C7L, "渠道平台"),
-        StyleRule(listOf("山姆", "山姆会员", "samsclub", "sam's club"), "loyalty", 0xFF1D4ED8L, "渠道平台"),
-        StyleRule(listOf("线下", "门店", "实体", "堂食"), "tag_offline", 0xFF0D9488L, "渠道平台"),
-        StyleRule(listOf("跨境", "海淘", "免税", "进口", "关税"), "tag_crossborder", 0xFF4F46E5L, "渠道平台"),
-        StyleRule(listOf("通勤", "地铁", "公交", "早晚高峰"), "tag_commute", 0xFF0369A1L),
-        StyleRule(listOf("差旅", "出差", "商旅", "报销单"), "tag_businesstrip", 0xFF2563EBL),
-        StyleRule(listOf("旅行", "旅游", "度假", "游玩", "打卡"), "tag_travel", 0xFF0F766EL),
-        StyleRule(listOf("囤货", "大促", "双11", "双十一", "618"), "tag_stockup", 0xFF9333EAL),
-        StyleRule(listOf("刚需", "日常", "必需", "固定"), "tag_essential", 0xFF16A34AL),
-        StyleRule(listOf("分期", "白条", "花呗", "月供", "免息"), "tag_installment", 0xFF64748BL),
-        StyleRule(listOf("立减", "优惠", "满减", "神券", "折扣", "返现"), "tag_discount", 0xFF15803DL),
-        StyleRule(listOf("冲动", "种草", "剁手", "氪金"), "tag_impulse", 0xFFE11D48L),
-        StyleRule(listOf("大额", "贵重", "重磅"), "tag_large", 0xFFDC2626L),
-        StyleRule(listOf("自己", "个人", "私用"), "tag_self", 0xFF2AA876L),
-        StyleRule(listOf("家人", "父母", "家里", "家庭", "父母家"), "tag_family", 0xFFEA580CL),
-        StyleRule(listOf("伴侣", "对象", "恋爱", "纪念日", "约会"), "tag_partner", 0xFFEC4899L),
-        StyleRule(listOf("aa", "均摊", "平摊", "分摊"), "tag_aa", 0xFF0284C7L),
-        StyleRule(listOf("抵税", "退税", "发票", "专项扣除"), "tag_taxdeduct", 0xFF4F46E5L),
-        StyleRule(listOf("装修", "家装", "硬装", "软装", "改造"), "tag_renovation", 0xFF0D9488L),
+    private val PRESET_TAG_RULES = PresetCatalog.tags.map { tag ->
+        StyleRule(listOf(tag.name.lowercase()) + tag.keywords, tag.icon, tag.colorHex, tag.groupName)
+    }
+
+    private val PLATFORM_RULES = PRESET_TAG_RULES.filter { it.groupName == "渠道平台" }
+
+    private val EXTRA_TAG_RULES = listOf(
+        StyleRule(listOf("外卖", "送餐"), "delivery_dining", 0xFFEA580CL),
         StyleRule(listOf("报销", "公费"), "receipt_long", 0xFF0284C7L),
         StyleRule(listOf("订阅", "会员", "续费"), "subscriptions", 0xFF7C3AEDL),
         StyleRule(listOf("攒钱", "储蓄"), "savings", 0xFF16A34AL),

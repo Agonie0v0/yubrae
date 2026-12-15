@@ -50,7 +50,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -60,6 +59,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.yubrae.app.data.db.TagEntity
 import com.yubrae.app.data.db.TagTextCodec
@@ -84,12 +84,15 @@ import com.yubrae.app.ui.theme.liquidGlassTopAppBarColors
 
 private val TAG_PRESET_GROUPS = RecordUsageRanker.CANONICAL_TAG_GROUPS
 
+private fun TagEntity.displayIcon(): String =
+    icon.trim().ifBlank { RecordUsageRanker.suggestTagStyle(name).first }
+
 private fun resolveTagManageDisplayGroup(tag: TagEntity): String {
     val rawGroup = tag.groupName.trim()
     val inferred = RecordUsageRanker.suggestTagGroup(tag.name)
     return when {
         rawGroup.isEmpty() -> inferred
-        !tag.isSystem && rawGroup == "自定义" && inferred == "渠道平台" && tag.icon.trim().isEmpty() -> inferred
+        !tag.isSystem && rawGroup == "自定义" && inferred != "自定义" && tag.icon.isBlank() -> inferred
         else -> rawGroup
     }
 }
@@ -377,9 +380,7 @@ private fun TagRow(
     onDelete: () -> Unit
 ) {
     val tagColor = Color(tag.colorHex)
-    val resolvedIcon = remember(tag.name, tag.icon) {
-        tag.icon.trim().ifBlank { RecordUsageRanker.suggestTagStyle(tag.name).first }
-    }
+    val resolvedIcon = remember(tag.name, tag.icon) { tag.displayIcon() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -398,20 +399,11 @@ private fun TagRow(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
             ) {
-                if (resolvedIcon.isNotBlank()) {
-                    CartoonCategoryIcon(
-                        iconKey = resolvedIcon,
-                        size = 22.dp,
-                        fallbackColorHex = tag.colorHex
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(11.dp)
-                            .clip(CircleShape)
-                            .background(tagColor)
-                    )
-                }
+                CartoonCategoryIcon(
+                    iconKey = resolvedIcon,
+                    size = 28.dp,
+                    fallbackColorHex = tag.colorHex
+                )
             }
         }
         Spacer(modifier = Modifier.width(12.dp))
@@ -423,10 +415,12 @@ private fun TagRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                TagBadgeChip(
-                    name = tag.name,
-                    colorHex = tag.colorHex,
-                    iconKey = resolvedIcon,
+                Text(
+                    text = tag.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
                 if (tag.isSystem) {
@@ -480,15 +474,13 @@ private fun TagEditorDialog(
 ) {
     val isEditing = editing != null
     var name by remember(editing?.id) { mutableStateOf(editing?.name ?: "") }
-    var selectedGroup by remember(editing?.id) {
-        mutableStateOf(
-            if (editing != null) resolveTagManageDisplayGroup(editing) else "自定义"
-        )
-    }
-    var selectedIcon by remember(editing?.id) { mutableStateOf(editing?.icon ?: "") }
-    var selectedColor by remember(editing?.id) {
-        mutableLongStateOf(editing?.colorHex ?: KairoIcons.selectableColorPalette.first())
-    }
+    var chosenGroup by remember(editing?.id) { mutableStateOf(editing?.let(::resolveTagManageDisplayGroup)) }
+    var chosenIcon by remember(editing?.id) { mutableStateOf(editing?.displayIcon().orEmpty()) }
+    var chosenColor by remember(editing?.id) { mutableStateOf(editing?.colorHex) }
+    val suggestedStyle = remember(name) { RecordUsageRanker.suggestTagStyle(name) }
+    val selectedGroup = chosenGroup ?: remember(name) { RecordUsageRanker.suggestTagGroup(name) }
+    val selectedIcon = chosenIcon.ifBlank { if (name.isBlank()) "" else suggestedStyle.first }
+    val selectedColor = chosenColor ?: suggestedStyle.second
     var nameError by remember { mutableStateOf(false) }
 
     val groupChoices = remember(selectedGroup) {
@@ -507,9 +499,6 @@ private fun TagEditorDialog(
                         nameError = true
                         return@Button
                     }
-                    val resolvedIcon = selectedIcon.trim().ifBlank {
-                        RecordUsageRanker.suggestTagStyle(trimmed).first
-                    }
                     onSave(
                         TagEntity(
                             id = editing?.id ?: 0L,
@@ -518,7 +507,7 @@ private fun TagEditorDialog(
                             colorHex = selectedColor,
                             sortOrder = editing?.sortOrder ?: defaultSortOrder,
                             isSystem = editing?.isSystem ?: false,
-                            icon = resolvedIcon
+                            icon = selectedIcon
                         )
                     )
                 },
@@ -550,13 +539,10 @@ private fun TagEditorDialog(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                val previewIcon = selectedIcon.trim().ifBlank {
-                    name.trim().takeIf { it.isNotEmpty() }?.let { RecordUsageRanker.suggestTagStyle(it).first }.orEmpty()
-                }
                 TagBadgeChip(
                     name = name.trim().ifEmpty { "标签名称" },
                     colorHex = selectedColor,
-                    iconKey = previewIcon
+                    iconKey = selectedIcon
                 )
             }
 
@@ -591,7 +577,7 @@ private fun TagEditorDialog(
                     val isGroupSelected = selectedGroup == group
                     FilterChip(
                         selected = isGroupSelected,
-                        onClick = { selectedGroup = group },
+                        onClick = { chosenGroup = group },
                         label = { Text(group) },
                         colors = kairoFilterChipColors(),
                         border = kairoFilterChipBorder(selected = isGroupSelected)
@@ -600,14 +586,14 @@ private fun TagEditorDialog(
             }
 
             Text(
-                text = "标签图标（留空保存将按名称自动匹配）",
+                text = "标签图标",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             GroupedIconPicker(
                 groups = KairoIcons.tagIconGroups,
-                selectedKey = selectedIcon,
-                onSelect = { selectedIcon = it },
+                selectedKey = chosenIcon,
+                onSelect = { chosenIcon = it },
                 accentColor = Color(selectedColor),
                 allowClear = true,
                 clearLabel = "自动",
@@ -641,7 +627,7 @@ private fun TagEditorDialog(
                                     Modifier
                                 }
                             )
-                            .clickable { selectedColor = hex },
+                            .clickable { chosenColor = hex },
                         contentAlignment = Alignment.Center
                     ) {
                         if (isSelected) {

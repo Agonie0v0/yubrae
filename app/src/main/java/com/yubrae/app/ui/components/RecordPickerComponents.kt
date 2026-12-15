@@ -86,6 +86,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalDensity
 import com.yubrae.app.core.model.CurrencyCatalog
 import com.yubrae.app.core.model.MoneyAmount
 import com.yubrae.app.data.db.AccountEntity
@@ -94,6 +95,7 @@ import com.yubrae.app.data.db.CategoryEntity
 import com.yubrae.app.data.db.TagEntity
 import com.yubrae.app.data.db.TransactionEntity
 import com.yubrae.app.data.db.TransactionType
+import com.yubrae.app.domain.PresetCatalog
 import com.yubrae.app.domain.RecordUsageRanker
 import com.yubrae.app.domain.TagDisplayItem
 import com.yubrae.app.ui.theme.KairoTheme
@@ -128,30 +130,7 @@ private val QUICK_CATEGORY_ICON_KEYS: List<String> = listOf(
     "trending_up"
 )
 
-private val QUICK_TAG_ICON_KEYS: List<String> = listOf(
-    "",
-    "tag_pdd",
-    "tag_taobao",
-    "tag_jd",
-    "tag_meituan",
-    "tag_offline",
-    "tag_crossborder",
-    "tag_commute",
-    "tag_businesstrip",
-    "tag_travel",
-    "tag_stockup",
-    "tag_essential",
-    "tag_installment",
-    "tag_discount",
-    "tag_impulse",
-    "tag_large",
-    "tag_self",
-    "tag_family",
-    "tag_partner",
-    "tag_aa",
-    "tag_taxdeduct",
-    "tag_renovation"
-)
+private val QUICK_TAG_ICON_KEYS = listOf("") + PresetCatalog.tags.map { it.icon }
 
 private val SMART_TIME_FORMATTER = DateTimeFormatter.ofPattern("HH:mm")
 
@@ -274,7 +253,7 @@ internal fun CategoryExplorerPanel(
                     InlineSearchInputBar(
                         query = searchQuery,
                         onQueryChange = { searchQuery = it },
-                        placeholder = "搜索分类（如 外卖 / 地铁）",
+                        placeholder = "搜索分类或旧名称",
                         onFocusGained = onRequestImeFocus,
                         onFocusLost = onReleaseImeFocus,
                         onDone = {
@@ -408,7 +387,7 @@ internal fun CategoryExplorerPanel(
                                                 text = item.category.name,
                                                 style = MaterialTheme.typography.titleSmall,
                                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                                color = if (isSelected) catColor else MaterialTheme.colorScheme.onSurface
+                                                color = if (isSelected) catalogLabelColor(catColor) else MaterialTheme.colorScheme.onSurface
                                             )
                                             Text(
                                                 text = item.parent?.let { "隶属于 ${it.name}" } ?: "一级分类",
@@ -495,7 +474,7 @@ internal fun CategoryExplorerPanel(
                                                 Text(
                                                     text = cat.name,
                                                     style = MaterialTheme.typography.labelMedium,
-                                                    color = if (isSelected) catColor else MaterialTheme.colorScheme.onSurface,
+                                                    color = if (isSelected) catalogLabelColor(catColor) else MaterialTheme.colorScheme.onSurface,
                                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                                     maxLines = 1
                                                 )
@@ -506,7 +485,7 @@ internal fun CategoryExplorerPanel(
                             }
                         }
 
-                        // 2. 全部分类 5 列卡通网格（网格末自带 + 新建格）
+                        // 2. 全部分类自适应卡通网格（网格末自带 + 新建格）
                         if (parents.isEmpty()) {
                             Column(
                                 modifier = Modifier
@@ -530,144 +509,145 @@ internal fun CategoryExplorerPanel(
                             val gridSlots: List<CategoryEntity?> = remember(parents) {
                                 parents.map<CategoryEntity, CategoryEntity?> { it } + null
                             }
-                            val parentRows = remember(gridSlots) { gridSlots.chunked(5) }
-
-                            Column(verticalArrangement = Arrangement.spacedBy(if (compactMode) 4.dp else 6.dp)) {
-                                parentRows.forEach { rowSlots ->
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        rowSlots.forEach { slot ->
-                                            if (slot == null) {
-                                                AddCategoryGridCell(
-                                                    compactMode = compactMode,
-                                                    onClick = { openInlineCreate("", null) },
-                                                    modifier = Modifier.weight(1f)
-                                                )
-                                            } else {
-                                                val isParentActive = activeParentId == slot.id
-                                                val hasChildren = !childrenByParent[slot.id].isNullOrEmpty()
-                                                CategoryGridCellTile(
-                                                    category = slot,
-                                                    selected = isParentActive,
-                                                    hasChildren = hasChildren,
-                                                    compactMode = compactMode,
-                                                    onClick = { onSelectCategory(slot.id) },
-                                                    modifier = Modifier.weight(1f)
-                                                )
-                                            }
-                                        }
-                                        repeat(5 - rowSlots.size) {
-                                            Spacer(modifier = Modifier.weight(1f))
-                                        }
-                                    }
-
-                                    // 选中含子类的大类时，紧贴该行下方展示清晰二级分类与「+ 子类」入口
-                                    val rowContainsActiveParent = activeParentId != null &&
-                                        rowSlots.any { it?.id == activeParentId }
-                                    if (rowContainsActiveParent && activeParent != null && subCategories.isNotEmpty()) {
-                                        GlassAdaptiveSurface(
-                                            shape = RoundedCornerShape(12.dp),
-                                            tintColor = Color(activeParent.colorHex).copy(alpha = 0.08f),
-                                            fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                            fallbackBorder = BorderStroke(
-                                                0.6.dp,
-                                                Color(activeParent.colorHex).copy(alpha = 0.28f)
-                                            ),
-                                            modifier = Modifier.fillMaxWidth()
+                            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                                val labelWidth = with(LocalDensity.current) { 44.sp.toDp() }
+                                val columns = (maxWidth / (labelWidth + 10.dp)).toInt().coerceIn(2, 5)
+                                val parentRows = remember(gridSlots, columns) { gridSlots.chunked(columns) }
+                                Column(verticalArrangement = Arrangement.spacedBy(if (compactMode) 4.dp else 6.dp)) {
+                                    parentRows.forEach { rowSlots ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
-                                            Column(
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.SpaceBetween
-                                                ) {
-                                                    Text(
-                                                        text = "${activeParent.name} · 细分",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = Color(activeParent.colorHex),
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                        modifier = Modifier
-                                                            .weight(1f, fill = false)
-                                                            .padding(end = 8.dp)
+                                            rowSlots.forEach { slot ->
+                                                if (slot == null) {
+                                                    AddCategoryGridCell(
+                                                        compactMode = compactMode,
+                                                        onClick = { openInlineCreate("", null) },
+                                                        modifier = Modifier.weight(1f)
                                                     )
-                                                    Text(
-                                                        text = if (selectedCategoryId == activeParent.id) "当前：大类默认" else "点击可切回大类",
-                                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        maxLines = 1,
-                                                        softWrap = false
+                                                } else {
+                                                    val isParentActive = activeParentId == slot.id
+                                                    CategoryGridCellTile(
+                                                        category = slot,
+                                                        selected = isParentActive,
+                                                        compactMode = compactMode,
+                                                        onClick = { onSelectCategory(slot.id) },
+                                                        modifier = Modifier.weight(1f)
                                                     )
                                                 }
-                                                FlowRow(
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            }
+                                            repeat(columns - rowSlots.size) {
+                                                Spacer(modifier = Modifier.weight(1f))
+                                            }
+                                        }
+
+                                        // 选中含子类的大类时，紧贴该行下方展示清晰二级分类与「+ 子类」入口
+                                        val rowContainsActiveParent = activeParentId != null &&
+                                            rowSlots.any { it?.id == activeParentId }
+                                        if (rowContainsActiveParent && activeParent != null && subCategories.isNotEmpty()) {
+                                            GlassAdaptiveSurface(
+                                                shape = RoundedCornerShape(12.dp),
+                                                tintColor = Color(activeParent.colorHex).copy(alpha = 0.08f),
+                                                fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                                fallbackBorder = BorderStroke(
+                                                    0.6.dp,
+                                                    Color(activeParent.colorHex).copy(alpha = 0.28f)
+                                                ),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                                 ) {
-                                                    subCategories.forEach { sub ->
-                                                        val isSubSelected = selectedCategoryId == sub.id
-                                                        SubCategoryCartoonPill(
-                                                            category = sub,
-                                                            selected = isSubSelected,
-                                                            onClick = {
-                                                                onSelectCategory(if (isSubSelected) activeParent.id else sub.id)
-                                                            }
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.SpaceBetween
+                                                    ) {
+                                                        Text(
+                                                            text = "${activeParent.name} · 二级分类",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = catalogLabelColor(Color(activeParent.colorHex)),
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier
+                                                                .weight(1f, fill = false)
+                                                                .padding(end = 8.dp)
+                                                        )
+                                                        Text(
+                                                            text = if (selectedCategoryId == activeParent.id) "可选" else "再点一次取消",
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 1,
+                                                            softWrap = false
                                                         )
                                                     }
-                                                    val addSubContent: @Composable () -> Unit = {
-                                                        Row(
-                                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                                        ) {
-                                                            Icon(
-                                                                imageVector = Icons.Rounded.Add,
-                                                                contentDescription = null,
-                                                                tint = MaterialTheme.colorScheme.primary,
-                                                                modifier = Modifier.size(13.dp)
-                                                            )
-                                                            Text(
-                                                                text = "子类",
-                                                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
-                                                                color = MaterialTheme.colorScheme.primary,
-                                                                fontWeight = FontWeight.SemiBold
+                                                    FlowRow(
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        subCategories.forEach { sub ->
+                                                            val isSubSelected = selectedCategoryId == sub.id
+                                                            SubCategoryCartoonPill(
+                                                                category = sub,
+                                                                selected = isSubSelected,
+                                                                onClick = {
+                                                                    onSelectCategory(if (isSubSelected) activeParent.id else sub.id)
+                                                                }
                                                             )
                                                         }
-                                                    }
-                                                    if (KairoTheme.semantic.isLiquidGlass) {
-                                                        Surface(
-                                                            shape = CircleShape,
-                                                            color = Color.Transparent,
-                                                            contentColor = MaterialTheme.colorScheme.primary,
-                                                            modifier = Modifier
-                                                                .liquidGlassPress(maxScale = 1.045f)
-                                                                .clip(CircleShape)
-                                                                .liquidGlassWithin(
-                                                                    shape = CircleShape,
-                                                                    active = false,
-                                                                    accentTint = MaterialTheme.colorScheme.primary
+                                                        val addSubContent: @Composable () -> Unit = {
+                                                            Row(
+                                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                            ) {
+                                                                Icon(
+                                                                    imageVector = Icons.Rounded.Add,
+                                                                    contentDescription = null,
+                                                                    tint = MaterialTheme.colorScheme.primary,
+                                                                    modifier = Modifier.size(13.dp)
                                                                 )
-                                                                .clickable { openInlineCreate("", activeParent.id) },
-                                                            content = addSubContent
-                                                        )
-                                                    } else {
-                                                        GlassAdaptivePill(
-                                                            selected = false,
-                                                            accentTint = MaterialTheme.colorScheme.primary,
-                                                            fallbackColor = Color.Transparent,
-                                                            fallbackBorder = BorderStroke(
-                                                                0.7.dp,
-                                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                                                            ),
-                                                            contentColor = MaterialTheme.colorScheme.primary,
-                                                            onClick = { openInlineCreate("", activeParent.id) },
-                                                            content = addSubContent
-                                                        )
+                                                                Text(
+                                                                    text = "子类",
+                                                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
+                                                                    color = MaterialTheme.colorScheme.primary,
+                                                                    fontWeight = FontWeight.SemiBold
+                                                                )
+                                                            }
+                                                        }
+                                                        if (KairoTheme.semantic.isLiquidGlass) {
+                                                            Surface(
+                                                                shape = CircleShape,
+                                                                color = Color.Transparent,
+                                                                contentColor = MaterialTheme.colorScheme.primary,
+                                                                modifier = Modifier
+                                                                    .liquidGlassPress(maxScale = 1.045f)
+                                                                    .clip(CircleShape)
+                                                                    .liquidGlassWithin(
+                                                                        shape = CircleShape,
+                                                                        active = false,
+                                                                        accentTint = MaterialTheme.colorScheme.primary
+                                                                    )
+                                                                    .clickable { openInlineCreate("", activeParent.id) },
+                                                                content = addSubContent
+                                                            )
+                                                        } else {
+                                                            GlassAdaptivePill(
+                                                                selected = false,
+                                                                accentTint = MaterialTheme.colorScheme.primary,
+                                                                fallbackColor = Color.Transparent,
+                                                                fallbackBorder = BorderStroke(
+                                                                    0.7.dp,
+                                                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                                                ),
+                                                                contentColor = MaterialTheme.colorScheme.primary,
+                                                                onClick = { openInlineCreate("", activeParent.id) },
+                                                                content = addSubContent
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
@@ -687,7 +667,6 @@ internal fun CategoryExplorerPanel(
 private fun CategoryGridCellTile(
     category: CategoryEntity,
     selected: Boolean,
-    hasChildren: Boolean,
     compactMode: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -716,32 +695,18 @@ private fun CategoryGridCellTile(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            CategoryIconBadge(
-                iconKey = category.icon,
-                colorHex = category.colorHex,
-                size = if (compactMode) 34.dp else 38.dp,
-                iconSize = if (compactMode) 17.dp else 19.dp,
-                selected = selected
-            )
-            if (hasChildren) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(catColor.copy(alpha = 0.85f))
-                        .border(1.dp, MaterialTheme.colorScheme.surface, CircleShape)
-                )
-            }
-        }
+        CategoryIconBadge(
+            iconKey = category.icon,
+            colorHex = category.colorHex,
+            size = if (compactMode) 34.dp else 38.dp
+        )
         Text(
             text = category.name,
             style = MaterialTheme.typography.labelSmall.copy(
                 fontSize = if (compactMode) 10.5.sp else 11.sp,
                 lineHeight = 13.sp
             ),
-            color = if (selected) catColor else MaterialTheme.colorScheme.onSurface,
+            color = if (selected) catalogLabelColor(catColor) else MaterialTheme.colorScheme.onSurface,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -811,13 +776,13 @@ private fun SubCategoryCartoonPill(
         ) {
             CartoonCategoryIcon(
                 iconKey = category.icon,
-                size = 16.dp,
+                size = 18.dp,
                 fallbackColorHex = category.colorHex
             )
             Text(
                 text = category.name,
                 style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
-                color = if (selected) catColor else MaterialTheme.colorScheme.onSurface,
+                color = if (selected) catalogLabelColor(catColor) else MaterialTheme.colorScheme.onSurface,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -1165,7 +1130,7 @@ private fun QuickCreateCategoryInline(
 
 /**
  * 纯内嵌分组标签选择器（严禁 Dialog / DropdownMenu，支持搜索即一键新建、分组筛选与常用排行）：
- * 彻底替代旧版 98dp 小缝隙标签框，提供渠道平台/场景行程/消费属性/对象账务/自定义的清晰归类视图。
+ * 标签分组、搜索与快速新建。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -1218,7 +1183,7 @@ internal fun GroupedTagPickerPanel(
             } else {
                 suggested.second
             }
-            val resolvedGroup = if (showCreateStyleDrawer) newTagGroup else "自定义"
+            val resolvedGroup = if (showCreateStyleDrawer) newTagGroup else RecordUsageRanker.suggestTagGroup(trimmedQuery)
             val resolvedIcon = if (showCreateStyleDrawer && newTagIcon.isNotBlank()) {
                 newTagIcon
             } else {
@@ -1315,11 +1280,13 @@ internal fun GroupedTagPickerPanel(
             query = searchQuery,
             onQueryChange = { incoming ->
                 searchQuery = incoming
-                if (incoming.isNotBlank()) {
-                    newTagColor = KairoIcons.fallbackTagColorHex(incoming.trim())
+                if (!showCreateStyleDrawer) {
+                    newTagGroup = RecordUsageRanker.suggestTagGroup(incoming)
+                    newTagColor = RecordUsageRanker.suggestTagStyle(incoming).second
+                    newTagIcon = ""
                 }
             },
-            placeholder = "搜索标签，或直接输入新标签名",
+            placeholder = "搜索或新建标签",
             onFocusGained = onRequestImeFocus,
             onFocusLost = onReleaseImeFocus,
             onDone = {
@@ -1352,20 +1319,11 @@ internal fun GroupedTagPickerPanel(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = Color(newTagColor),
-                            modifier = Modifier.size(22.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Add,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            }
-                        }
+                        CartoonCategoryIcon(
+                            iconKey = newTagIcon.ifBlank { RecordUsageRanker.suggestTagStyle(trimmedQuery).first },
+                            size = 26.dp,
+                            fallbackColorHex = newTagColor
+                        )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "新建并选中 #$trimmedQuery",
@@ -1556,10 +1514,15 @@ internal fun GroupedTagPickerPanel(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
+                            CartoonCategoryIcon(
+                                iconKey = meta?.icon?.takeIf { it.isNotBlank() } ?: RecordUsageRanker.suggestTagStyle(tagName).first,
+                                size = 16.dp,
+                                fallbackColorHex = colorHex
+                            )
                             Text(
-                                text = "#$tagName",
+                                text = tagName,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = color,
+                                color = catalogLabelColor(color),
                                 fontWeight = FontWeight.Bold
                             )
                             Icon(
@@ -1599,7 +1562,7 @@ internal fun GroupedTagPickerPanel(
             }
         }
 
-        // 分组筛选 Tab（全部 / 常用 / 渠道平台 / 场景行程 / 消费属性 / 对象账务 / 自定义）
+        // 分组筛选
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically

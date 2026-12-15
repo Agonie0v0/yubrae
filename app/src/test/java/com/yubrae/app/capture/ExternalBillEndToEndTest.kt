@@ -251,6 +251,7 @@ class ExternalBillEndToEndTest {
         assertEquals("USD", tx.origCurrency)
         assertEquals(MoneyAmount.parseToMicros("19.99")!!, tx.origAmountMicros)
         assertEquals(usdAccountId, tx.accountId)
+        assertEquals("数字服务", categoryDao.getById(tx.categoryId!!)!!.name)
         assertEquals("OpenAI", tx.merchant)
         assertEquals(MoneyAmount.parseToMicros("0.50")!!, tx.feeAmountMicros)
         assertEquals(MoneyAmount.parseToMicros("1.00")!!, tx.discountAmountMicros)

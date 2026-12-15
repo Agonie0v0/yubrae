@@ -688,7 +688,7 @@ class CaptureOrchestrator(
                 .ifEmpty { categories }
             val explicitTarget = draft.categoryName.trim()
             val matchedByName = if (explicitTarget.isNotBlank() && explicitTarget !in FALLBACK_CATEGORY_NAMES) {
-                typedCategories.firstOrNull { it.name.equals(explicitTarget, ignoreCase = true) }
+                findExactCategoryMatch(explicitTarget, typedCategories)
             } else {
                 null
             }
@@ -1758,14 +1758,10 @@ class CaptureOrchestrator(
             .ifEmpty { categories }
         val target = categoryName?.trim().orEmpty()
         if (target.isNotEmpty()) {
-            // 1. 精确 / 包含匹配用户已有分类
-            typedCategories.firstOrNull { it.name.equals(target, ignoreCase = true) }?.let { return it }
-            typedCategories.firstOrNull { it.name.contains(target, ignoreCase = true) }?.let { return it }
-
-            // 2. 接入 AutoAccounting 57 标准分类映射表 (JsCategoryMapper)
+            // 优先匹配外部原文和映射后的标准分类，再尝试模糊匹配。
             val mappedCandidates = JsCategoryMapper.mapToYubraeCandidates(target, type)
             val nonFallbackCandidates = mappedCandidates.filterNot { it in FALLBACK_CATEGORY_NAMES }
-            findCategoryByCandidates(nonFallbackCandidates, typedCategories)?.let { return it }
+            findBestCategoryMatch((listOf(target) + nonFallbackCandidates).distinct(), typedCategories)?.let { return it }
         }
 
         return localRuleParser.resolveCategory(
@@ -1775,21 +1771,6 @@ class CaptureOrchestrator(
             ruleDefaultCategoryName = target,
             categories = categories
         )
-    }
-
-    private fun findCategoryByCandidates(
-        candidates: List<String>,
-        typedCategories: List<CategoryEntity>
-    ): CategoryEntity? {
-        for (candidate in candidates) {
-            typedCategories.firstOrNull { it.name.equals(candidate, ignoreCase = true) }?.let { return it }
-        }
-        for (candidate in candidates) {
-            typedCategories.firstOrNull {
-                it.name.contains(candidate, ignoreCase = true) || candidate.contains(it.name, ignoreCase = true)
-            }?.let { return it }
-        }
-        return null
     }
 
     private fun buildScreenLogTitle(packageName: String, pageKind: ScreenPageKind): String {

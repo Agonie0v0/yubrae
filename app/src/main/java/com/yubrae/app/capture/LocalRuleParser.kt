@@ -492,21 +492,6 @@ class LocalRuleParser {
         return TAKEOUT_OVERRIDE_KEYWORDS.any { fullHaystack.contains(it) }
     }
 
-    private fun findBestCategoryMatch(
-        candidateNames: List<String>,
-        categories: List<CategoryEntity>
-    ): CategoryEntity? {
-        for (candidate in candidateNames) {
-            categories.firstOrNull { it.name.equals(candidate, ignoreCase = true) }?.let { return it }
-        }
-        for (candidate in candidateNames) {
-            categories.firstOrNull {
-                it.name.contains(candidate, ignoreCase = true) || candidate.contains(it.name, ignoreCase = true)
-            }?.let { return it }
-        }
-        return null
-    }
-
     private fun extractAmountAndCurrency(cleanedText: String): Pair<Long, String>? {
         // 优先 1：动账动词紧跟币种与金额
         VERB_AMOUNT_REGEX.find(cleanedText)?.let { match ->
@@ -1067,7 +1052,7 @@ class LocalRuleParser {
         )
 
         private val COMMUTE_TAG_CATEGORIES = setOf(
-            "地铁公交", "网约打车", "共享单车", "交通出行", "交通", "通勤"
+            "地铁公交", "打车", "网约打车", "共享单车", "交通出行", "交通", "通勤"
         )
 
         private val COMMUTE_EXPLICIT_PHRASES = listOf(
@@ -1100,7 +1085,7 @@ class LocalRuleParser {
         )
 
         private val TRAVEL_TAG_CATEGORIES = setOf(
-            "差旅住宿", "机票船票", "高铁火车", "酒店民宿", "旅游门票", "差旅", "住宿", "旅行"
+            "旅行住宿", "差旅住宿", "机票船票", "高铁火车", "酒店民宿", "景点门票", "旅游门票", "差旅", "住宿", "旅行"
         )
 
         private val TRAVEL_BOOKING_BRANDS = listOf(
@@ -1325,7 +1310,7 @@ class LocalRuleParser {
         private val TAKEOUT_CANDIDATE_CATEGORIES = listOf("外卖", "餐饮美食", "餐饮")
 
         private val DINING_CATEGORY_NAMES = setOf(
-            "早餐", "三餐外食", "咖啡茶饮", "零食甜品", "聚餐请客", "餐饮美食", "餐饮"
+            "早餐", "三餐外食", "咖啡茶饮", "零食甜品", "聚餐宴请", "餐饮美食", "餐饮"
         )
 
         private val TAKEOUT_OVERRIDE_KEYWORDS = listOf(
@@ -1333,10 +1318,10 @@ class LocalRuleParser {
         )
 
         private val EXPENSE_CATEGORY_KEYWORDS: List<Pair<List<String>, List<String>>> = listOf(
-            // 1. 具体商品/垂直领域优先于泛电商平台（如 淘宝买猫粮 -> 宠物食品，Amazon 买书 -> 书籍资料/日用购物）
+            // 1. 具体商品/垂直领域优先于泛电商平台（如 淘宝买猫粮 -> 宠物口粮，Amazon 买书 -> 书籍资料/日用购物）
             listOf(
-                "猫粮", "狗粮", "猫条", "猫罐头", "冻干", "宠物食品", "宠物零食", "幼猫粮", "成猫粮"
-            ) to listOf("宠物食品", "宠物生活", "日用购物"),
+                "猫粮", "狗粮", "猫条", "猫罐头", "冻干", "宠物食品", "宠物口粮", "宠物零食", "幼猫粮", "成猫粮"
+            ) to listOf("宠物口粮", "宠物生活", "日用购物"),
             listOf(
                 "宠物医院", "宠物医疗", "宠物疫苗", "驱虫", "绝育", "宠物看病", "宠物体检"
             ) to listOf("宠物医疗", "宠物生活", "医疗健康"),
@@ -1386,7 +1371,7 @@ class LocalRuleParser {
                 "理发", "剪发", "烫发", "染发", "美发", "理发店", "美甲", "美睫", "美容院", "spa"
             ) to listOf("理发美甲", "服饰美容", "日用购物"),
             listOf(
-                "项链", "耳环", "戒指", "手链", "手表", "墨镜", "太阳镜", "眼镜", "配饰", "首饰", "周大福", "老凤祥"
+                "项链", "耳环", "戒指", "手链", "手表", "墨镜", "太阳镜", "眼镜", "配饰", "首饰", "珠宝", "周大福", "老凤祥"
             ) to listOf("配饰首饰", "服饰美容", "日用购物"),
 
             listOf(
@@ -1443,8 +1428,8 @@ class LocalRuleParser {
                 "微信红包", "支付宝红包", "qq红包", "口令红包", "发口令红包", "发红包", "份子钱", "随礼", "礼金", "红包礼金"
             ) to listOf("红包礼金", "人情社交", "其他支出"),
             listOf(
-                "送礼", "礼品", "礼物", "花束", "鲜花", "请客"
-            ) to listOf("送礼请客", "人情社交", "其他支出"),
+                "送礼", "礼品", "礼物", "花束", "鲜花"
+            ) to listOf("赠送礼物", "社交人情", "其他支出"),
             listOf(
                 "孝敬", "给妈妈", "给爸爸"
             ) to listOf("孝敬长辈", "人情社交", "其他支出"),
@@ -1455,7 +1440,7 @@ class LocalRuleParser {
             listOf(
                 "机票", "航空", "国航", "东航", "南航", "海航", "春秋航空", "吉祥航空",
                 "登机牌", "船票", "flight", "airline"
-            ) to listOf("机票船票", "差旅住宿", "交通出行"),
+            ) to listOf("机票船票", "交通出行", "旅行住宿"),
             listOf(
                 "酒店", "宾馆", "民宿", "客栈", "全季", "亚朵", "汉庭", "如家",
                 "万豪", "希尔顿", "洲际", "airbnb", "booking", "agoda", "hotel"
@@ -1465,12 +1450,12 @@ class LocalRuleParser {
             ) to listOf("旅游门票", "差旅住宿", "休闲娱乐"),
 
             listOf(
-                "openai", "chatgpt", "anthropic", "claude", "gemini", "copilot", "cursor", "midjourney",
+                "openai", "chatgpt", "anthropic", "claude", "gemini", "copilot", "cursor", "midjourney", "云服务",
                 "hetzner", "aws", "cloudflare", "vultr", "digitalocean", "linode", "vercel",
                 "阿里云", "腾讯云", "百度网盘", "夸克网盘", "icloud", "onedrive"
             ) to listOf("AI与云服务", "数字订阅", "订阅"),
             listOf(
-                "spotify", "netflix", "youtube", "disney+", "bilibili", "b站", "大会员",
+                "spotify", "netflix", "youtube", "disney+", "bilibili", "b站", "大会员", "影音会员", "影音音乐",
                 "爱奇艺", "腾讯视频", "优酷", "芒果tv", "网易云", "qq音乐", "酷狗", "apple music"
             ) to listOf("影音音乐", "数字订阅", "休闲娱乐"),
             listOf(
@@ -1518,7 +1503,7 @@ class LocalRuleParser {
                 "停车", "停车场", "高速", "过路费", "etc", "parking"
             ) to listOf("停车过路", "交通出行", "交通"),
             listOf(
-                "洗车", "保养", "汽修", "4s店", "换胎", "途虎"
+                "洗车", "保养", "汽修", "4s店", "换胎", "途虎", "养车", "车辆养护"
             ) to listOf("养车维修", "交通出行", "交通"),
 
             // 餐饮美食二级（外卖优先于普通餐饮）
@@ -1540,8 +1525,8 @@ class LocalRuleParser {
                 "水果", "车厘子", "草莓", "西瓜", "芒果", "榴莲", "海鲜", "生鲜"
             ) to listOf("水果生鲜", "餐饮美食", "餐饮"),
             listOf(
-                "火锅", "海底捞", "巴奴", "烧烤", "烤肉", "烤鱼", "小龙虾", "酒吧", "清吧", "精酿", "聚餐", "西贝"
-            ) to listOf("聚餐请客", "餐饮美食", "餐饮"),
+                "火锅", "海底捞", "巴奴", "烧烤", "烤肉", "烤鱼", "小龙虾", "酒吧", "清吧", "精酿", "聚餐", "请客", "宴请", "西贝"
+            ) to listOf("聚餐宴请", "餐饮美食", "餐饮"),
             listOf(
                 "香烟", "卷烟", "茅台", "五粮液", "白酒", "红酒", "啤酒", "茶叶", "普洱", "龙井"
             ) to listOf("烟酒茶", "餐饮美食", "餐饮"),
@@ -1581,7 +1566,7 @@ class LocalRuleParser {
             listOf(
                 "四件套", "床单", "被套", "被子", "枕头", "家纺", "南极人", "水星家纺", "富安娜", "洁丽雅",
                 "毛巾", "浴巾", "纸巾", "抽纸", "卷纸", "卫生纸", "洗洁精", "洗衣液", "沐浴露", "洗发水",
-                "牙膏", "牙刷", "垃圾袋", "收纳", "衣架", "宜家", "ikea", "家居"
+                "牙膏", "牙刷", "垃圾袋", "收纳", "衣架", "宜家", "ikea", "家居", "日用品", "日用百货"
             ) to listOf("家居日用", "日用购物", "购物"),
             listOf(
                 "便利店", "便利蜂", "7-11", "711", "7-eleven", "全家", "罗森", "lawson",
@@ -1602,26 +1587,26 @@ class LocalRuleParser {
             listOf("购物退款", "退货", "退款", "退回", "refund") to listOf("购物退款", "报销退款", "退款"),
             listOf("报销", "reimburse") to listOf("公司报销", "报销退款", "退款"),
             listOf("理赔", "赔付") to listOf("保险理赔", "报销退款", "退款"),
-            listOf("微信红包") to listOf("微信红包", "人情礼金", "奖金补贴"),
+            listOf("微信红包", "支付宝红包", "口令红包", "qq红包", "收到红包") to listOf("收到红包", "人情礼金", "奖金福利"),
             listOf("公积金") to listOf("公积金提取", "政策补贴", "其他收入"),
             listOf("退税", "个税") to listOf("个税退税", "政策补贴", "其他收入"),
             listOf("政府补贴", "国补", "消费补贴", "以旧换新") to listOf("消费补贴", "政策补贴", "其他收入"),
-            listOf("年终奖", "十三薪", "13薪") to listOf("年终奖", "工资薪金", "工资"),
+            listOf("年终奖", "十三薪", "13薪") to listOf("年终奖", "奖金福利", "工作薪酬", "工资"),
             listOf("加班费", "加班津贴", "夜班费") to listOf("加班津贴", "工资薪金", "工资"),
             listOf("基本工资", "底薪") to listOf("基本工资", "工资薪金", "工资"),
             listOf("工资", "薪资", "发薪", "代发", "salary", "payroll") to listOf("工资薪金", "基本工资", "工资"),
-            listOf("餐补", "饭补", "交通补", "话补", "房补", "高温补贴") to listOf("餐补交通补", "奖金补贴", "奖金"),
+            listOf("工作补贴", "餐补", "饭补", "交通补", "话补", "房补", "高温补贴") to listOf("工作补贴", "奖金福利", "奖金"),
             listOf("节日福利", "过节费", "福利") to listOf("节日福利", "奖金补贴", "奖金"),
             listOf("绩效", "奖金", "bonus") to listOf("绩效奖金", "奖金补贴", "奖金"),
             listOf("补贴", "津贴") to listOf("奖金补贴", "绩效奖金", "奖金"),
             listOf("利息", "结息", "interest") to listOf("银行利息", "投资理财", "理财"),
             listOf("分红", "股息", "派息", "dividend") to listOf("分红收益", "投资理财", "理财"),
             listOf("外汇", "结汇", "汇兑收益") to listOf("外汇收益", "投资理财", "理财"),
+            listOf("稿费", "打赏", "赞赏", "创作收益", "创作收入", "流量主") to listOf("创作收入", "兼职副业", "兼职"),
             listOf("理财", "基金", "股票", "收益", "余额宝", "余利宝", "零钱通") to listOf("基金股票", "投资理财", "理财"),
-            listOf("闲鱼", "转转", "二手", "闲置") to listOf("二手闲置", "兼职副业", "兼职"),
-            listOf("稿费", "打赏", "赞赏", "创作收益", "流量主") to listOf("自媒体稿费", "兼职副业", "兼职"),
+            listOf("闲鱼", "转转", "二手", "闲置") to listOf("闲置转卖", "其他收入"),
             listOf("兼职", "副业", "劳务", "外包", "私活") to listOf("外包私活", "兼职副业", "兼职"),
-            listOf("支付宝红包", "口令红包", "收到口令红包", "qq红包", "红包") to listOf("人情礼金", "礼金往来", "微信红包", "奖金补贴"),
+            listOf("红包") to listOf("收到红包", "人情礼金", "收到礼金", "奖金福利"),
             listOf("礼金", "压岁钱", "随礼") to listOf("礼金往来", "人情礼金", "其他收入"),
             listOf("收租", "房租收入", "租金收入") to listOf("租金收入", "经营所得", "其他收入"),
             listOf("收款", "扫码收款", "收钱码", "营收", "营业额") to listOf("门店营收", "经营所得", "其他收入")

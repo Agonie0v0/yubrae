@@ -1958,7 +1958,7 @@ class ScreenBillParserTest {
         assertEquals(ScreenPageKind.BILL_DETAIL, outcome1.pageKind)
         val draft1 = outcome1.draft!!
         assertEquals(MoneyAmount.parseToMicros("59.90"), draft1.origAmountMicros)
-        assertEquals("宠物食品", draft1.categoryName)
+        assertEquals("宠物口粮", draft1.categoryName)
         assertTrue(draft1.merchant.contains("皇家猫粮"))
         assertTrue(draft1.note.contains("皇家猫粮"))
         assertEquals(listOf("拼多多"), TagTextCodec.parse(draft1.tags))
@@ -2337,7 +2337,7 @@ class ScreenBillParserTest {
             parser.parse(maskedSuffixDetail, fullAliases, fullAccounts, fullCategories).draft!!.merchant
         )
 
-        // 4. 支付宝收到口令红包（对方 Cc）-> merchant=""，categoryName="人情礼金"，note 含收到口令红包
+        // 4. 支付宝收到口令红包（对方 Cc）-> merchant=""，categoryName="收到红包"，note 含收到口令红包
         val alipayReceiveRedPacket = ScreenSnapshot(
             packageName = "com.eg.android.AlipayGphone",
             className = "com.alipay.mobile.bill.detail.ui.BillDetailActivity",
@@ -2358,7 +2358,7 @@ class ScreenBillParserTest {
         val receiveRedDraft = receiveRedOutcome.draft!!
         assertEquals(TransactionType.INCOME, receiveRedDraft.type)
         assertEquals("", receiveRedDraft.merchant)
-        assertEquals("人情礼金", receiveRedDraft.categoryName)
+        assertEquals("收到红包", receiveRedDraft.categoryName)
         assertTrue(receiveRedDraft.note.contains("收到口令红包"))
 
         // 5. 支付宝发口令红包 -> categoryName="红包礼金"，且保留「支付宝红包」标签商户
@@ -3240,7 +3240,7 @@ class ScreenBillParserTest {
         assertEquals(160_000L, draft.origAmountMicros)
         assertEquals("CNY", draft.origCurrency)
         assertEquals("逸民超市（两江名居桶装水）", draft.merchant)
-        assertEquals("超市便利", draft.categoryName)
+        assertEquals("超市购物", draft.categoryName)
         assertFalse("Category must never be 门店营收", draft.categoryName == "门店营收")
 
         val expectedTransferMillis = LocalDateTime.of(2026, 11, 2, 19, 40, 27)
@@ -3447,7 +3447,7 @@ class ScreenBillParserTest {
         assertEquals(TransactionType.INCOME, singleInDraft!!.type)
         assertEquals(MoneyAmount.parseToMicros("8.88"), singleInDraft.origAmountMicros)
         assertEquals("微信红包", singleInDraft.merchant)
-        assertEquals("微信红包", singleInDraft.categoryName)
+        assertEquals("收到红包", singleInDraft.categoryName)
         assertEquals("微信零钱", fullAccounts.first { it.id == singleInDraft.accountId }.name)
         assertTrue("Expected note to contain 来自张三的红包, got: ${singleInDraft.note}", singleInDraft.note.contains("来自张三的红包"))
         val expectedToday1820 = LocalDateTime.of(2026, 11, 29, 18, 20, 0)
@@ -3487,7 +3487,7 @@ class ScreenBillParserTest {
         assertEquals(TransactionType.INCOME, groupInDraft!!.type)
         assertEquals(MoneyAmount.parseToMicros("8.88"), groupInDraft.origAmountMicros)
         assertEquals("微信红包", groupInDraft.merchant)
-        assertEquals("微信红包", groupInDraft.categoryName)
+        assertEquals("收到红包", groupInDraft.categoryName)
         assertEquals("微信零钱", fullAccounts.first { it.id == groupInDraft.accountId }.name)
         assertTrue(groupInDraft.note.contains("来自王五的红包"))
         val expectedYesterday2352 = LocalDateTime.of(2026, 11, 28, 23, 52, 0)
@@ -3923,7 +3923,7 @@ class ScreenBillParserTest {
         val fullAliases = fullAliasDao.getEnabled()
         val fullCategories = fullCatDao.getAll()
         val expectedIncomeCat = fullCategories.first {
-            it.type == TransactionType.INCOME && it.name == "微信红包"
+            it.type == TransactionType.INCOME && it.name == "收到红包"
         }
 
         val noisyGroupRedPacket = ScreenSnapshot(
@@ -3948,7 +3948,7 @@ class ScreenBillParserTest {
         assertNotNull(groupDraft)
         assertEquals(TransactionType.INCOME, groupDraft!!.type)
         assertEquals("微信红包", groupDraft.merchant)
-        assertEquals("微信红包", groupDraft.categoryName)
+        assertEquals("收到红包", groupDraft.categoryName)
         assertEquals(expectedIncomeCat.id, groupDraft.categoryId)
 
         val wechatBillDetailRedPacket = ScreenSnapshot(
@@ -3973,7 +3973,7 @@ class ScreenBillParserTest {
         val webViewDraft = webViewOutcome.draft
         assertNotNull(webViewDraft)
         assertEquals(TransactionType.INCOME, webViewDraft!!.type)
-        assertEquals("微信红包", webViewDraft.categoryName)
+        assertEquals("收到红包", webViewDraft.categoryName)
         assertEquals(expectedIncomeCat.id, webViewDraft.categoryId)
     }
 
