@@ -928,11 +928,7 @@ $categoriesDesc
             categories.firstOrNull { it.id == requestedId }?.let { return it }
         }
         if (requestedName.isNotBlank()) {
-            categories.firstOrNull { it.name.equals(requestedName, ignoreCase = true) }?.let { return it }
-            categories.firstOrNull {
-                it.name.contains(requestedName, ignoreCase = true) ||
-                    requestedName.contains(it.name, ignoreCase = true)
-            }?.let { return it }
+            findBestCategoryMatch(listOf(requestedName), categories)?.let { return it }
         }
         return categories.firstOrNull()
     }

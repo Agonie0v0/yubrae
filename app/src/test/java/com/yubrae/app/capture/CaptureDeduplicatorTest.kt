@@ -1045,7 +1045,7 @@ class CaptureDeduplicatorTest {
         val categoriesById = categoryDao.getAll().associateBy { it.id }
         val accountsById = accountDao.getAll().associateBy { it.id }
         val wechatWallet = accountDao.getByName("微信零钱")!!
-        val wechatRedPacketCat = categoryDao.findByNameAndType("微信红包", TransactionType.INCOME)!!
+        val wechatRedPacketCat = categoryDao.findByNameAndType("收到红包", TransactionType.INCOME)!!
         val deduplicator = CaptureDeduplicator()
         val baseTime = 1_732_600_000_000L
         val amount002 = MoneyAmount.parseToMicros("0.02")!!

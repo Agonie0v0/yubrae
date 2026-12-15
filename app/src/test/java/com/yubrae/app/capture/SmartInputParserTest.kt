@@ -4,6 +4,7 @@ import com.yubrae.app.core.model.MoneyAmount
 import com.yubrae.app.data.db.AccountAliasEntity
 import com.yubrae.app.data.db.AccountEntity
 import com.yubrae.app.data.db.CategoryEntity
+import com.yubrae.app.data.db.DefaultSeedData
 import com.yubrae.app.data.db.TransactionType
 import com.yubrae.app.data.prefs.AppSettings
 import com.yubrae.app.testutil.TestHttpServer
@@ -166,6 +167,36 @@ class SmartInputParserTest {
         assertEquals(TransactionType.INCOME, mixedDrafts[3].type)
         assertEquals(MoneyAmount.parseToMicros("59.90"), mixedDrafts[3].origAmountMicros)
         assertEquals("报销退款", mixedDrafts[3].categoryName)
+    }
+
+    @Test
+    fun matchesRenamedCategoryTitlesAndNaturalLanguageWithTheirTransactionTypes() = runTest {
+        val dao = FakeCategoryDao()
+        DefaultSeedData.ensurePresetCategories(dao)
+        val presets = dao.getAll()
+        val cases = mapOf(
+            "聚餐请客" to "聚餐宴请",
+            "昨天买日用品" to "家居日用",
+            "买了机票" to "机票船票",
+            "昨天续费影音会员" to "影音会员",
+            "ai与云服务" to "AI云服务",
+            "本月工作补贴" to "工作补贴",
+            "年终奖" to "年终奖",
+            "昨天闲置转卖" to "闲置转卖",
+            "二手闲置" to "闲置转卖",
+            "收到费用报销" to "费用报销"
+        )
+        for ((text, expectedName) in cases) {
+            val expected = presets.single { it.name == expectedName }
+            val draft = smartParser.parseLocalBatch("$text 88元", accounts, presets, aliases).single()
+            assertEquals(text, expected.id, draft.categoryId)
+            assertEquals(text, expected.type, draft.type)
+        }
+
+        val customExpense = CategoryEntity(id = 1000, name = "工资薪金", type = TransactionType.EXPENSE, isSystem = false)
+        val salary = smartParser.parseLocalBatch("工资薪金 8000元", accounts, listOf(customExpense) + presets, aliases).single()
+        assertEquals(TransactionType.INCOME, salary.type)
+        assertEquals(presets.single { it.name == "工作薪酬" }.id, salary.categoryId)
     }
 
     @Test

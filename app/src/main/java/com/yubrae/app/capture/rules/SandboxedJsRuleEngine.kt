@@ -2,6 +2,7 @@ package com.yubrae.app.capture.rules
 
 import com.yubrae.app.capture.LocalRuleParser
 import com.yubrae.app.capture.SmsNotificationFilter
+import com.yubrae.app.capture.findBestCategoryMatch
 import com.yubrae.app.core.contract.CaptureInput
 import com.yubrae.app.core.contract.ParsedBillDraft
 import com.yubrae.app.core.model.CurrencyCatalog
@@ -366,7 +367,7 @@ class SandboxedJsRuleEngine(
         val categoryHaystack = listOf(raw.channel, ruleLabel, raw.shopName, raw.shopItem, input.title, input.content)
             .filter { it.isNotBlank() }
             .joinToString(" ")
-        val defaultRedPacketCat = if (mappedType == TransactionType.INCOME) "微信红包" else "红包礼金"
+        val defaultRedPacketCat = if (mappedType == TransactionType.INCOME) "收到红包" else "红包礼金"
         var resolvedCategory = localRuleParser.resolveCategory(
             type = mappedType,
             merchant = if (isWeChatRedPacketRule) "微信红包" else merchant,
@@ -727,21 +728,6 @@ class SandboxedJsRuleEngine(
         if (accountText.isBlank()) return ""
         val match = HINT_LAST4_REGEX.find(accountText) ?: return ""
         return match.groupValues.drop(1).firstOrNull { it.isNotBlank() }.orEmpty()
-    }
-
-    private fun findBestCategoryMatch(
-        candidateNames: List<String>,
-        categories: List<CategoryEntity>
-    ): CategoryEntity? {
-        for (candidate in candidateNames) {
-            categories.firstOrNull { it.name.equals(candidate, ignoreCase = true) }?.let { return it }
-        }
-        for (candidate in candidateNames) {
-            categories.firstOrNull {
-                it.name.contains(candidate, ignoreCase = true) || candidate.contains(it.name, ignoreCase = true)
-            }?.let { return it }
-        }
-        return null
     }
 
     private fun doubleToMicros(amount: Double): Long? {

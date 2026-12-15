@@ -1,6 +1,7 @@
 package com.yubrae.app.capture.rules
 
 import com.yubrae.app.data.db.TransactionType
+import com.yubrae.app.domain.PresetCatalog
 
 /**
  * 将 AutoAccounting `category.json` 的 57 个标准分类映射为 Yubrae `DefaultSeedData` 分类候选列表。
@@ -56,7 +57,7 @@ object JsCategoryMapper {
         "公交地铁" to listOf("地铁公交", "交通出行"),
         "打车" to listOf("网约打车", "交通出行"),
         "火车" to listOf("高铁火车", "交通出行"),
-        "飞机" to listOf("机票船票", "差旅住宿", "交通出行"),
+        "飞机" to listOf("机票船票", "交通出行", "旅行住宿"),
         "汽车加油" to listOf("加油充电", "养车维修", "交通出行"),
         "育儿" to listOf("奶粉辅食", "童装玩具", "早教培训", "亲子育儿"),
         "发红包" to listOf("红包礼金", "送礼请客", "人情社交"),
@@ -93,12 +94,16 @@ object JsCategoryMapper {
         val fallback = if (isIncome) listOf("其他收入") else listOf("其他支出")
         if (cleaned.isEmpty()) return fallback
 
-        if (isIncome) {
-            INCOME_MAPPINGS[cleaned]?.let { return it }
-            // 若收入交易匹配到了共享词条（如餐饮/购物退款场景未触发退款词条），回退为包含原词与收入兜底
-            return listOf(cleaned) + fallback
+        val type = if (isIncome) TransactionType.INCOME else TransactionType.EXPENSE
+        val mappings = if (isIncome) INCOME_MAPPINGS else EXPENSE_MAPPINGS
+        val names = mappings[cleaned] ?: (listOf(cleaned) + fallback)
+        // 每个候选都优先返回新版名称，紧跟旧名，兼容仍使用旧分类的账本。
+        return buildList {
+            for (name in names) {
+                val current = PresetCatalog.canonicalName(name, type)
+                add(current)
+                PresetCatalog.previousName(current, type)?.let { add(it) }
+            }
         }
-
-        return EXPENSE_MAPPINGS[cleaned] ?: (listOf(cleaned) + fallback)
     }
 }
