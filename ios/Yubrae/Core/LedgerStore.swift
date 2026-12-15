@@ -265,20 +265,7 @@ public final class LedgerStore: ObservableObject {
         self.installments = loadedSnapshot.installments
         self.tags = loadedSnapshot.tags
 
-        var needsPersist = isFreshInstall
-        if !isFreshInstall {
-            let syncRes = DefaultSeedData.syncPresetCatalog(
-                categories: &self.categories,
-                tags: &self.tags,
-                transactions: &self.transactions,
-                budgets: &self.budgets,
-                recurringRules: &self.recurringRules,
-                installments: &self.installments
-            )
-            if syncRes.changed {
-                needsPersist = true
-            }
-        }
+        let needsPersist = isFreshInstall || syncPresetCatalog().changed
         ensureActiveLedgerValid()
         sortAccountsInPlace()
         if needsPersist {
@@ -365,9 +352,12 @@ public final class LedgerStore: ObservableObject {
         let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return true }
 
-        let cat = tx.categoryId.flatMap { category(byId: $0) }
-        let catName = cat?.name ?? ""
-        let parentCatName = cat?.parentId.flatMap { category(byId: $0)?.name } ?? ""
+        if let category = category(byId: tx.categoryId) {
+            if PresetCatalog.matches(category, query: query) { return true }
+            if let parent = self.category(byId: category.parentId), PresetCatalog.matches(parent, query: query) {
+                return true
+            }
+        }
         let fallbackTypeLabel: String
         if tx.categoryId == nil {
             switch tx.type {
@@ -387,8 +377,6 @@ public final class LedgerStore: ObservableObject {
         return tx.merchant.localizedCaseInsensitiveContains(query)
             || tx.note.localizedCaseInsensitiveContains(query)
             || tx.tags.localizedCaseInsensitiveContains(query)
-            || catName.localizedCaseInsensitiveContains(query)
-            || parentCatName.localizedCaseInsensitiveContains(query)
             || fallbackTypeLabel.localizedCaseInsensitiveContains(query)
             || accName.localizedCaseInsensitiveContains(query)
             || toAccName.localizedCaseInsensitiveContains(query)
@@ -1175,9 +1163,8 @@ public final class LedgerStore: ObservableObject {
         persist()
     }
 
-    @discardableResult
-    public func ensurePresetCatalogSeeded() -> (addedCategories: Int, addedTags: Int) {
-        let res = DefaultSeedData.syncPresetCatalog(
+    private func syncPresetCatalog() -> (changed: Bool, addedCategories: Int, addedTags: Int) {
+        DefaultSeedData.syncPresetCatalog(
             categories: &categories,
             tags: &tags,
             transactions: &transactions,
@@ -1185,6 +1172,11 @@ public final class LedgerStore: ObservableObject {
             recurringRules: &recurringRules,
             installments: &installments
         )
+    }
+
+    @discardableResult
+    public func ensurePresetCatalogSeeded() -> (addedCategories: Int, addedTags: Int) {
+        let res = syncPresetCatalog()
         if res.changed {
             persist()
         }
@@ -2355,6 +2347,8 @@ public final class LedgerStore: ObservableObject {
             tags = snapshot.tags
         }
 
+        // 还原时立即升级分类和标签，导入摘要按备份里的原始条数统计。
+        _ = syncPresetCatalog()
         settings = settings.applying(snapshot.settings)
         ensureActiveLedgerValid()
         sortAccountsInPlace()
@@ -2363,12 +2357,12 @@ public final class LedgerStore: ObservableObject {
         return RestoreSummary(
             accountsCount: accounts.count,
             transactionsCount: transactions.count,
-            categoriesCount: categories.count,
+            categoriesCount: snapshot.categories.count,
             exchangeRatesCount: exchangeRates.count,
             rulesAndAliasesCount: accountAliases.count + parseRules.count,
             budgetsAndRecurringCount: budgets.count + recurringRules.count,
             captureLogsCount: rawCaptureLogs.count,
-            tagsCount: tags.count
+            tagsCount: snapshot.tags.count
         )
     }
 
@@ -3030,13 +3024,10 @@ public final class LedgerStore: ObservableObject {
         merchant: String = "",
         hintText: String = ""
     ) -> CategoryDto? {
-        let typed = categories.filter { $0.type.caseInsensitiveCompare(type) == .orderedSame }
-        let pool = typed.isEmpty ? categories : typed
-        if let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
-            if let exact = pool.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) { return exact }
-            if let partial = pool.first(where: {
-                $0.name.localizedCaseInsensitiveContains(name) || name.localizedCaseInsensitiveContains($0.name)
-            }) { return partial }
+        let pool = categories.filter { $0.type.caseInsensitiveCompare(type) == .orderedSame }
+        if let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
+           let match = PresetCatalog.bestMatch([name], in: pool) {
+            return match
         }
         if !merchant.isEmpty || !hintText.isEmpty {
             if let inferred = SmartTextBillParser.inferCategory(

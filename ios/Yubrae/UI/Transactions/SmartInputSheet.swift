@@ -415,7 +415,8 @@ public struct SmartInputSheet: View {
     // MARK: - Parsed Drafts
 
     private var draftsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let tagsByName = store.tags.indexedByName
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Text("解析草稿（可微调后批量入账）")
                     .font(.subheadline.weight(.semibold))
@@ -509,29 +510,31 @@ public struct SmartInputSheet: View {
 
                         if item.draft.type != TransactionType.TRANSFER {
                             HStack(spacing: 8) {
-                                Menu {
-                                    ForEach(store.categories.filter { $0.type == item.draft.type }) { cat in
-                                        Button(cat.name) {
-                                            item.draft.categoryId = cat.id
-                                            item.draft.categoryName = cat.name
-                                        }
-                                    }
+                                NavigationLink {
+                                    DraftCategoryPicker(
+                                        categories: store.categories.filter { $0.type == item.draft.type },
+                                        draft: $item.draft,
+                                        palette: palette
+                                    )
                                 } label: {
-                                    let catName = item.draft.categoryId.flatMap { store.category(byId: $0)?.name }
-                                        ?? (item.draft.categoryName.isEmpty ? "选择分类" : item.draft.categoryName)
-                                    Label(catName, systemImage: "square.grid.2x2")
-                                        .font(.caption.weight(.medium))
-                                        .lineLimit(1)
-                                        .foregroundColor(palette.primary)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 5)
-                                        .background(Capsule().fill(palette.accentSoftFill))
-                                        .overlay(
-                                            Capsule().strokeBorder(
-                                                palette.isLiquidGlass ? palette.primary.opacity(0.26) : Color.clear,
-                                                lineWidth: 0.7
-                                            )
+                                    let category = item.draft.categoryId.flatMap { store.category(byId: $0) }
+                                    let catName = category?.name ?? (item.draft.categoryName.isEmpty ? "选择分类" : item.draft.categoryName)
+                                    HStack(spacing: 4) {
+                                        YubraeGlyph(iconKey: category?.icon ?? "category", size: 18)
+                                        Text(catName)
+                                    }
+                                    .font(.caption.weight(.medium))
+                                    .lineLimit(1)
+                                    .foregroundColor(palette.primary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(Capsule().fill(palette.accentSoftFill))
+                                    .overlay(
+                                        Capsule().strokeBorder(
+                                            palette.isLiquidGlass ? palette.primary.opacity(0.26) : Color.clear,
+                                            lineWidth: 0.7
                                         )
+                                    )
                                 }
 
                                 Spacer(minLength: 6)
@@ -562,7 +565,7 @@ public struct SmartInputSheet: View {
                                     HStack(spacing: 6) {
                                         ForEach(parsedTags, id: \.self) { tagName in
                                             HStack(spacing: 3) {
-                                                Text("#\(tagName)")
+                                                LedgerTagLabel(name: tagName, icon: tagsByName[tagName]?.icon)
                                                     .font(.caption2.weight(.medium))
                                                 Button {
                                                     let remaining = parsedTags.filter { $0 != tagName }
@@ -572,6 +575,7 @@ public struct SmartInputSheet: View {
                                                         .font(.caption2)
                                                 }
                                                 .buttonStyle(.plain)
+                                                .accessibilityLabel("移除标签「\(tagName)」")
                                             }
                                             .foregroundColor(palette.primary)
                                             .padding(.horizontal, 8)
@@ -731,6 +735,47 @@ public struct SmartInputSheet: View {
             store.toastMessage = "已成功入账 \(savedCount) 笔智能账单"
             dismiss()
         }
+    }
+}
+
+private struct DraftCategoryPicker: View {
+    let categories: [CategoryDto]
+    @Binding var draft: ParsedBillDraft
+    let palette: YubraePalette
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+
+    private var filteredCategories: [CategoryDto] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return categories }
+        return IOSRecordUsageRanker.searchCategories(query: term, type: draft.type, categories: categories).map(\.category)
+    }
+
+    var body: some View {
+        List(filteredCategories) { category in
+            Button {
+                draft.categoryId = category.id
+                draft.categoryName = category.name
+                dismiss()
+            } label: {
+                HStack {
+                    YubraeGlyph(iconKey: category.icon, size: 20)
+                    Text(category.name).foregroundColor(palette.textPrimary)
+                    Spacer()
+                    if draft.categoryId == category.id {
+                        Image(systemName: "checkmark").foregroundColor(palette.primary)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .yubraeGlassListRowBackground(palette: palette)
+        }
+        .scrollContentBackground(.hidden)
+        .yubraeScreenBackground(palette: palette)
+        .navigationTitle("选择分类")
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $query, prompt: "搜索分类")
     }
 }
 

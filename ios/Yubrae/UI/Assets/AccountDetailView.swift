@@ -1345,12 +1345,14 @@ public struct AccountDetailView: View {
                 let refundedByOrigId = store.computeRefundedAmountsByOrigTxId()
                 let categoryById = Dictionary(store.categories.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
                 let accountById = Dictionary(store.accounts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                let tagsByName = store.tags.indexedByName
                 ForEach(groupedByDay) { group in
                     daySectionCard(
                         group: group,
                         account: acc,
                         refundedByOrigId: refundedByOrigId,
                         categoryById: categoryById,
+                        tagsByName: tagsByName,
                         accountById: accountById
                     )
                 }
@@ -1491,6 +1493,7 @@ public struct AccountDetailView: View {
         account acc: AccountDto,
         refundedByOrigId: [Int64: Int64],
         categoryById: [Int64: CategoryDto],
+        tagsByName: [String: TagDto],
         accountById: [Int64: AccountDto]
     ) -> some View {
         let cur = CurrencyCatalog.normalize(acc.currencyCode)
@@ -1557,6 +1560,7 @@ public struct AccountDetailView: View {
                             account: acc,
                             refundedMicros: refundedByOrigId[tx.id] ?? 0,
                             categoryById: categoryById,
+                            tagsByName: tagsByName,
                             accountById: accountById
                         )
                         if tx.id != group.items.last?.id {
@@ -1576,6 +1580,7 @@ public struct AccountDetailView: View {
         account acc: AccountDto,
         refundedMicros: Int64,
         categoryById: [Int64: CategoryDto],
+        tagsByName: [String: TagDto],
         accountById: [Int64: AccountDto]
     ) -> some View {
         let cat = tx.categoryId.flatMap { categoryById[$0] }
@@ -1737,7 +1742,10 @@ public struct AccountDetailView: View {
                     .frame(width: 22)
             }
 
-            YubraeCategoryIconBadge(iconKey: iconKey, colorHex: iconColor, size: 34)
+            YubraeCategoryIconBadge(
+                iconKey: iconKey, colorHex: iconColor, size: 34,
+                isCategory: tx.type == TransactionType.EXPENSE || tx.type == TransactionType.INCOME
+            )
 
             // 严格 2 行中列
             VStack(alignment: .leading, spacing: 4) {
@@ -1766,32 +1774,7 @@ public struct AccountDetailView: View {
                     }
 
                     ForEach(inlineTags, id: \.self) { tag in
-                        Text("#\(tag)")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundColor(palette.primary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .fill(
-                                        palette.primary.opacity(
-                                            palette.isDark
-                                                ? (palette.isLiquidGlass ? 0.20 : 0.16)
-                                                : (palette.isLiquidGlass ? 0.12 : 0.09)
-                                        )
-                                    )
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .strokeBorder(
-                                        palette.isLiquidGlass
-                                            ? palette.primary.opacity(palette.isDark ? 0.34 : 0.22)
-                                            : Color.clear,
-                                        lineWidth: 0.5
-                                    )
-                            )
+                        TransactionTagChip(name: tag, tag: tagsByName[tag], palette: palette)
                     }
 
                     if !line2MetaText.isEmpty {
@@ -2257,9 +2240,11 @@ private struct InstallmentEditorSheet: View {
                     Picker("消费分类", selection: $selectedCategoryId) {
                         Text("默认不指定").tag(Int64(0))
                         ForEach(expenseCategories) { cat in
-                            Text(cat.name).tag(cat.id)
+                            Label { Text(cat.name) } icon: { YubraeGlyph(iconKey: cat.icon, size: 20) }
+                                .tag(cat.id)
                         }
                     }
+                    .pickerStyle(.navigationLink)
                 }
                 .yubraeGlassListRowBackground(palette: palette)
             }
@@ -2378,9 +2363,7 @@ private struct BatchCategoryPickerSheet: View {
                             } label: {
                                 HStack(spacing: 10) {
                                     Spacer().frame(width: 18)
-                                    Image(systemName: DefaultSeedData.sfSymbol(for: child.icon))
-                                        .foregroundColor(Color(argbHex: child.colorHex))
-                                        .frame(width: 20)
+                                    YubraeGlyph(iconKey: child.icon, size: 20)
                                     Text(child.name)
                                         .font(.subheadline)
                                         .foregroundColor(.primary)
@@ -2439,7 +2422,7 @@ private struct BatchAccountPickerSheet: View {
                                 dismiss()
                             } label: {
                                 HStack(spacing: 10) {
-                                    YubraeCategoryIconBadge(iconKey: target.icon, colorHex: target.colorHex, size: 34)
+                                    YubraeCategoryIconBadge(iconKey: target.icon, colorHex: target.colorHex, size: 34, isCategory: false)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(target.name)
                                             .font(.subheadline.weight(.semibold))

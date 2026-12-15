@@ -5,6 +5,7 @@ internal struct TransactionRowView: View {
     let tx: TransactionDto
     let category: CategoryDto?
     let parentCategory: CategoryDto?
+    let tagsByName: [String: TagDto]
     let account: AccountDto?
     let toAccount: AccountDto?
     let refundedMicros: Int64
@@ -142,7 +143,10 @@ internal struct TransactionRowView: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
-            YubraeCategoryIconBadge(iconKey: iconSpec.key, colorHex: iconSpec.colorHex, size: 34)
+            YubraeCategoryIconBadge(
+                iconKey: iconSpec.key, colorHex: iconSpec.colorHex, size: 34,
+                isCategory: tx.type == TransactionType.EXPENSE || tx.type == TransactionType.INCOME
+            )
 
             // 中列：严格最多 2 行
             VStack(alignment: .leading, spacing: 4) {
@@ -174,7 +178,7 @@ internal struct TransactionRowView: View {
                     }
 
                     ForEach(inlineTags, id: \.self) { tag in
-                        inlineTagChip(tag)
+                        TransactionTagChip(name: tag, tag: tagsByName[tag], palette: palette)
                     }
 
                     if !line2MetaText.isEmpty {
@@ -283,26 +287,6 @@ internal struct TransactionRowView: View {
     }
 
     @ViewBuilder
-    private func inlineTagChip(_ tag: String) -> some View {
-        let label = Text("#\(tag)")
-            .font(.system(size: 10, weight: .medium))
-            .foregroundColor(palette.primary)
-            .lineLimit(1)
-            .minimumScaleFactor(0.85)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1)
-
-        if palette.isLiquidGlass {
-            label.yubraeGlassWithin(palette: palette, cornerRadius: 4, active: false, tint: palette.primary)
-        } else {
-            label.background(
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(palette.primary.opacity(palette.isDark ? 0.16 : 0.09))
-            )
-        }
-    }
-
-    @ViewBuilder
     private func microBadgeView(_ badge: RowMicroBadge) -> some View {
         let label = Text(badge.text)
             .font(.system(size: 10, weight: .medium).monospacedDigit())
@@ -318,6 +302,50 @@ internal struct TransactionRowView: View {
             label.background(
                 RoundedRectangle(cornerRadius: 4, style: .continuous)
                     .fill(badge.color.opacity(palette.isDark ? 0.18 : 0.11))
+            )
+        }
+    }
+}
+
+extension Array where Element == TagDto {
+    var indexedByName: [String: TagDto] {
+        Dictionary(map { ($0.name.trimmingCharacters(in: .whitespacesAndNewlines), $0) }, uniquingKeysWith: { first, _ in first })
+    }
+}
+
+struct LedgerTagLabel: View {
+    let name: String
+    let icon: String?
+    var size: CGFloat = 16
+
+    var body: some View {
+        HStack(spacing: 3) {
+            YubraeGlyph(iconKey: IOSRecordUsageRanker.resolvedTagIcon(name: name, icon: icon), size: size)
+            Text(name).lineLimit(1)
+        }
+    }
+}
+
+struct TransactionTagChip: View {
+    let name: String
+    let tag: TagDto?
+    let palette: YubraePalette
+
+    var body: some View {
+        let tint = tag.map { Color(argbHex: $0.colorHex) } ?? palette.primary
+        let label = LedgerTagLabel(name: name, icon: tag?.icon)
+            .font(.system(size: 10, weight: .medium))
+            .foregroundColor(palette.textPrimary)
+            .minimumScaleFactor(0.85)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 1)
+
+        if palette.isLiquidGlass {
+            label.yubraeGlassWithin(palette: palette, cornerRadius: 5, active: false, tint: tint)
+        } else {
+            label.background(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(tint.opacity(palette.isDark ? 0.16 : 0.09))
             )
         }
     }

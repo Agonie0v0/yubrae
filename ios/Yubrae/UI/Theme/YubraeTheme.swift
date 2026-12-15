@@ -1089,23 +1089,30 @@ public struct YubraeCategoryIconBadge: View {
     public let iconKey: String
     public let colorHex: Int64
     public var size: CGFloat = 38
+    public let isCategory: Bool
 
-    public init(iconKey: String, colorHex: Int64, size: CGFloat = 38) {
+    public init(iconKey: String, colorHex: Int64, size: CGFloat = 38, isCategory: Bool = true) {
         self.iconKey = iconKey
         self.colorHex = colorHex
         self.size = size
+        self.isCategory = isCategory
     }
 
     public var body: some View {
-        let tint = Color(argbHex: colorHex)
-        ZStack {
-            Circle()
-                .fill(tint.opacity(0.15))
-            Image(systemName: DefaultSeedData.sfSymbol(for: iconKey))
-                .font(.system(size: size * 0.44, weight: .semibold))
-                .foregroundColor(tint)
+        if isCategory && LedgerGlyphs.contains(iconKey) {
+            YubraeGlyph(iconKey: iconKey, size: size * 0.9)
+                .frame(width: size, height: size)
+        } else {
+            let tint = Color(argbHex: colorHex)
+            ZStack {
+                Circle()
+                    .fill(tint.opacity(0.15))
+                Image(systemName: DefaultSeedData.sfSymbol(for: iconKey))
+                    .font(.system(size: size * 0.44, weight: .semibold))
+                    .foregroundColor(tint)
+            }
+            .frame(width: size, height: size)
         }
-        .frame(width: size, height: size)
     }
 }
 

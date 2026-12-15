@@ -788,6 +788,7 @@ public struct StatsView: View {
 
     private var tagRankingCard: some View {
         let stats = tagStats
+        let tagsByName = store.tags.indexedByName
         let masked = store.settings.privacyMaskEnabled
 
         return YubraeCard(palette: palette) {
@@ -804,9 +805,9 @@ public struct StatsView: View {
                     ForEach(stats.prefix(8)) { item in
                         VStack(spacing: 5) {
                             HStack(spacing: 8) {
-                                Text("#\(item.tagName)")
+                                LedgerTagLabel(name: item.tagName, icon: tagsByName[item.tagName]?.icon, size: 18)
                                     .font(.caption.weight(.semibold))
-                                    .foregroundColor(Color(argbHex: item.colorHex))
+                                    .foregroundColor(palette.textPrimary)
                                     .lineLimit(1)
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 3)
@@ -876,6 +877,9 @@ public struct StatsView: View {
 
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(spacing: 6) {
+                                if let id = item.budget.categoryId, let category = store.category(byId: id) {
+                                    YubraeGlyph(iconKey: category.icon, size: 18)
+                                }
                                 Text(item.categoryName)
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundColor(palette.textPrimary)
@@ -1034,9 +1038,11 @@ private struct QuickBudgetCreateSheet: View {
                     Picker("适用范围", selection: $categoryId) {
                         Text("全部分类（总预算）").tag(Int64(0))
                         ForEach(store.parentCategories(for: TransactionType.EXPENSE)) { cat in
-                            Text(cat.name).tag(cat.id)
+                            Label { Text(cat.name) } icon: { YubraeGlyph(iconKey: cat.icon, size: 20) }
+                                .tag(cat.id)
                         }
                     }
+                    .pickerStyle(.navigationLink)
                     Picker("预算周期", selection: $period) {
                         Text("月度预算").tag("MONTHLY")
                         Text("年度预算").tag("YEARLY")

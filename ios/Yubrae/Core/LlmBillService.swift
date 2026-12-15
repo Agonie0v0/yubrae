@@ -234,15 +234,14 @@ public enum SmartTextBillParser {
         fullText: String,
         categories: [CategoryDto]
     ) -> CategoryDto? {
-        guard !categories.isEmpty else { return nil }
-        let typed = categories.filter { $0.type.caseInsensitiveCompare(type) == .orderedSame }
-        let pool = typed.isEmpty ? categories : typed
+        let pool = categories.filter { $0.type.caseInsensitiveCompare(type) == .orderedSame }
+        guard !pool.isEmpty else { return nil }
         let rules = type == TransactionType.INCOME ? incomeCategoryRules : expenseCategoryRules
         let haystack = "\(merchant) \(fullText)".lowercased()
 
         for rule in rules {
             if rule.keywords.contains(where: { haystack.contains($0) }) {
-                if let matched = findBestCategoryMatch(candidates: rule.candidates, categories: pool) {
+                if let matched = PresetCatalog.bestMatch(rule.candidates, in: pool) {
                     return matched
                 }
             }
@@ -275,7 +274,14 @@ public enum SmartTextBillParser {
             return nil
         }
 
-        let txType = inferTransactionType(normalizedClause)
+        // “分类名 + 金额”可以直接指定收支方向。先限定方向，再查找预置分类的新旧名称。
+        let title = normalizedClause.replacingOccurrences(of: amountMatch.matchedToken, with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let presetType = PresetCatalog.categoryType(name: title)
+        let explicitCategory = presetType.flatMap { type in
+            PresetCatalog.exactMatch(title, in: categories.filter { $0.type.caseInsensitiveCompare(type) == .orderedSame })
+        }
+        let txType = presetType ?? inferTransactionType(normalizedClause)
         var transferFromId: Int64?
         var transferToAccount: AccountDto?
         if txType == TransactionType.TRANSFER,
@@ -308,7 +314,7 @@ public enum SmartTextBillParser {
             resolvedCategoryName = ""
         } else {
             let defaultCat = txType == TransactionType.INCOME ? "其他收入" : "其他支出"
-            let cat = resolveCategory(
+            let cat = explicitCategory ?? resolveCategory(
                 type: txType,
                 merchant: merchant,
                 fullText: normalizedClause,
@@ -547,7 +553,7 @@ public enum SmartTextBillParser {
         "公交卡", "交通卡", "地铁卡"
     ]
     private static let commuteTagCategories: Set<String> = [
-        "地铁公交", "网约打车", "共享单车", "通勤"
+        "地铁公交", "打车", "共享单车", "交通出行", "交通", "通勤"
     ]
     private static let commuteExplicitPhrases = [
         "乘车码", "扫码乘车", "刷码乘车", "出站扣费", "进站扣费", "乘车扣费", "地铁闸机", "地铁扣费",
@@ -574,7 +580,7 @@ public enum SmartTextBillParser {
         "高铁", "动车", "火车"
     ]
     private static let travelTagCategories: Set<String> = [
-        "差旅住宿", "机票船票", "酒店民宿", "旅游门票", "高铁火车", "差旅", "住宿", "旅行"
+        "旅行住宿", "机票船票", "酒店民宿", "景点门票", "高铁火车", "差旅", "住宿", "旅行"
     ]
     private static let travelBookingBrands = [
         "携程", "飞猪", "去哪儿", "同程", "途牛", "马蜂窝", "航旅纵横",
@@ -613,6 +619,8 @@ public enum SmartTextBillParser {
     private static let incomeKeywords = [
         "发工资", "工资", "薪资", "收款", "奖金", "退款", "退回", "报销",
         "入账", "到账", "分红", "返现", "兼职", "稿费", "收入", "收到",
+        "工作薪酬", "工作补贴", "餐补", "交通补贴", "加班费", "加班津贴", "年终奖",
+        "闲置转卖", "转卖闲置", "卖掉闲置", "理财收益", "个税退税",
         "salary", "bonus", "refund", "reimburse", "income", "received"
     ]
     private static let strongTransferPhrases = ["转账给", "转给", "转到", "还信用卡", "还花呗", "还白条", "还款"]
@@ -631,40 +639,52 @@ public enum SmartTextBillParser {
         (["12306", "中国铁路", "高铁", "动车", "火车", "train"], ["高铁火车", "交通出行"]),
         (["加油", "中石化", "中石油", "充电桩", "油费"], ["加油充电", "交通出行"]),
         (["停车", "高速", "过路费", "etc"], ["停车过路", "交通出行"]),
-        (["openai", "chatgpt", "claude", "gemini", "cursor", "icloud", "aws", "cloudflare", "阿里云", "腾讯云", "网盘"], ["AI与云服务", "数字订阅"]),
-        (["spotify", "netflix", "youtube", "bilibili", "b站", "爱奇艺", "腾讯视频", "网易云", "qq音乐", "apple music"], ["影音音乐", "数字订阅"]),
+        (["洗车", "汽修", "养车", "车辆养护"], ["车辆养护", "交通出行"]),
+        (["openai", "chatgpt", "claude", "gemini", "cursor", "icloud", "aws", "cloudflare", "阿里云", "腾讯云", "云服务", "网盘"], ["AI云服务", "数字服务"]),
+        (["影音会员", "影音音乐", "spotify", "netflix", "youtube", "bilibili", "b站", "爱奇艺", "腾讯视频", "网易云", "qq音乐", "apple music"], ["影音会员", "数字服务"]),
         (["steam", "switch", "psn", "原神", "王者荣耀", "游戏充值"], ["游戏充值", "数字订阅"]),
         (["app store", "apple", "github", "notion", "会员", "订阅", "subscription"], ["软件会员", "数字订阅"]),
-        (["机票", "航空", "航班", "flight"], ["机票船票", "差旅住宿"]),
+        (["机票", "船票", "航空", "航班", "flight"], ["机票船票", "交通出行", "旅行住宿"]),
+        (["门票", "景区", "景点"], ["景点门票", "旅行住宿"]),
         (["酒店", "宾馆", "民宿", "亚朵", "全季", "华住", "汉庭", "如家", "希尔顿", "万豪", "携程", "飞猪", "去哪儿", "airbnb", "hotel"], ["酒店民宿", "差旅住宿"]),
         (["房租", "月租", "租房", "房贷"], ["房租房贷", "居家物业"]),
         (["水费", "电费", "燃气", "水电费", "国家电网"], ["水电燃气", "居家物业"]),
         (["话费", "宽带", "网费", "中国移动", "中国联通", "中国电信"], ["话费宽带", "居家物业"]),
         (["物业", "维修", "装修"], ["物业维修", "居家物业"]),
         (["药店", "药房", "买药", "药品", "感冒", "保健品"], ["买药保健", "医疗健康"]),
-        (["医院", "门诊", "挂号", "看病", "体检", "牙科"], ["看病挂号", "医疗健康"]),
+        (["体检", "牙科", "口腔", "洗牙"], ["体检口腔", "医疗健康"]),
+        (["医院", "门诊", "住院", "挂号", "看病"], ["门诊住院", "医疗健康"]),
         (["买书", "书籍", "图书", "书店", "当当", "kindle"], ["书籍资料", "学习成长"]),
-        (["课程", "网课", "培训", "学费", "考试", "考证"], ["课程培训", "学习成长"]),
+        (["考试", "考证"], ["考试报名", "学习办公"]),
+        (["课程", "网课", "培训", "学费"], ["课程培训", "学习办公"]),
         (["电影", "影院", "演唱会", "猫眼", "大麦"], ["电影演出", "休闲娱乐"]),
         (["健身", "瑜伽", "游泳", "羽毛球", "运动"], ["运动健身", "休闲娱乐"]),
         (["iphone", "ipad", "macbook", "手机", "电脑", "耳机", "airpods", "键盘", "鼠标", "数码"], ["手机电脑", "数码家电"]),
         (["优衣库", "uniqlo", "nike", "衣服", "外套", "裤子", "鞋", "服饰", "理发", "护肤", "化妆品"], ["服饰鞋包", "服饰美容"]),
-        (["猫粮", "狗粮", "猫砂", "宠物"], ["宠物食品", "宠物生活"]),
-        (["红包", "礼金", "份子钱", "送礼", "请客", "约会"], ["红包礼金", "人情社交"]),
+        (["猫粮", "狗粮", "猫砂", "宠物"], ["宠物口粮", "宠物生活"]),
+        (["送礼", "礼物", "礼品", "鲜花"], ["赠送礼物", "社交人情"]),
+        (["红包", "礼金", "份子钱", "请客", "约会"], ["红包礼金", "社交人情"]),
         (["顺丰", "快递", "邮费"], ["快递邮寄", "日用购物"]),
+        (["家居", "日用品", "日用百货", "纸巾", "牙膏", "牙刷", "收纳"], ["家居日用", "日用购物"]),
         (["便利店", "7-11", "全家", "罗森", "沃尔玛", "永辉", "超市", "买水", "饮料"], ["超市便利", "日用购物"]),
-        (["淘宝", "天猫", "闲鱼", "京东", "拼多多", "抖音商城", "小红书", "得物", "唯品会", "amazon", "网购", "购物", "日用品", "纸巾"], ["网购百货", "日用购物"])
+        (["淘宝", "天猫", "闲鱼", "京东", "拼多多", "抖音商城", "小红书", "得物", "唯品会", "amazon", "网购", "购物"], ["网购百货", "日用购物"])
     ]
 
     private static let incomeCategoryRules: [(keywords: [String], candidates: [String])] = [
         (["退款", "退货", "退回", "refund"], ["购物退款", "报销退款"]),
-        (["报销", "reimburse"], ["公司报销", "报销退款"]),
-        (["年终奖", "十三薪"], ["年终奖", "工资薪金"]),
-        (["工资", "薪资", "发薪", "salary"], ["工资薪金", "基本工资"]),
-        (["奖金", "绩效", "补贴", "津贴", "bonus"], ["奖金补贴", "绩效奖金"]),
-        (["利息", "分红", "基金", "股票", "理财", "收益"], ["投资理财", "基金股票"]),
-        (["闲鱼", "二手", "兼职", "副业", "稿费", "外包"], ["兼职副业", "外包私活"]),
-        (["红包", "礼金"], ["微信红包", "人情礼金"])
+        (["报销", "reimburse"], ["费用报销", "报销退款"]),
+        (["退税", "个税"], ["个税退税", "补贴退税"]),
+        (["年终奖", "十三薪"], ["年终奖", "奖金福利", "工作薪酬"]),
+        (["加班费", "加班津贴", "夜班费"], ["加班费", "工作薪酬"]),
+        (["工资", "薪资", "发薪", "工作薪酬", "salary"], ["工作薪酬", "基本工资"]),
+        (["工作补贴", "餐补", "饭补", "交通补", "话补", "房补"], ["工作补贴", "奖金福利"]),
+        (["奖金", "绩效", "补贴", "津贴", "bonus"], ["奖金福利", "绩效奖金"]),
+        (["利息", "分红", "基金", "股票", "理财", "收益"], ["理财收益", "股票基金"]),
+        (["闲鱼", "二手", "闲置"], ["闲置转卖", "其他收入"]),
+        (["稿费", "创作收入"], ["创作收入", "兼职副业"]),
+        (["兼职", "副业", "外包", "私活"], ["兼职接单", "兼职副业"]),
+        (["红包"], ["收到红包", "人情礼金"]),
+        (["礼金"], ["收到礼金", "人情礼金"])
     ]
 
     // MARK: - Helper Functions
@@ -1213,25 +1233,8 @@ public enum SmartTextBillParser {
         if let inferred = inferCategory(type: type, merchant: merchant, fullText: fullText, categories: categories) {
             return inferred
         }
-        let typed = categories.filter { $0.type.caseInsensitiveCompare(type) == .orderedSame }
-        let pool = typed.isEmpty ? categories : typed
-        return findBestCategoryMatch(candidates: [defaultName], categories: pool) ?? pool.first
-    }
-
-    private static func findBestCategoryMatch(candidates: [String], categories: [CategoryDto]) -> CategoryDto? {
-        for candidate in candidates {
-            if let exact = categories.first(where: { $0.name.caseInsensitiveCompare(candidate) == .orderedSame }) {
-                return exact
-            }
-        }
-        for candidate in candidates {
-            if let partial = categories.first(where: {
-                $0.name.localizedCaseInsensitiveContains(candidate) || candidate.localizedCaseInsensitiveContains($0.name)
-            }) {
-                return partial
-            }
-        }
-        return nil
+        let pool = categories.filter { $0.type.caseInsensitiveCompare(type) == .orderedSame }
+        return PresetCatalog.bestMatch([defaultName], in: pool) ?? pool.first
     }
 
     private static func extractCleanMerchant(
@@ -1321,7 +1324,10 @@ public enum SmartTextBillParser {
     ) -> String {
         let rawMerchant = merchant.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawText = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cat = categoryName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cat = PresetCatalog.canonicalName(
+            categoryName.trimmingCharacters(in: .whitespacesAndNewlines),
+            type: TransactionType.EXPENSE
+        )
         let normalizedCur = CurrencyCatalog.normalizeAlias(currency)
         var tags: [String] = []
 
@@ -2180,8 +2186,7 @@ public final class LlmBillService: Sendable {
             accounts: accountPool
         )
 
-        let typedCategories = categories.filter { $0.type.caseInsensitiveCompare(type) == .orderedSame }
-        let categoryPool = typedCategories.isEmpty ? categories : typedCategories
+        let categoryPool = categories.filter { $0.type.caseInsensitiveCompare(type) == .orderedSame }
         let requestedCatId = int64Value(obj["categoryId"])
         let requestedCatName = (stringValue(obj["categoryName"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedCategory: CategoryDto?
@@ -2327,13 +2332,8 @@ public final class LlmBillService: Sendable {
     ) -> CategoryDto? {
         guard !categories.isEmpty else { return nil }
         if let id = requestedId, let found = categories.first(where: { $0.id == id }) { return found }
-        if !requestedName.isEmpty {
-            if let exact = categories.first(where: { $0.name.caseInsensitiveCompare(requestedName) == .orderedSame }) { return exact }
-            if let fuzzy = categories.first(where: {
-                $0.name.localizedCaseInsensitiveContains(requestedName) || requestedName.localizedCaseInsensitiveContains($0.name)
-            }) { return fuzzy }
-        }
-        return categories.first
+        guard !requestedName.isEmpty else { return categories.first }
+        return PresetCatalog.bestMatch([requestedName], in: categories) ?? categories.first
     }
 
     private static func stripCodeFence(_ raw: String) -> String {

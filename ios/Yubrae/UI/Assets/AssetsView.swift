@@ -1175,7 +1175,7 @@ public struct AssetsView: View {
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                YubraeCategoryIconBadge(iconKey: acc.icon, colorHex: acc.colorHex, size: 40)
+                YubraeCategoryIconBadge(iconKey: acc.icon, colorHex: acc.colorHex, size: 40, isCategory: false)
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 5) {
@@ -1348,7 +1348,7 @@ public struct AssetsView: View {
                                 AccountDetailView(store: store, accountId: acc.id)
                             } label: {
                                 HStack(spacing: 10) {
-                                    YubraeCategoryIconBadge(iconKey: acc.icon, colorHex: acc.colorHex, size: 32)
+                                    YubraeCategoryIconBadge(iconKey: acc.icon, colorHex: acc.colorHex, size: 32, isCategory: false)
                                         .opacity(0.7)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(acc.name)
@@ -1600,7 +1600,7 @@ private struct AssetReorderSheet: View {
                     Section(header: Text(AccountGroup.labelZh(for: groupKey))) {
                         ForEach(items) { acc in
                             HStack(spacing: 10) {
-                                YubraeCategoryIconBadge(iconKey: acc.icon, colorHex: acc.colorHex, size: 32)
+                                YubraeCategoryIconBadge(iconKey: acc.icon, colorHex: acc.colorHex, size: 32, isCategory: false)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(acc.name)
                                         .font(.subheadline.weight(.semibold))
@@ -1833,7 +1833,7 @@ struct AccountEditorSheet: View {
                                 Button {
                                     selectedIcon = iconKey
                                 } label: {
-                                    YubraeCategoryIconBadge(iconKey: iconKey, colorHex: selectedColorHex, size: 36)
+                                    YubraeCategoryIconBadge(iconKey: iconKey, colorHex: selectedColorHex, size: 36, isCategory: false)
                                         .overlay(
                                             Circle().strokeBorder(selectedIcon == iconKey ? Color(argbHex: selectedColorHex) : Color.clear, lineWidth: 2)
                                         )
