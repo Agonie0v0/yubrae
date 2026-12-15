@@ -417,6 +417,7 @@ fun AccountDetailScreen(
                 Modifier
             },
             containerColor = KairoTheme.screenContainerColor,
+            contentColor = MaterialTheme.colorScheme.onBackground,
             topBar = {
                 Column {
                     TopAppBar(
@@ -436,7 +437,8 @@ fun AccountDetailScreen(
                                 if (!isMultiSelectMode && account.archived) {
                                     Surface(
                                         shape = RoundedCornerShape(6.dp),
-                                        color = MaterialTheme.colorScheme.errorContainer
+                                        color = MaterialTheme.colorScheme.errorContainer,
+                                        contentColor = MaterialTheme.colorScheme.onErrorContainer
                                     ) {
                                         Text(
                                             text = "已归档",
@@ -1000,6 +1002,7 @@ private fun AccountDetailHeroCard(
     Surface(
         shape = heroShape,
         color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLowest,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         border = if (isGlass) null else BorderStroke(1.dp, accentColor.copy(alpha = 0.28f)),
         modifier = Modifier
             .fillMaxWidth()
@@ -1125,6 +1128,7 @@ private fun AccountDetailHeroCard(
                     Surface(
                         shape = noteShape,
                         color = if (isGlass) Color.Transparent else pillColor,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
                         border = if (isGlass) null else BorderStroke(0.5.dp, accentColor.copy(alpha = 0.22f)),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1166,6 +1170,7 @@ private fun AccountDetailHeroCard(
                 Surface(
                     shape = periodSummaryShape,
                     color = if (isGlass) Color.Transparent else pillColor,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier
                         .fillMaxWidth()
                         .then(
@@ -1266,7 +1271,8 @@ private fun HeroStatusBadge(
 ) {
     Surface(
         shape = RoundedCornerShape(6.dp),
-        color = containerColor
+        color = containerColor,
+        contentColor = contentColor
     ) {
         Text(
             text = text,
@@ -1327,6 +1333,7 @@ private fun HeroQuickActionTile(
     Surface(
         shape = tileShape,
         color = if (useGlassTile) Color.Transparent else containerColor,
+        contentColor = contentColor,
         border = if (useGlassTile) null else borderColor?.let { BorderStroke(0.6.dp, it) },
         modifier = modifier
             .clip(tileShape)
@@ -1437,6 +1444,7 @@ private fun AccountBalanceTrendCard(
                                 active -> lineColor.copy(alpha = 0.16f)
                                 else -> MaterialTheme.colorScheme.surfaceContainerHigh
                             },
+                            contentColor = if (active) lineColor else MaterialTheme.colorScheme.onSurfaceVariant,
                             border = when {
                                 isGlass -> null
                                 active -> BorderStroke(0.8.dp, lineColor.copy(alpha = 0.55f))
@@ -1517,6 +1525,7 @@ private fun AccountBalanceTrendCard(
                 Surface(
                     shape = pointBannerShape,
                     color = if (isGlass) Color.Transparent else lineColor.copy(alpha = 0.08f),
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     border = if (isGlass) null else BorderStroke(0.5.dp, lineColor.copy(alpha = 0.25f)),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1760,6 +1769,7 @@ private fun TrendMetricChip(
     Surface(
         shape = chipShape,
         color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         modifier = modifier.then(
             if (isGlass) Modifier.liquidGlassSurface(shape = chipShape, borderWidth = 0.75.dp) else Modifier
         )
@@ -1851,6 +1861,7 @@ private fun CreditAccountSummaryCard(
                     Surface(
                         shape = CircleShape,
                         color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                        contentColor = MaterialTheme.colorScheme.primary,
                         modifier = if (isGlass) {
                             Modifier.liquidGlassPill(selected = true, accentTint = MaterialTheme.colorScheme.primary)
                         } else {
@@ -1886,6 +1897,7 @@ private fun CreditAccountSummaryCard(
             Surface(
                 shape = cyclePanelShape,
                 color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 border = if (isGlass) null else BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1915,6 +1927,7 @@ private fun CreditAccountSummaryCard(
                             Surface(
                                 shape = RoundedCornerShape(6.dp),
                                 color = if (isGlass) glass!!.chipFill else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                 border = if (isGlass) BorderStroke(0.5.dp, glass!!.hairline) else null
                             ) {
                                 Text(
@@ -2056,6 +2069,7 @@ private fun CreditStatCell(
     Surface(
         shape = cellShape,
         color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         modifier = modifier.then(
             if (isGlass) Modifier.liquidGlassSurface(shape = cellShape, borderWidth = 0.75.dp) else Modifier
         )
@@ -2166,6 +2180,7 @@ private fun InstallmentsManagementCard(
                     Surface(
                         shape = planShape,
                         color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier
                             .fillMaxWidth()
                             .then(
@@ -2196,7 +2211,8 @@ private fun InstallmentsManagementCard(
                                         )
                                         Surface(
                                             shape = RoundedCornerShape(6.dp),
-                                            color = if (isCompleted) semantic.incomeContainer else MaterialTheme.colorScheme.primaryContainer
+                                            color = if (isCompleted) semantic.incomeContainer else MaterialTheme.colorScheme.primaryContainer,
+                                            contentColor = if (isCompleted) semantic.income else MaterialTheme.colorScheme.onPrimaryContainer
                                         ) {
                                             Text(
                                                 text = if (isCompleted) "已还清" else "剩余 ${totalPeriods - plan.completedPeriods} 期",
@@ -2211,6 +2227,7 @@ private fun InstallmentsManagementCard(
                                             Surface(
                                                 shape = RoundedCornerShape(6.dp),
                                                 color = if (isGlass) glass!!.chipFill else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 border = if (isGlass) BorderStroke(0.5.dp, glass!!.hairline) else null,
                                                 modifier = Modifier.widthIn(max = 96.dp)
                                             ) {
@@ -2375,6 +2392,7 @@ private fun AccountHistoryWorkbenchCard(
                 Surface(
                     shape = CircleShape,
                     color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     modifier = if (isGlass) Modifier.liquidGlassPill(selected = false) else Modifier
                 ) {
                     Row(
@@ -2387,6 +2405,7 @@ private fun AccountHistoryWorkbenchCard(
                             Surface(
                                 shape = CircleShape,
                                 color = if (selected) activeAccent else Color.Transparent,
+                                contentColor = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier
                                     .clip(CircleShape)
                                     .clickable { onSelectPeriodMode(mode) }
@@ -2411,6 +2430,11 @@ private fun AccountHistoryWorkbenchCard(
                         isGlass -> Color.Transparent
                         isMultiSelectMode -> MaterialTheme.colorScheme.primaryContainer
                         else -> MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                    contentColor = if (isMultiSelectMode) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
                     },
                     border = when {
                         isGlass -> null
@@ -2484,6 +2508,7 @@ private fun AccountHistoryWorkbenchCard(
                             Surface(
                                 shape = CircleShape,
                                 color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier
                                     .clip(CircleShape)
                                     .then(if (isGlass) Modifier.liquidGlassPill(selected = false) else Modifier)
@@ -2512,6 +2537,7 @@ private fun AccountHistoryWorkbenchCard(
                                 Surface(
                                     shape = CircleShape,
                                     color = if (isGlass) Color.Transparent else activeAccent.copy(alpha = 0.14f),
+                                    contentColor = activeAccent,
                                     modifier = Modifier
                                         .clip(CircleShape)
                                         .then(
@@ -2563,6 +2589,7 @@ private fun AccountHistoryWorkbenchCard(
                             Surface(
                                 shape = CircleShape,
                                 color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier
                                     .clip(CircleShape)
                                     .then(if (isGlass) Modifier.liquidGlassPill(selected = false) else Modifier)
@@ -2591,6 +2618,7 @@ private fun AccountHistoryWorkbenchCard(
                                 Surface(
                                     shape = CircleShape,
                                     color = if (isGlass) Color.Transparent else activeAccent.copy(alpha = 0.14f),
+                                    contentColor = activeAccent,
                                     modifier = Modifier
                                         .clip(CircleShape)
                                         .then(
@@ -2653,6 +2681,7 @@ private fun AccountHistoryWorkbenchCard(
             Surface(
                 shape = searchBoxShape,
                 color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 border = if (isGlass) null else BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2736,6 +2765,7 @@ private fun AccountHistoryWorkbenchCard(
                             active -> activeAccent.copy(alpha = 0.16f)
                             else -> MaterialTheme.colorScheme.surfaceContainerLow
                         },
+                        contentColor = if (active) activeAccent else MaterialTheme.colorScheme.onSurfaceVariant,
                         border = if (isGlass) {
                             null
                         } else {
@@ -2838,6 +2868,7 @@ private fun AccountBatchActionBottomBar(
     val barShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
     Surface(
         color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLowest,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         shape = if (isGlass) barShape else RoundedCornerShape(0.dp),
         shadowElevation = if (isGlass) 0.dp else 10.dp,
         border = if (isGlass) null else BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
@@ -3452,7 +3483,8 @@ private fun TxMiniFlagBadge(
 ) {
     Surface(
         shape = AccountTxMiniBadgeShape,
-        color = containerColor
+        color = containerColor,
+        contentColor = contentColor
     ) {
         Text(
             text = text,
@@ -3479,6 +3511,7 @@ private fun AccountInlineTagPill(
     Surface(
         shape = AccountInlineTagShape,
         color = tagColor.copy(alpha = if (isGlass) 0.14f else 0.10f),
+        contentColor = tagColor,
         border = if (isGlass) BorderStroke(0.5.dp, tagColor.copy(alpha = 0.25f)) else null
     ) {
         Text(
@@ -3576,6 +3609,7 @@ private fun AccountBatchCategoryDialog(
                     Surface(
                         shape = catRowShape,
                         color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(catRowShape)
@@ -3661,6 +3695,7 @@ private fun AccountBatchMoveAccountDialog(
             Surface(
                 shape = infoBannerShape,
                 color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 modifier = Modifier
                     .fillMaxWidth()
                     .then(
@@ -3707,6 +3742,7 @@ private fun AccountBatchMoveAccountDialog(
                                 selected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
                                 else -> MaterialTheme.colorScheme.surfaceContainerLow
                             },
+                            contentColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                             border = if (isGlass) {
                                 null
                             } else if (selected) {

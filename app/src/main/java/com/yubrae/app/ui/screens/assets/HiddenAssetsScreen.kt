@@ -189,6 +189,7 @@ fun HiddenAssetsScreen(
                 Modifier
             },
             containerColor = KairoTheme.screenContainerColor,
+            contentColor = MaterialTheme.colorScheme.onBackground,
             topBar = {
                 Column {
                     TopAppBar(
@@ -409,6 +410,7 @@ fun HiddenAssetsScreen(
                                             Surface(
                                                 shape = CircleShape,
                                                 color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 modifier = if (isGlass) Modifier.liquidGlassPill(selected = false) else Modifier
                                             ) {
                                                 Text(
@@ -517,6 +519,7 @@ private fun HiddenModuleCard(
             hidden -> MaterialTheme.colorScheme.surfaceContainerHigh
             else -> MaterialTheme.colorScheme.surfaceContainerLowest
         },
+        contentColor = MaterialTheme.colorScheme.onSurface,
         border = if (isGlass) {
             null
         } else {
@@ -692,6 +695,7 @@ private fun HiddenAccountRow(
                     Surface(
                         shape = RoundedCornerShape(4.dp),
                         color = if (isGlass) glass!!.chipFill else MaterialTheme.colorScheme.surfaceContainerHighest,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                         border = if (isGlass) BorderStroke(0.5.dp, glass!!.hairline) else null
                     ) {
                         Row(
@@ -719,6 +723,7 @@ private fun HiddenAccountRow(
                     Surface(
                         shape = RoundedCornerShape(4.dp),
                         color = if (isGlass) glass!!.chipFill else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                         border = if (isGlass) BorderStroke(0.5.dp, glass!!.hairline) else null
                     ) {
                         Text(
