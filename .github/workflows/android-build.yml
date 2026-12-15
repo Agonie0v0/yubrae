@@ -406,11 +406,17 @@ jobs:
           git diff ios/project.yml
 
       - name: Install XcodeGen
+        timeout-minutes: 5
         run: |
           set -euo pipefail
-          if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
-          fi
+          # 上游通用包同时支持 Intel 和 Apple Silicon，避免 Intel 上从源码编译。
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 3 --max-time 60 -o xcodegen.zip \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo '85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip' | shasum -a 256 -c -
+          unzip -q xcodegen.zip
+          export PATH="$RUNNER_TEMP/xcodegen/bin:$PATH"
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
           xcodegen --version
 
       - name: Generate Xcode project
