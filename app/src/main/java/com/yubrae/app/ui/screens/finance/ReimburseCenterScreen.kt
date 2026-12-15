@@ -156,6 +156,7 @@ fun ReimburseCenterScreen(
             Modifier
         },
         containerColor = KairoTheme.screenContainerColor,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         topBar = {
             TopAppBar(
                 title = { Text("报销中心") },
@@ -187,6 +188,7 @@ fun ReimburseCenterScreen(
             if (selectedTab == 0 && pendingList.isNotEmpty()) {
                 Surface(
                     color = if (glass != null) glass.dockFill else MaterialTheme.colorScheme.surfaceContainerLowest,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     tonalElevation = if (glass != null) 0.dp else 2.dp,
                     shadowElevation = if (glass != null) 0.dp else 4.dp,
                     modifier = Modifier.fillMaxWidth()
@@ -496,6 +498,7 @@ private fun ReimburseSummaryHeroCard(
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = Color.Transparent,
+        contentColor = titleColor,
         border = heroBorder,
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -595,6 +598,11 @@ private fun ReimburseSummaryHeroCard(
                         } else {
                             null
                         }
+                        val tabContentColor = when {
+                            activeGlassBrush != null -> Color.White
+                            active -> MaterialTheme.colorScheme.onPrimary
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
                         Surface(
                             shape = CircleShape,
                             color = when {
@@ -602,6 +610,7 @@ private fun ReimburseSummaryHeroCard(
                                 active -> MaterialTheme.colorScheme.primary
                                 else -> Color.Transparent
                             },
+                            contentColor = tabContentColor,
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(CircleShape)
@@ -628,7 +637,7 @@ private fun ReimburseSummaryHeroCard(
                                     text = label,
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = tabContentColor
                                 )
                             }
                         }

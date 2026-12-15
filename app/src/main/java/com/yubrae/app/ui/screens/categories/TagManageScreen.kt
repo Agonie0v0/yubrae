@@ -159,6 +159,7 @@ fun TagManageScreen(
             Modifier
         },
         containerColor = KairoTheme.screenContainerColor,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         topBar = {
             TopAppBar(
                 title = { Text("标签管理", fontWeight = FontWeight.Bold) },

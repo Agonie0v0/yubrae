@@ -151,6 +151,7 @@ fun RulesAndAliasesScreen(
             Modifier
         },
         containerColor = KairoTheme.screenContainerColor,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         topBar = {
             TopAppBar(
                 title = { Text("指纹与规则") },
@@ -173,6 +174,7 @@ fun RulesAndAliasesScreen(
                 2 -> FloatingActionButton(
                     onClick = { showCreateAlias = true },
                     containerColor = fabContainerColor,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     modifier = Modifier.liquidGlassFabHighlight(FloatingActionButtonDefaults.shape)
                 ) {
                     Icon(Icons.Rounded.Add, contentDescription = "新增指纹")
@@ -180,6 +182,7 @@ fun RulesAndAliasesScreen(
                 3 -> FloatingActionButton(
                     onClick = { showCreateRule = true },
                     containerColor = fabContainerColor,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     modifier = Modifier.liquidGlassFabHighlight(FloatingActionButtonDefaults.shape)
                 ) {
                     Icon(Icons.Rounded.Add, contentDescription = "新增规则")

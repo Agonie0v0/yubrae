@@ -536,6 +536,7 @@ private fun MineBrandHeaderCard(
         Surface(
             shape = heroShape,
             color = Color.Transparent,
+            contentColor = semantic.heroOnSurface,
             modifier = Modifier.fillMaxWidth()
         ) {
             Box(
@@ -735,6 +736,7 @@ private fun QuickToolCard(
                 Surface(
                     shape = CircleShape,
                     color = Color.Transparent,
+                    contentColor = accentColor,
                     modifier = Modifier
                         .size(40.dp)
                         .liquidGlassWithin(
@@ -824,6 +826,7 @@ fun AutoCaptureSettingsScreen(
             Modifier
         },
         containerColor = KairoTheme.screenContainerColor,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         topBar = {
             TopAppBar(
                 title = { Text("自动记账与权限") },
@@ -1238,6 +1241,7 @@ fun AppearanceSecurityScreen(
             Modifier
         },
         containerColor = KairoTheme.screenContainerColor,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         topBar = {
             TopAppBar(
                 title = { Text("外观与隐私") },
@@ -1810,6 +1814,7 @@ private fun ThemePresetGalleryCard(
                     Surface(
                         shape = CircleShape,
                         color = Color.White.copy(alpha = 0.44f),
+                        contentColor = MaterialTheme.colorScheme.onSurface,
                         border = BorderStroke(
                             width = 0.85.dp,
                             brush = chromaticRimBrush
@@ -1841,6 +1846,7 @@ private fun ThemePresetGalleryCard(
                         Surface(
                             shape = CircleShape,
                             color = Color.White.copy(alpha = 0.94f),
+                            contentColor = preset.previewPrimary,
                             modifier = Modifier
                                 .align(Alignment.CenterEnd)
                                 .size(20.dp)
@@ -1888,6 +1894,7 @@ private fun ThemePresetGalleryCard(
                         Surface(
                             shape = CircleShape,
                             color = Color.White.copy(alpha = 0.94f),
+                            contentColor = preset.previewPrimary,
                             modifier = Modifier
                                 .align(Alignment.CenterEnd)
                                 .size(20.dp)
@@ -2225,6 +2232,7 @@ private fun PermissionRow(
                 Surface(
                     shape = CircleShape,
                     color = Color.Transparent,
+                    contentColor = statusTint,
                     modifier = Modifier.liquidGlassWithin(
                         shape = CircleShape,
                         active = true,
@@ -2289,6 +2297,7 @@ private fun HubNavRow(
             Surface(
                 shape = iconShape,
                 color = Color.Transparent,
+                contentColor = MaterialTheme.colorScheme.primary,
                 modifier = Modifier
                     .size(34.dp)
                     .liquidGlassWithin(
@@ -2359,6 +2368,11 @@ private fun HubNavRow(
                 Surface(
                     shape = CircleShape,
                     color = Color.Transparent,
+                    contentColor = if (highlightStatus) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     modifier = Modifier.liquidGlassWithin(
                         shape = CircleShape,
                         active = highlightStatus,

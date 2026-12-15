@@ -158,6 +158,7 @@ fun CategoryManageScreen(
             Modifier
         },
         containerColor = KairoTheme.screenContainerColor,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         topBar = {
             TopAppBar(
                 title = { Text("分类管理", fontWeight = FontWeight.Bold) },

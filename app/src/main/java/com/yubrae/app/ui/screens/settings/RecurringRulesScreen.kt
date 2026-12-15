@@ -114,6 +114,7 @@ fun RecurringRulesScreen(
             Modifier
         },
         containerColor = KairoTheme.screenContainerColor,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         topBar = {
             TopAppBar(
                 title = { Text("周期账单") },
@@ -134,6 +135,7 @@ fun RecurringRulesScreen(
                 } else {
                     FloatingActionButtonDefaults.containerColor
                 },
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 modifier = Modifier.liquidGlassFabHighlight(FloatingActionButtonDefaults.shape)
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = "新增订阅")
