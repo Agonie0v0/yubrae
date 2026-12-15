@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -146,14 +147,17 @@ internal fun TransactionDetailSheet(
         captureLog = if (logId != null) viewModel.findCaptureLogById(logId) else null
     }
 
+    val semantic = KairoTheme.semantic
+    val isGlass = semantic.isLiquidGlass
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         shape = YubraeSheetShape,
-        containerColor = yubraeSheetContainerColor()
+        containerColor = yubraeSheetContainerColor(),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        tonalElevation = if (isGlass) 0.dp else BottomSheetDefaults.Elevation
     ) {
-        val semantic = KairoTheme.semantic
-        val isGlass = semantic.isLiquidGlass
         val isPendingStatus = transaction.status == TransactionStatus.PENDING
         val signedOrig = when (transaction.type) {
             TransactionType.EXPENSE -> -abs(transaction.origAmountMicros)
@@ -237,6 +241,7 @@ internal fun TransactionDetailSheet(
             Surface(
                 shape = DetailCardShape,
                 color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier
                     .fillMaxWidth()
                     .then(
@@ -472,6 +477,7 @@ internal fun TransactionDetailSheet(
                         Surface(
                             shape = DetailBadgeShape,
                             color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = if (isGlass) {
                                 Modifier.liquidGlassSurface(
                                     shape = DetailBadgeShape,
@@ -494,6 +500,7 @@ internal fun TransactionDetailSheet(
                         Surface(
                             shape = DetailBadgeShape,
                             color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = if (isGlass) {
                                 Modifier.liquidGlassSurface(
                                     shape = DetailBadgeShape,
@@ -515,6 +522,7 @@ internal fun TransactionDetailSheet(
                         Surface(
                             shape = DetailBadgeShape,
                             color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = if (isGlass) {
                                 Modifier.liquidGlassSurface(
                                     shape = DetailBadgeShape,
@@ -614,6 +622,7 @@ internal fun TransactionDetailSheet(
                 Surface(
                     shape = DetailLogCardShape,
                     color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(DetailLogCardShape)
@@ -917,6 +926,7 @@ internal fun BatchCategoryPickerDialog(
                     Surface(
                         shape = BatchCategoryRowShape,
                         color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier
                             .fillMaxWidth()
                             .then(
@@ -1010,6 +1020,7 @@ private fun DetailRow(label: String, value: String) {
             text = value,
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface,
             textAlign = TextAlign.End,
             modifier = Modifier.weight(1f)
         )

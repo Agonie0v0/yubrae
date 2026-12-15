@@ -1485,6 +1485,7 @@ private fun TxFlatMicroBadge(
     Surface(
         shape = MicroBadgeShape,
         color = if (isGlass) Color.Transparent else containerColor,
+        contentColor = contentColor,
         border = null,
         modifier = if (isGlass) {
             Modifier.liquidGlassWithin(
@@ -1522,6 +1523,7 @@ private fun TxInlineFlatTag(
     Surface(
         shape = InlineTagShape,
         color = if (isGlass) Color.Transparent else tint.copy(alpha = 0.11f),
+        contentColor = tint,
         border = null,
         modifier = if (isGlass) {
             Modifier.liquidGlassWithin(
@@ -1576,6 +1578,7 @@ internal fun PendingInboxBanner(
     Surface(
         shape = BannerCardShape,
         color = if (isGlass) Color.Transparent else semantic.warningContainer.copy(alpha = 0.52f),
+        contentColor = colorScheme.onSurface,
         border = if (isGlass) null else BorderStroke(0.5.dp, semantic.warning.copy(alpha = 0.30f)),
         modifier = modifier
             .fillMaxWidth()
@@ -1636,6 +1639,7 @@ internal fun PendingInboxBanner(
                         Surface(
                             shape = CircleShape,
                             color = Color.Transparent,
+                            contentColor = colorScheme.primary,
                             modifier = Modifier
                                 .height(28.dp)
                                 .liquidGlassPress(maxScale = 1.05f)
@@ -1734,6 +1738,7 @@ internal fun PendingInboxBanner(
                         Surface(
                             shape = PendingItemShape,
                             color = if (isGlass) Color.Transparent else colorScheme.surfaceContainerLowest,
+                            contentColor = colorScheme.onSurface,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .then(

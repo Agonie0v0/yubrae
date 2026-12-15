@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.PieChart
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -445,6 +446,7 @@ fun StatsScreen(
                             } else {
                                 Color.Transparent
                             },
+                            contentColor = MaterialTheme.colorScheme.onSurface,
                             border = if (!isGlass && isPickerSupported) {
                                 BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                             } else {
@@ -553,6 +555,7 @@ fun StatsScreen(
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
                                 border = if (isGlass) null else BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
                                 onClick = { customPickTarget = CustomDatePickTarget.START },
                                 modifier = Modifier
@@ -585,6 +588,7 @@ fun StatsScreen(
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
                                 border = if (isGlass) null else BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
                                 onClick = { customPickTarget = CustomDatePickTarget.END },
                                 modifier = Modifier
@@ -961,6 +965,7 @@ private fun StatsTopControlBar(
     Surface(
         shape = StatsTopBarBottomShape,
         color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         modifier = Modifier
             .fillMaxWidth()
             .then(
@@ -1003,6 +1008,7 @@ private fun StatsTopControlBar(
                 Surface(
                     shape = CircleShape,
                     color = if (isGlass) Color.Transparent else pillBgColor,
+                    contentColor = titleColor,
                     modifier = Modifier
                         .liquidGlassPress(maxScale = 1.05f)
                         .clip(CircleShape)
@@ -1057,6 +1063,7 @@ private fun StatsTopControlBar(
                 Surface(
                     shape = CircleShape,
                     color = pillBgColor,
+                    contentColor = titleColor,
                     border = BorderStroke(0.5.dp, semantic.heroBorder)
                 ) {
                     Row(
@@ -1069,6 +1076,7 @@ private fun StatsTopControlBar(
                             Surface(
                                 shape = CircleShape,
                                 color = if (active) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                contentColor = if (active) MaterialTheme.colorScheme.onPrimary else titleColor.copy(alpha = 0.8f),
                                 modifier = Modifier
                                     .clip(CircleShape)
                                     .clickable { onSelectType(typeCode) }
@@ -1099,6 +1107,7 @@ private fun StatsTopControlBar(
                     Surface(
                         shape = CircleShape,
                         color = if (isGlass) Color.Transparent else pillBgColor,
+                        contentColor = titleColor,
                         modifier = Modifier
                             .size(28.dp)
                             .liquidGlassPress(maxScale = 1.05f)
@@ -1119,6 +1128,7 @@ private fun StatsTopControlBar(
                         Surface(
                             shape = CircleShape,
                             color = if (isGlass) Color.Transparent else pillBgColor,
+                            contentColor = titleColor,
                             modifier = Modifier
                                 .liquidGlassPress(maxScale = 1.05f)
                                 .clip(CircleShape)
@@ -1206,6 +1216,7 @@ private fun GranularitySegmentedCapsule(
         Surface(
             shape = CircleShape,
             color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+            contentColor = MaterialTheme.colorScheme.onSurface,
             border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -1344,6 +1355,7 @@ private fun TrendBarChartCard(
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = if (glass != null) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier
                         .fillMaxWidth()
                         .then(
@@ -1614,6 +1626,7 @@ private fun DiscountFeeMetricTile(
     Surface(
         shape = StatsDiscountTileShape,
         color = if (glass != null) Color.Transparent else containerColor,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         border = if (glass != null) null else BorderStroke(0.5.dp, accentColor.copy(alpha = 0.24f)),
         modifier = modifier.then(
             if (glass != null) {
@@ -1655,6 +1668,7 @@ private fun DiscountFeeMetricTile(
                     Surface(
                         shape = StatsBadgeShape,
                         color = if (glass != null) Color.Transparent else accentColor.copy(alpha = 0.14f),
+                        contentColor = accentColor,
                         border = null,
                         modifier = if (glass != null) {
                             Modifier.liquidGlassWithin(
@@ -1706,6 +1720,7 @@ private fun StatsTxDiscountFeeBadge(
     Surface(
         shape = StatsBadgeShape,
         color = if (glass != null) Color.Transparent else containerColor,
+        contentColor = contentColor,
         border = null,
         modifier = if (glass != null) {
             Modifier.liquidGlassWithin(
@@ -2029,7 +2044,9 @@ private fun CategoryDrillDownBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         shape = YubraeSheetShape,
-        containerColor = yubraeSheetContainerColor()
+        containerColor = yubraeSheetContainerColor(),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        tonalElevation = if (glass != null) 0.dp else BottomSheetDefaults.Elevation
     ) {
         Column(
             modifier = Modifier
@@ -2067,6 +2084,7 @@ private fun CategoryDrillDownBottomSheet(
                         Surface(
                             shape = CircleShape,
                             color = if (glass != null) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = if (glass != null) Modifier.liquidGlassPill() else Modifier
                         ) {
                             Text(
@@ -2268,6 +2286,7 @@ private fun NetWorthHistoryCard(
                     Surface(
                         shape = CircleShape,
                         color = if (glass != null) Color.Transparent else deltaBg,
+                        contentColor = deltaFg,
                         modifier = if (glass != null) {
                             Modifier.liquidGlassWithin(
                                 shape = CircleShape,
@@ -2303,6 +2322,7 @@ private fun NetWorthHistoryCard(
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = if (glass != null) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier
                         .fillMaxWidth()
                         .then(
@@ -2697,6 +2717,7 @@ private fun BudgetManagementCard(
                 Surface(
                     shape = StatsSummaryCardShape,
                     color = if (glass != null) Color.Transparent else totalCardBg,
+                    contentColor = if (glass != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onPrimaryContainer,
                     border = if (glass != null) null else totalCardBorder,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2823,6 +2844,7 @@ private fun BudgetManagementCard(
                                         Surface(
                                             shape = StatsBadgeShape,
                                             color = if (glass != null) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            contentColor = MaterialTheme.colorScheme.onSurface,
                                             border = null,
                                             modifier = Modifier
                                                 .align(Alignment.CenterVertically)
@@ -2843,6 +2865,7 @@ private fun BudgetManagementCard(
                                             Surface(
                                                 shape = StatsBadgeShape,
                                                 color = if (glass != null) Color.Transparent else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                                                contentColor = if (glass != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSecondaryContainer,
                                                 border = null,
                                                 modifier = Modifier
                                                     .align(Alignment.CenterVertically)
@@ -2864,6 +2887,7 @@ private fun BudgetManagementCard(
                                             Surface(
                                                 shape = StatsBadgeShape,
                                                 color = if (glass != null) Color.Transparent else semantic.expenseContainer,
+                                                contentColor = semantic.expense,
                                                 border = null,
                                                 modifier = Modifier
                                                     .align(Alignment.CenterVertically)
@@ -2960,6 +2984,7 @@ private fun BudgetManagementCard(
                                         Surface(
                                             shape = StatsBadgeShape,
                                             color = if (glass != null) Color.Transparent else semantic.incomeContainer,
+                                            contentColor = semantic.income,
                                             border = null,
                                             modifier = Modifier
                                                 .align(Alignment.CenterVertically)
@@ -3515,6 +3540,7 @@ private fun TagBreakdownCard(
                             Surface(
                                 shape = CircleShape,
                                 color = if (isHighlighted) tagColor else tagColor.copy(alpha = 0.13f),
+                                contentColor = if (isHighlighted) Color.White else tagColor,
                                 border = if (isHighlighted) BorderStroke(1.5.dp, tagColor) else null,
                                 modifier = Modifier.size(32.dp)
                             ) {
@@ -3636,7 +3662,9 @@ private fun TagDrillDownBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         shape = YubraeSheetShape,
-        containerColor = yubraeSheetContainerColor()
+        containerColor = yubraeSheetContainerColor(),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        tonalElevation = if (glass != null) 0.dp else BottomSheetDefaults.Elevation
     ) {
         Column(
             modifier = Modifier
@@ -3654,6 +3682,7 @@ private fun TagDrillDownBottomSheet(
                 Surface(
                     shape = CircleShape,
                     color = tagColor.copy(alpha = 0.16f),
+                    contentColor = tagColor,
                     border = BorderStroke(1.2.dp, tagColor),
                     modifier = Modifier.size(44.dp)
                 ) {
@@ -3690,6 +3719,7 @@ private fun TagDrillDownBottomSheet(
                         Surface(
                             shape = CircleShape,
                             color = if (glass != null) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = if (glass != null) Modifier.liquidGlassPill() else Modifier
                         ) {
                             Text(
@@ -3885,6 +3915,7 @@ private fun StatsDrillDownTransactionRow(
     Surface(
         shape = shape,
         color = if (glass != null) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         onClick = onClick,
         modifier = Modifier
             .fillMaxWidth()
@@ -4058,6 +4089,7 @@ private fun StatsRankingCountBadge(
         Surface(
             shape = StatsBadgeShape,
             color = Color.Transparent,
+            contentColor = if (highlighted) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.liquidGlassWithin(
                 shape = StatsBadgeShape,
                 active = highlighted,
@@ -4095,6 +4127,7 @@ private fun StatsInlineTagPill(
     Surface(
         shape = StatsInlineTagShape,
         color = if (glass != null) Color.Transparent else tagColor.copy(alpha = 0.10f),
+        contentColor = tagColor,
         border = null,
         modifier = if (glass != null) {
             Modifier.liquidGlassWithin(

@@ -597,6 +597,7 @@ fun AssetsScreen(
                                     ready -> MaterialTheme.colorScheme.primaryContainer
                                     else -> MaterialTheme.colorScheme.surfaceContainerHigh
                                 },
+                                contentColor = if (ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier
                                     .alpha(indicatorAlpha)
                                     .then(
@@ -1157,6 +1158,7 @@ private fun YimuNetWorthCard(
     Surface(
         shape = heroShape,
         color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         border = if (isGlass) null else BorderStroke(0.5.dp, semantic.heroBorder),
         modifier = Modifier
             .fillMaxWidth()
@@ -1526,6 +1528,7 @@ private fun HeroQuickActionPill(
             .clickable(onClick = onClick),
         shape = CircleShape,
         color = bgColor,
+        contentColor = fgColor,
         border = when {
             isGlass -> null
             active -> null
@@ -1587,6 +1590,7 @@ private fun AssetSearchBar(
             ),
         shape = searchShape,
         color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLowest,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         border = if (isGlass) null else BorderStroke(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
     ) {
         Row(
@@ -1633,6 +1637,7 @@ private fun AssetSearchBar(
                 Surface(
                     shape = CircleShape,
                     color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     modifier = if (isGlass) {
                         Modifier.liquidGlassWithin(
                             shape = CircleShape,
@@ -1736,6 +1741,7 @@ private fun YimuSummaryModuleCard(
                     Surface(
                         shape = CircleShape,
                         color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.error,
                         border = null,
                         modifier = if (isGlass) {
                             Modifier.liquidGlassWithin(
@@ -1970,6 +1976,7 @@ private fun YimuAccountSectionCard(
                     Surface(
                         shape = CircleShape,
                         color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = if (isGlass) Modifier.liquidGlassWithin(shape = CircleShape) else Modifier
                     ) {
                         Text(
@@ -2394,6 +2401,7 @@ private fun AccountStatusMiniTag(
     Surface(
         shape = tagShape,
         color = if (isGlass) Color.Transparent else containerColor,
+        contentColor = contentColor,
         border = null,
         modifier = if (isGlass) {
             Modifier.liquidGlassWithin(
@@ -2481,6 +2489,7 @@ private fun ArchivedAccountsSectionCard(
                     Surface(
                         shape = CircleShape,
                         color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHighest,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = if (isGlass) Modifier.liquidGlassWithin(shape = CircleShape) else Modifier
                     ) {
                         Text(
@@ -2652,6 +2661,7 @@ private fun ArchivedInlineActionChip(
             .clickable(onClick = onClick),
         shape = CircleShape,
         color = if (isGlass) Color.Transparent else containerColor,
+        contentColor = tint,
         border = null
     ) {
         Row(
@@ -2768,6 +2778,7 @@ private fun AssetReorderDialog(
             Surface(
                 shape = tabBoxShape,
                 color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier
                     .fillMaxWidth()
                     .then(
@@ -2817,6 +2828,7 @@ private fun AssetReorderDialog(
                                 Surface(
                                     shape = sectionBoxShape,
                                     color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
                                     border = if (isGlass) {
                                         null
                                     } else {
@@ -3000,6 +3012,7 @@ private fun ReorderModeTab(
             selected -> MaterialTheme.colorScheme.surfaceContainerLowest
             else -> Color.Transparent
         },
+        contentColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
         shadowElevation = if (!isGlass && selected) 1.dp else 0.dp
     ) {
         Box(contentAlignment = Alignment.Center) {
@@ -3086,6 +3099,11 @@ private fun <T> DraggableReorderColumn(
                         isGlass -> Color.Transparent
                         isDragging -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.32f)
                         else -> MaterialTheme.colorScheme.surfaceContainerLowest
+                    },
+                    contentColor = if (isDragging) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
                     },
                     border = if (isGlass) {
                         null
@@ -3644,6 +3662,7 @@ internal fun CalibrateBalanceDialog(
                 Surface(
                     shape = deltaShape,
                     color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     border = if (isGlass) null else BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -3686,6 +3705,7 @@ internal fun CalibrateBalanceDialog(
             Surface(
                 shape = toggleShape,
                 color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 border = if (isGlass) null else BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -3823,6 +3843,11 @@ internal fun DeleteAccountConfirmDialog(
                     Surface(
                         shape = migrateCardShape,
                         color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+                        contentColor = if (isGlass && migrateMode) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(migrateCardShape)
@@ -3876,6 +3901,11 @@ internal fun DeleteAccountConfirmDialog(
                                         selected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
                                         else -> MaterialTheme.colorScheme.surfaceContainerLowest
                                     },
+                                    contentColor = if (selected) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(targetShape)
@@ -3923,6 +3953,11 @@ internal fun DeleteAccountConfirmDialog(
                 Surface(
                     shape = deleteDirectShape,
                     color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+                    contentColor = if (isGlass && !migrateMode) {
+                        MaterialTheme.colorScheme.onErrorContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(deleteDirectShape)
