@@ -1109,6 +1109,11 @@ final class ExternalBillAndUpdateTests: XCTestCase {
         ).first)
         XCTAssertNil(targetOnly.accountId)
         XCTAssertEqual(targetOnly.toAccountId, store.activeAccounts.first { $0.name == "支付宝" }?.id)
+        let toPerson = try XCTUnwrap(SmartTextBillParser.parseLocalBatch(
+            text: "转账给张三 200 元微信", accounts: store.activeAccounts, categories: store.categories
+        ).first)
+        XCTAssertEqual(toPerson.accountId, store.activeAccounts.first { $0.name == "微信零钱" }?.id)
+        XCTAssertNil(toPerson.toAccountId)
         XCTAssertThrowsError(try store.recordParsedDraft(targetOnly))
         XCTAssertThrowsError(try store.recordExternalBill(ExternalBillParams(
             origAmountMicros: 20_000, type: TransactionType.TRANSFER, accountNameOrHint: "微信零钱"

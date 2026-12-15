@@ -286,7 +286,7 @@ public enum SmartTextBillParser {
         }
 
         // “分类名 + 金额”可以直接指定收支方向。先限定方向，再查找预置分类的新旧名称。
-        let title = normalizedClause.replacingOccurrences(of: amountMatch.matchedToken, with: "")
+        let title = normalizedClause.replacingOccurrences(of: amountMatch.matchedToken, with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let presetType = PresetCatalog.categoryType(name: title)
         let pool = presetType.map { type in categories.filter { $0.type == type } } ?? categories
