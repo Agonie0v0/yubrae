@@ -49,18 +49,17 @@ public struct QuickRecordSheet: View {
     @State private var isCreatingCategory: Bool = false
     @State private var newCatName: String = ""
     @State private var newCatParentId: Int64? = nil
-    @State private var newCatIcon: String = "category"
-    @State private var newCatColorHex: Int64 = 0xFF2AA876
-    @State private var newCatManualIcon: Bool = false
-    @State private var newCatManualColor: Bool = false
+    @State private var newCatIcon: String?
+    @State private var newCatColorHex: Int64?
     @State private var newCatError: String? = nil
 
     // 标签搜索、分组筛选与即时新建状态
     @State private var tagSearchQuery: String = ""
     @State private var activeTagGroup: String = IOSRecordUsageRanker.tagTabAll
     @State private var showTagCreateStyle: Bool = false
-    @State private var newTagGroup: String = "自定义"
-    @State private var newTagColorHex: Int64 = 0xFF2AA876
+    @State private var newTagGroup: String?
+    @State private var newTagColorHex: Int64?
+    @State private var newTagIcon: String?
 
     // 跨币种与弹窗控制
     @State private var showCurrencySheet = false
@@ -1028,9 +1027,7 @@ public struct QuickRecordSheet: View {
                                                     selectedCategoryId = cat.id
                                                 } label: {
                                                     HStack(spacing: 5) {
-                                                        Image(systemName: DefaultSeedData.sfSymbol(for: cat.icon))
-                                                            .font(.caption2.weight(.semibold))
-                                                            .foregroundColor(catColor)
+                                                        YubraeGlyph(iconKey: cat.icon, size: 18)
                                                         Text(cat.name)
                                                             .font(.caption.weight(isSel ? .bold : .medium))
                                                             .foregroundColor(isSel ? catColor : palette.textPrimary)
@@ -1061,14 +1058,8 @@ public struct QuickRecordSheet: View {
                                                     } label: {
                                                         VStack(spacing: 4) {
                                                             ZStack(alignment: .bottomTrailing) {
-                                                                ZStack {
-                                                                    Circle()
-                                                                        .fill(isActive ? catColor : catColor.opacity(0.14))
-                                                                        .frame(width: 38, height: 38)
-                                                                    Image(systemName: DefaultSeedData.sfSymbol(for: cat.icon))
-                                                                        .font(.system(size: 16, weight: .semibold))
-                                                                        .foregroundColor(isActive ? .white : catColor)
-                                                                }
+                                                                YubraeCategoryIconBadge(iconKey: cat.icon, colorHex: cat.colorHex)
+                                                                    .overlay(Circle().strokeBorder(isActive ? catColor : .clear, lineWidth: 1.5))
                                                                 if !children.isEmpty {
                                                                     Circle()
                                                                         .fill(catColor)
@@ -1096,6 +1087,7 @@ public struct QuickRecordSheet: View {
                                                         )
                                                     }
                                                     .buttonStyle(.plain)
+                                                    .accessibilityAddTraits(isActive ? .isSelected : [])
                                                 } else {
                                                     Button {
                                                         openInlineCategoryCreator(presetName: "", parentId: nil)
@@ -1142,15 +1134,14 @@ public struct QuickRecordSheet: View {
                                                             selectedCategoryId = subSel ? activePid : sub.id
                                                         } label: {
                                                             HStack(spacing: 4) {
-                                                                Image(systemName: DefaultSeedData.sfSymbol(for: sub.icon))
-                                                                    .font(.caption2)
+                                                                YubraeGlyph(iconKey: sub.icon, size: 18)
                                                                 Text(sub.name)
                                                                     .font(.caption.weight(subSel ? .bold : .medium))
                                                             }
-                                                            .foregroundColor(subSel ? .white : palette.textPrimary)
+                                                            .foregroundColor(palette.textPrimary)
                                                             .padding(.horizontal, 10)
                                                             .padding(.vertical, 5)
-                                                            .modifier(QuickSubcategoryChipModifier(palette: palette, isSelected: subSel, accentColor: subColor))
+                                                            .modifier(QuickTintedCapsuleModifier(palette: palette, isSelected: subSel, accentColor: subColor))
                                                         }
                                                         .buttonStyle(.plain)
                                                     }
@@ -1191,8 +1182,15 @@ public struct QuickRecordSheet: View {
         }
     }
 
+    private var suggestedCategoryStyle: (icon: String, colorHex: Int64) {
+        let parent = newCatParentId.flatMap { store.category(byId: $0) }
+        return IOSRecordUsageRanker.suggestCategoryStyle(name: newCatName, parent: parent)
+    }
+
     private var inlineCreateCategoryView: some View {
-        ScrollView {
+        let suggested = suggestedCategoryStyle
+        let colorHex = newCatColorHex ?? suggested.colorHex
+        return ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     Button {
@@ -1207,20 +1205,14 @@ public struct QuickRecordSheet: View {
                     Text(newCatParentId == nil ? "新建分类" : "新建二级分类")
                         .font(.subheadline.weight(.bold))
                     Spacer()
-                    YubraeCategoryIconBadge(iconKey: newCatIcon, colorHex: newCatColorHex, size: 32)
+                    YubraeCategoryIconBadge(iconKey: newCatIcon ?? suggested.icon, colorHex: colorHex, size: 32)
                 }
 
                 TextField("输入分类名称（如 瑞幸咖啡 / 养车）", text: $newCatName)
                     .font(.subheadline)
                     .padding(10)
                     .modifier(QuickSurfaceFieldModifier(palette: palette, cornerRadius: 10, borderWidth: 0.7))
-                    .onChange(of: newCatName) { val in
-                        newCatError = nil
-                        let p = newCatParentId.flatMap { store.category(byId: $0) }
-                        let suggested = IOSRecordUsageRanker.suggestCategoryStyle(name: val, parent: p)
-                        if !newCatManualIcon { newCatIcon = suggested.icon }
-                        if !newCatManualColor { newCatColorHex = suggested.colorHex }
-                    }
+                    .onChange(of: newCatName) { _ in newCatError = nil }
 
                 if let newCatError {
                     Text(newCatError)
@@ -1247,42 +1239,23 @@ public struct QuickRecordSheet: View {
                             let sel = newCatParentId == p.id
                             Button {
                                 newCatParentId = p.id
-                                if !newCatManualColor { newCatColorHex = p.colorHex }
                             } label: {
-                                Text(p.name)
-                                    .font(.caption.weight(sel ? .bold : .medium))
-                                    .foregroundColor(sel ? .white : palette.textPrimary)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .modifier(QuickSubcategoryChipModifier(palette: palette, isSelected: sel, accentColor: Color(argbHex: p.colorHex)))
+                                HStack(spacing: 4) {
+                                    YubraeGlyph(iconKey: p.icon, size: 18)
+                                    Text(p.name)
+                                }
+                                .font(.caption.weight(sel ? .bold : .medium))
+                                .foregroundColor(palette.textPrimary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .modifier(QuickTintedCapsuleModifier(palette: palette, isSelected: sel, accentColor: Color(argbHex: p.colorHex)))
                             }
                         }
                     }
                 }
 
-                Text("快捷图标")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundColor(palette.textSecondary)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(IOSRecordUsageRanker.quickCategoryIconKeys, id: \.self) { key in
-                            let sel = newCatIcon == key
-                            Button {
-                                newCatManualIcon = true
-                                newCatIcon = key
-                            } label: {
-                                ZStack {
-                                    Circle()
-                                        .fill(Color(argbHex: newCatColorHex).opacity(sel ? 0.22 : 0.12))
-                                        .frame(width: 34, height: 34)
-                                    Image(systemName: DefaultSeedData.sfSymbol(for: key))
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundColor(Color(argbHex: newCatColorHex))
-                                }
-                                .overlay(Circle().strokeBorder(sel ? Color(argbHex: newCatColorHex) : Color.clear, lineWidth: 1.5))
-                            }
-                        }
-                    }
+                LedgerGlyphPicker(inTags: false, selection: newCatIcon, suggestion: suggested.icon, palette: palette) {
+                    newCatIcon = $0
                 }
 
                 Text("颜色")
@@ -1291,9 +1264,8 @@ public struct QuickRecordSheet: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(IOSRecordUsageRanker.selectableColorPalette, id: \.self) { hex in
-                            let sel = newCatColorHex == hex
+                            let sel = colorHex == hex
                             Button {
-                                newCatManualColor = true
                                 newCatColorHex = hex
                             } label: {
                                 Circle()
@@ -1391,10 +1363,12 @@ public struct QuickRecordSheet: View {
                         }
                         dismissSystemKeyboard()
                     }
-                    .onChange(of: tagSearchQuery) { val in
-                        let c = val.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !c.isEmpty {
-                            newTagColorHex = IOSRecordUsageRanker.stableFallbackColorHex(c)
+                    .onChange(of: tagSearchQuery) { query in
+                        if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            newTagGroup = nil
+                            newTagColorHex = nil
+                            newTagIcon = nil
+                            showTagCreateStyle = false
                         }
                     }
                 if !tagSearchQuery.isEmpty {
@@ -1412,125 +1386,35 @@ public struct QuickRecordSheet: View {
             .modifier(QuickSurfaceFieldModifier(palette: palette, cornerRadius: 10, borderWidth: 0.7))
             .padding(.horizontal, 12)
 
+            ScrollView {
+                tagBrowser(browser, trimmed: trimmed)
+            }
+        }
+    }
+
+    private func tagBrowser(_ browser: IOSTagBrowserData, trimmed: String) -> some View {
+        let tagsByName = store.tags.indexedByName
+        return VStack(alignment: .leading, spacing: 8) {
             if browser.canQuickCreate {
-                VStack(spacing: 6) {
-                    HStack(spacing: 8) {
-                        Button {
-                            quickCreateAndSelectTag(name: trimmed)
-                        } label: {
-                            HStack(spacing: 8) {
-                                ZStack {
-                                    Circle().fill(Color(argbHex: newTagColorHex)).frame(width: 24, height: 24)
-                                    Image(systemName: "plus").font(.caption2.weight(.bold)).foregroundColor(.white)
-                                }
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text("新建并选中 #\(trimmed)")
-                                        .font(.caption.weight(.bold))
-                                        .lineLimit(1)
-                                        .foregroundColor(palette.onPrimaryContainer)
-                                    Text("分组：\(newTagGroup)")
-                                        .font(.caption2)
-                                        .lineLimit(1)
-                                        .foregroundColor(palette.onPrimaryContainer.opacity(0.8))
-                                }
-                                Spacer(minLength: 4)
-                            }
-                        }
-                        .buttonStyle(.plain)
-
-                        Button {
-                            showTagCreateStyle.toggle()
-                        } label: {
-                            Text(showTagCreateStyle ? "收起" : "样式")
-                                .font(.caption2.weight(.semibold))
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                                .foregroundColor(palette.primary)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .modifier(QuickCapsuleContainerModifier(palette: palette, selected: false, fallbackFill: palette.surface))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .padding(9)
-                    .background {
-                        if palette.isLiquidGlass {
-                            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                .fill(.ultraThinMaterial)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                        .fill(palette.accentSoftFill.opacity(0.60))
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                        .strokeBorder(palette.primary.opacity(0.30), lineWidth: 0.8)
-                                )
-                        } else {
-                            RoundedRectangle(cornerRadius: 11).fill(palette.accentSoftFill)
-                        }
-                    }
-
-                    if showTagCreateStyle {
-                        VStack(alignment: .leading, spacing: 6) {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 6) {
-                                    ForEach(IOSRecordUsageRanker.canonicalTagGroups, id: \.self) { grp in
-                                        Button {
-                                            newTagGroup = grp
-                                        } label: {
-                                            Text(grp)
-                                                .font(.caption2.weight(newTagGroup == grp ? .bold : .medium))
-                                                .foregroundColor(newTagGroup == grp ? palette.onPrimary : palette.textPrimary)
-                                                .padding(.horizontal, 9)
-                                                .padding(.vertical, 4)
-                                                .modifier(QuickCapsuleContainerModifier(palette: palette, selected: newTagGroup == grp))
-                                        }
-                                    }
-                                }
-                            }
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 7) {
-                                    ForEach(IOSRecordUsageRanker.selectableColorPalette, id: \.self) { hex in
-                                        Button {
-                                            newTagColorHex = hex
-                                        } label: {
-                                            Circle()
-                                                .fill(Color(argbHex: hex))
-                                                .frame(width: 22, height: 22)
-                                                .overlay(
-                                                    Image(systemName: "checkmark")
-                                                        .font(.system(size: 10, weight: .bold))
-                                                        .foregroundColor(.white)
-                                                        .opacity(newTagColorHex == hex ? 1 : 0)
-                                                )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        .padding(8)
-                        .modifier(QuickSurfaceFieldModifier(palette: palette, cornerRadius: 10, borderWidth: 0.7))
-                    }
-                }
-                .padding(.horizontal, 12)
+                newTagPanel(name: trimmed)
             }
 
             if !selectedTags.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(selectedTags, id: \.self) { name in
-                            let colorHex = store.tags.first(where: { $0.name == name })?.colorHex
-                                ?? IOSRecordUsageRanker.stableFallbackColorHex(name)
+                            let tag = tagsByName[name]
+                            let colorHex = tag?.colorHex ?? IOSRecordUsageRanker.suggestTagStyle(name: name).colorHex
                             Button {
                                 selectedTags.removeAll { $0 == name }
                             } label: {
                                 HStack(spacing: 4) {
-                                    Text("#\(name)")
+                                    LedgerTagLabel(name: name, icon: tag?.icon)
                                     Image(systemName: "xmark")
                                         .font(.system(size: 9, weight: .bold))
                                 }
                                 .font(.caption2.weight(.bold))
-                                .foregroundColor(Color(argbHex: colorHex))
+                                .foregroundColor(palette.textPrimary)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
                                 .modifier(
@@ -1545,6 +1429,7 @@ public struct QuickRecordSheet: View {
                                 )
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel("移除标签「\(name)」")
                         }
                     }
                     .padding(.horizontal, 12)
@@ -1571,59 +1456,162 @@ public struct QuickRecordSheet: View {
                 .padding(.horizontal, 12)
             }
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    if browser.sections.isEmpty {
-                        Text(trimmed.isEmpty ? "当前分组暂无标签" : "未找到「\(trimmed)」，点击上方即可一键新建")
-                            .font(.caption)
-                            .foregroundColor(palette.textSecondary)
-                            .padding(.top, 8)
-                    } else {
-                        ForEach(browser.sections) { section in
-                            VStack(alignment: .leading, spacing: 6) {
-                                if activeTagGroup == IOSRecordUsageRanker.tagTabAll {
-                                    Text("\(section.groupName) · \(section.tags.count)")
-                                        .font(.caption2.weight(.bold))
-                                        .foregroundColor(palette.textSecondary)
-                                }
-                                YubraeFlowLayout(spacing: 7, lineSpacing: 7) {
-                                    ForEach(section.tags) { item in
-                                        let isOn = selectedTags.contains(item.name)
-                                        let tagColor = Color(argbHex: item.colorHex)
-                                        Button {
-                                            if isOn {
-                                                selectedTags.removeAll { $0 == item.name }
-                                            } else {
-                                                selectedTags.append(item.name)
-                                            }
-                                        } label: {
-                                            HStack(spacing: 4) {
-                                                Circle()
-                                                    .fill(tagColor)
-                                                    .frame(width: 6, height: 6)
-                                                Text(item.name)
-                                                    .font(.caption.weight(isOn ? .bold : .medium))
-                                                if isOn {
-                                                    Image(systemName: "checkmark")
-                                                        .font(.system(size: 9, weight: .bold))
-                                                }
-                                            }
-                                            .foregroundColor(isOn ? tagColor : palette.textPrimary)
-                                            .padding(.horizontal, 10)
-                                            .padding(.vertical, 6)
-                                            .modifier(QuickTintedRoundedModifier(palette: palette, isSelected: isOn, accentColor: tagColor, cornerRadius: 8))
+            VStack(alignment: .leading, spacing: 10) {
+                if browser.sections.isEmpty {
+                    Text(trimmed.isEmpty ? "当前分组暂无标签" : "未找到「\(trimmed)」，点击上方即可一键新建")
+                        .font(.caption)
+                        .foregroundColor(palette.textSecondary)
+                        .padding(.top, 8)
+                } else {
+                    ForEach(browser.sections) { section in
+                        VStack(alignment: .leading, spacing: 6) {
+                            if activeTagGroup == IOSRecordUsageRanker.tagTabAll {
+                                Text("\(section.groupName) · \(section.tags.count)")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundColor(palette.textSecondary)
+                            }
+                            YubraeFlowLayout(spacing: 7, lineSpacing: 7) {
+                                ForEach(section.tags) { item in
+                                    let isOn = selectedTags.contains(item.name)
+                                    let tagColor = Color(argbHex: item.colorHex)
+                                    Button {
+                                        if isOn {
+                                            selectedTags.removeAll { $0 == item.name }
+                                        } else {
+                                            selectedTags.append(item.name)
                                         }
-                                        .buttonStyle(.plain)
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            LedgerTagLabel(name: item.name, icon: item.icon, size: 18)
+                                                .font(.caption.weight(isOn ? .bold : .medium))
+                                            if isOn {
+                                                Image(systemName: "checkmark")
+                                                    .font(.system(size: 9, weight: .bold))
+                                            }
+                                        }
+                                        .foregroundColor(palette.textPrimary)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .modifier(QuickTintedRoundedModifier(palette: palette, isSelected: isOn, accentColor: tagColor, cornerRadius: 8))
                                     }
+                                    .buttonStyle(.plain)
+                                    .accessibilityAddTraits(isOn ? .isSelected : [])
                                 }
                             }
                         }
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.bottom, 10)
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 10)
+        }
+    }
+
+    private func newTagPanel(name trimmed: String) -> some View {
+        let suggestion = IOSRecordUsageRanker.suggestTagStyle(name: trimmed)
+        let group = newTagGroup ?? IOSRecordUsageRanker.suggestTagGroup(name: trimmed)
+        let color = newTagColorHex ?? suggestion.colorHex
+        return VStack(spacing: 6) {
+            HStack(spacing: 8) {
+                Button {
+                    quickCreateAndSelectTag(name: trimmed)
+                } label: {
+                    HStack(spacing: 8) {
+                        YubraeCategoryIconBadge(iconKey: newTagIcon ?? suggestion.icon, colorHex: color, size: 32)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("新建并选中 #\(trimmed)")
+                                .font(.caption.weight(.bold))
+                                .lineLimit(1)
+                                .foregroundColor(palette.onPrimaryContainer)
+                            Text("分组：\(group)")
+                                .font(.caption2)
+                                .lineLimit(1)
+                                .foregroundColor(palette.onPrimaryContainer.opacity(0.8))
+                        }
+                        Spacer(minLength: 4)
+                    }
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    dismissSystemKeyboard()
+                    showTagCreateStyle.toggle()
+                } label: {
+                    Text(showTagCreateStyle ? "收起" : "样式")
+                        .font(.caption2.weight(.semibold))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .foregroundColor(palette.primary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .modifier(QuickCapsuleContainerModifier(palette: palette, selected: false, fallbackFill: palette.surface))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(9)
+            .background {
+                if palette.isLiquidGlass {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(.ultraThinMaterial)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .fill(palette.accentSoftFill.opacity(0.60))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .strokeBorder(palette.primary.opacity(0.30), lineWidth: 0.8)
+                        )
+                } else {
+                    RoundedRectangle(cornerRadius: 11).fill(palette.accentSoftFill)
+                }
+            }
+
+            if showTagCreateStyle {
+                VStack(alignment: .leading, spacing: 6) {
+                    LedgerGlyphPicker(inTags: true, selection: newTagIcon, suggestion: suggestion.icon, palette: palette) {
+                        newTagIcon = $0
+                    }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(IOSRecordUsageRanker.canonicalTagGroups, id: \.self) { grp in
+                                Button {
+                                    newTagGroup = grp
+                                } label: {
+                                    Text(grp)
+                                        .font(.caption2.weight(group == grp ? .bold : .medium))
+                                        .foregroundColor(group == grp ? palette.onPrimary : palette.textPrimary)
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 4)
+                                        .modifier(QuickCapsuleContainerModifier(palette: palette, selected: group == grp))
+                                }
+                            }
+                        }
+                    }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 7) {
+                            ForEach(IOSRecordUsageRanker.selectableColorPalette, id: \.self) { hex in
+                                Button {
+                                    newTagColorHex = hex
+                                } label: {
+                                    Circle()
+                                        .fill(Color(argbHex: hex))
+                                        .frame(width: 22, height: 22)
+                                        .overlay(
+                                            Image(systemName: "checkmark")
+                                                .font(.system(size: 10, weight: .bold))
+                                                .foregroundColor(.white)
+                                                .opacity(color == hex ? 1 : 0)
+                                        )
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(8)
+                .modifier(QuickSurfaceFieldModifier(palette: palette, cornerRadius: 10, borderWidth: 0.7))
             }
         }
+        .padding(.horizontal, 12)
     }
 
     private var accountWorkspaceView: some View {
@@ -1661,7 +1649,7 @@ public struct QuickRecordSheet: View {
                                     activePanel = .category
                                 } label: {
                                     HStack(spacing: 10) {
-                                        YubraeCategoryIconBadge(iconKey: acc.icon, colorHex: acc.colorHex, size: 32)
+                                        YubraeCategoryIconBadge(iconKey: acc.icon, colorHex: acc.colorHex, size: 32, isCategory: false)
                                         VStack(alignment: .leading, spacing: 1) {
                                             Text(acc.name)
                                                 .font(.subheadline.weight(sel ? .bold : .medium))
@@ -2274,17 +2262,18 @@ public struct QuickRecordSheet: View {
     }
 
     private var selectedTagsSummaryStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        let tagsByName = store.tags.indexedByName
+        return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 ForEach(selectedTags, id: \.self) { name in
-                    let hex = store.tags.first(where: { $0.name == name })?.colorHex
-                        ?? IOSRecordUsageRanker.stableFallbackColorHex(name)
+                    let tag = tagsByName[name]
+                    let hex = tag?.colorHex ?? IOSRecordUsageRanker.suggestTagStyle(name: name).colorHex
                     Button {
                         activePanel = .tags
                     } label: {
-                        Text("#\(name)")
+                        LedgerTagLabel(name: name, icon: tag?.icon)
                             .font(.caption2.weight(.semibold))
-                            .foregroundColor(Color(argbHex: hex))
+                            .foregroundColor(palette.textPrimary)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
                             .modifier(QuickWithinCapsuleModifier(palette: palette, tint: Color(argbHex: hex), nonGlassFill: Color(argbHex: hex).opacity(0.14)))
@@ -2504,14 +2493,10 @@ public struct QuickRecordSheet: View {
     }
 
     private func openInlineCategoryCreator(presetName: String, parentId: Int64?) {
-        let p = parentId.flatMap { store.category(byId: $0) }
-        let suggested = IOSRecordUsageRanker.suggestCategoryStyle(name: presetName, parent: p)
         newCatName = presetName
         newCatParentId = parentId
-        newCatIcon = suggested.icon
-        newCatColorHex = suggested.colorHex
-        newCatManualIcon = false
-        newCatManualColor = false
+        newCatIcon = nil
+        newCatColorHex = nil
         newCatError = nil
         categorySearchQuery = ""
         isCreatingCategory = true
@@ -2534,13 +2519,14 @@ public struct QuickRecordSheet: View {
         let maxOrder = store.categories
             .filter { $0.type.caseInsensitiveCompare(txType) == .orderedSame }
             .map(\.sortOrder).max() ?? 100
+        let suggested = suggestedCategoryStyle
         let saved = store.saveCategory(
             CategoryDto(
                 parentId: newCatParentId,
                 name: trimmed,
                 type: txType,
-                icon: newCatIcon,
-                colorHex: newCatColorHex,
+                icon: newCatIcon ?? suggested.icon,
+                colorHex: newCatColorHex ?? suggested.colorHex,
                 sortOrder: maxOrder + 10,
                 isSystem: false
             )
@@ -2557,14 +2543,15 @@ public struct QuickRecordSheet: View {
             selectedTags.append(clean)
         }
         let nextOrder = (store.tags.map(\.sortOrder).max() ?? 280) + 10
+        let suggestion = IOSRecordUsageRanker.suggestTagStyle(name: clean)
         _ = store.saveTag(
             TagDto(
                 name: clean,
-                groupName: showTagCreateStyle ? newTagGroup : "自定义",
-                colorHex: showTagCreateStyle ? newTagColorHex : IOSRecordUsageRanker.stableFallbackColorHex(clean),
+                groupName: newTagGroup ?? IOSRecordUsageRanker.suggestTagGroup(name: clean),
+                colorHex: newTagColorHex ?? suggestion.colorHex,
                 sortOrder: nextOrder,
                 isSystem: false,
-                icon: ""
+                icon: newTagIcon ?? suggestion.icon
             )
         )
         tagSearchQuery = ""
@@ -3055,44 +3042,6 @@ private struct QuickTintedRoundedModifier: ViewModifier {
             content
                 .background(RoundedRectangle(cornerRadius: cornerRadius).fill(isSelected ? accentColor.opacity(0.16) : palette.surface))
                 .overlay(RoundedRectangle(cornerRadius: cornerRadius).strokeBorder(isSelected ? accentColor : palette.outline, lineWidth: isSelected ? 1 : 0.6))
-        }
-    }
-}
-
-private struct QuickSubcategoryChipModifier: ViewModifier {
-    let palette: YubraePalette
-    let isSelected: Bool
-    let accentColor: Color
-
-    func body(content: Content) -> some View {
-        if palette.isLiquidGlass {
-            if isSelected {
-                content
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(accentColor)
-                            .overlay(
-                                Capsule(style: .continuous)
-                                    .fill(
-                                        LinearGradient(
-                                            colors: [Color.white.opacity(0.28), Color.clear],
-                                            startPoint: .top,
-                                            endPoint: .bottom
-                                        )
-                                    )
-                            )
-                    )
-                    .overlay(
-                        Capsule(style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.55), lineWidth: 0.8)
-                    )
-            } else {
-                content.yubraeGlassWithin(palette: palette, cornerRadius: 999)
-            }
-        } else {
-            content.background(
-                Capsule().fill(isSelected ? accentColor : palette.surfaceSecondary)
-            )
         }
     }
 }

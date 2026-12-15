@@ -30,7 +30,7 @@ public struct LedgerManagementView: View {
                     let isActive = store.activeLedger?.id == ledger.id
                     let txCount = store.transactions(forLedgerId: ledger.id).count
                     HStack {
-                        YubraeCategoryIconBadge(iconKey: ledger.icon, colorHex: ledger.colorHex, size: 36)
+                        YubraeCategoryIconBadge(iconKey: ledger.icon, colorHex: ledger.colorHex, size: 36, isCategory: false)
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
                                 Text(ledger.name)
@@ -202,40 +202,25 @@ public struct CategoryManagementView: View {
     @State private var showAddSheet = false
     @State private var newName = ""
     @State private var parentId: Int64 = 0
-    @State private var iconKey = "category"
-    @State private var colorHex: Int64 = 0xFF2AA876
+    @State private var iconKey: String?
 
-    private let iconChoices = [
-        "restaurant", "ramen_dining", "breakfast_egg", "lunch_bento", "dinner_bowl", "snack_bag",
-        "delivery_dining", "local_cafe", "bakery_dining", "local_grocery_store", "kitchen",
-        "local_bar", "emoji_food_beverage",
-        "directions_car", "subway", "local_taxi", "pedal_bike", "train", "local_gas_station",
-        "local_parking", "local_car_wash", "directions_bus",
-        "shopping_bag", "local_mall", "shopping_cart", "weekend", "household_lamp", "local_shipping",
-        "style", "checkroom", "sport_shoe", "face_retouching_natural", "personal_care",
-        "content_cut", "diamond", "wrist_watch",
-        "devices", "smartphone_dev", "laptop_mac", "headphones", "tv", "appliance_washer", "server_rack",
-        "home", "cottage", "house_contract", "property_fee", "bolt", "electric_plug",
-        "water_drop", "propane_tank", "handyman", "wifi", "cleaning_services",
-        "subscriptions", "cloud_done", "smart_toy", "music_note", "sports_esports", "virtual_recharge",
-        "theater_comedy", "movie", "celebration", "fitness_center", "forest",
-        "medical_services", "local_hospital", "medication", "monitor_heart", "health_and_safety",
-        "explore", "flight", "hotel", "confirmation_number", "backpack",
-        "school", "book", "menu_course", "edit_note", "stationery", "office_folder",
-        "groups", "card_giftcard", "redeem", "elderly", "favorite", "volunteer_activism",
-        "pets", "pet_food", "pet_supplies", "healing",
-        "stroller", "child_care", "toys", "baby_rattle", "early_edu",
-        "assured_workload", "currency_exchange", "verified_user", "percent", "trending_down",
-        "more_horiz", "priority_high",
-        "work", "payments", "schedule", "emoji_events",
-        "star", "bar_chart", "commute_allowance", "cake",
-        "trending_up", "candlestick_chart", "savings", "pie_chart", "monetization_on",
-        "replay", "receipt_long", "refund_parcel", "request_quote",
-        "business_center", "desktop_windows", "mic", "sell",
-        "card_membership", "chat", "handshake",
-        "storefront", "point_of_sale", "corporate_fare",
-        "account_balance", "badge", "calculate", "local_offer", "attach_money", "category"
-    ]
+    private var suggestedStyle: (icon: String, colorHex: Int64) {
+        let parent = parentId > 0 ? store.category(byId: parentId) : nil
+        return IOSRecordUsageRanker.suggestCategoryStyle(name: newName, parent: parent)
+    }
+
+    private func editIcon(for category: CategoryDto) -> some View {
+        let parent = category.parentId.flatMap { store.category(byId: $0) }
+        let suggestion = IOSRecordUsageRanker.suggestCategoryStyle(name: category.name, parent: parent)
+        return LedgerGlyphPicker(
+            inTags: false, selection: category.icon, suggestion: suggestion.icon,
+            palette: palette, editingName: category.name
+        ) { key in
+            var updated = category
+            updated.icon = key ?? suggestion.icon
+            store.saveCategory(updated)
+        }
+    }
 
     public init(store: LedgerStore) {
         self.store = store
@@ -264,6 +249,7 @@ public struct CategoryManagementView: View {
                             .font(.subheadline.weight(.semibold))
                         Spacer()
                         if !parent.isSystem {
+                            editIcon(for: parent)
                             Button(role: .destructive) {
                                 store.deleteCategory(id: parent.id)
                                 store.toastMessage = "已删除分类「\(parent.name)」"
@@ -279,13 +265,12 @@ public struct CategoryManagementView: View {
                     ForEach(children) { child in
                         HStack {
                             Spacer().frame(width: 22)
-                            Image(systemName: DefaultSeedData.sfSymbol(for: child.icon))
-                                .foregroundColor(Color(argbHex: child.colorHex))
-                                .frame(width: 20)
+                            YubraeGlyph(iconKey: child.icon, size: 20)
                             Text(child.name)
                                 .font(.subheadline)
                             Spacer()
                             if !child.isSystem {
+                                editIcon(for: child)
                                 Button(role: .destructive) {
                                     store.deleteCategory(id: child.id)
                                 } label: {
@@ -320,6 +305,7 @@ public struct CategoryManagementView: View {
                 Button {
                     newName = ""
                     parentId = 0
+                    iconKey = nil
                     showAddSheet = true
                 } label: {
                     Image(systemName: "plus")
@@ -334,22 +320,13 @@ public struct CategoryManagementView: View {
                         Picker("所属一级大类", selection: $parentId) {
                             Text("作为一级大类").tag(Int64(0))
                             ForEach(store.parentCategories(for: selectedType)) { p in
-                                Text("归属于「\(p.name)」").tag(p.id)
+                                Label { Text(p.name) } icon: { YubraeGlyph(iconKey: p.icon, size: 20) }
+                                    .tag(p.id)
                             }
                         }
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 10) {
-                                ForEach(iconChoices, id: \.self) { key in
-                                    Button {
-                                        iconKey = key
-                                    } label: {
-                                        YubraeCategoryIconBadge(iconKey: key, colorHex: colorHex, size: 34)
-                                            .overlay(Circle().strokeBorder(iconKey == key ? Color(argbHex: colorHex) : .clear, lineWidth: 2))
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            .padding(.vertical, 4)
+                        .pickerStyle(.navigationLink)
+                        LedgerGlyphPicker(inTags: false, selection: iconKey, suggestion: suggestedStyle.icon, palette: palette) {
+                            iconKey = $0
                         }
                     }
                     .yubraeGlassListRowBackground(palette: palette)
@@ -366,14 +343,14 @@ public struct CategoryManagementView: View {
                         Button("保存") {
                             let clean = newName.trimmingCharacters(in: .whitespacesAndNewlines)
                             guard !clean.isEmpty else { return }
-                            let resolvedColor = parentId > 0 ? (store.category(byId: parentId)?.colorHex ?? colorHex) : colorHex
+                            let suggestion = suggestedStyle
                             _ = store.saveCategory(
                                 CategoryDto(
                                     parentId: parentId > 0 ? parentId : nil,
                                     name: clean,
                                     type: selectedType,
-                                    icon: iconKey,
-                                    colorHex: resolvedColor,
+                                    icon: iconKey ?? suggestion.icon,
+                                    colorHex: suggestion.colorHex,
                                     sortOrder: store.categories.count * 5,
                                     isSystem: false
                                 )
@@ -403,7 +380,8 @@ public struct TagManagementView: View {
     @ObservedObject public var store: LedgerStore
     @Environment(\.colorScheme) private var colorScheme
     @State private var newTagName = ""
-    @State private var newTagGroup = "常用"
+    @State private var newTagGroup = ""
+    @State private var newTagIcon: String?
 
     private var palette: YubraePalette {
         YubraeTheme.palette(for: store.settings, colorScheme: colorScheme)
@@ -427,30 +405,39 @@ public struct TagManagementView: View {
         List {
             Section("快速新建标签") {
                 TextField("标签名称（如 健身 / 出差）", text: $newTagName)
+                let style = IOSRecordUsageRanker.suggestTagStyle(name: newTagName)
+                let group = IOSRecordUsageRanker.suggestTagGroup(name: newTagName)
+                LedgerGlyphPicker(inTags: true, selection: newTagIcon, suggestion: style.icon, palette: palette) {
+                    newTagIcon = $0
+                }
                 HStack(spacing: 12) {
                     Text("分组")
                         .font(.subheadline)
                         .foregroundColor(.secondary)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
-                    TextField("默认：常用", text: $newTagGroup)
+                    TextField("默认：\(group)", text: $newTagGroup)
                     Spacer(minLength: 8)
                     Button("添加") {
                         let clean = newTagName.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !clean.isEmpty else { return }
+                        guard !store.tags.contains(where: { $0.name == clean }) else {
+                            store.toastMessage = "标签「\(clean)」已存在"
+                            return
+                        }
                         let groupClean = newTagGroup.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let style = IOSRecordUsageRanker.suggestTagStyle(name: clean)
                         _ = store.saveTag(
                             TagDto(
                                 name: clean,
-                                groupName: groupClean.isEmpty ? "常用" : groupClean,
+                                groupName: groupClean.isEmpty ? group : groupClean,
                                 colorHex: style.colorHex,
                                 isSystem: false,
-                                icon: style.icon
+                                icon: newTagIcon ?? style.icon
                             )
                         )
                         store.toastMessage = "已添加标签 #\(clean)"
                         newTagName = ""
+                        newTagIcon = nil
                     }
                     .buttonStyle(.borderless)
                     .font(.subheadline.weight(.semibold))
@@ -465,16 +452,9 @@ public struct TagManagementView: View {
                 Section(section.group) {
                     ForEach(section.items) { tag in
                         HStack(spacing: 10) {
-                            let tagTint = Color(argbHex: tag.colorHex)
-                            ZStack {
-                                Circle()
-                                    .fill(tagTint.opacity(0.16))
-                                Image(systemName: DefaultSeedData.sfSymbol(for: tag.icon.isEmpty ? "sell" : tag.icon))
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundColor(tagTint)
-                            }
-                            .frame(width: 24, height: 24)
-                            Text("#\(tag.name)")
+                            let icon = IOSRecordUsageRanker.resolvedTagIcon(name: tag.name, icon: tag.icon)
+                            YubraeCategoryIconBadge(iconKey: icon, colorHex: tag.colorHex, size: 32)
+                            Text(tag.name)
                                 .font(.subheadline)
                                 .lineLimit(1)
                             Spacer(minLength: 8)
@@ -484,6 +464,16 @@ public struct TagManagementView: View {
                                     .foregroundColor(.secondary)
                                     .lineLimit(1)
                                     .fixedSize(horizontal: true, vertical: false)
+                            } else {
+                                let suggestion = IOSRecordUsageRanker.suggestTagStyle(name: tag.name)
+                                LedgerGlyphPicker(
+                                    inTags: true, selection: icon, suggestion: suggestion.icon,
+                                    palette: palette, editingName: tag.name
+                                ) { key in
+                                    var updated = tag
+                                    updated.icon = key ?? suggestion.icon
+                                    store.saveTag(updated)
+                                }
                             }
                         }
                         .swipeActions(edge: .trailing) {

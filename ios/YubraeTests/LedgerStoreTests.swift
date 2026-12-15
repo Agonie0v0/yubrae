@@ -117,7 +117,7 @@ final class LedgerStoreTests: XCTestCase {
 
         let creditId = try XCTUnwrap(store.accounts.first(where: { $0.name == "全币种信用卡" })?.id)
         let usdAccId = try XCTUnwrap(store.accounts.first(where: { $0.currencyCode == "USD" })?.id)
-        let subCatId = try XCTUnwrap(store.categories.first(where: { $0.name == "AI与云服务" })?.id)
+        let subCatId = try XCTUnwrap(store.categories.first(where: { $0.name == "AI云服务" })?.id)
 
         // 设定 USD -> CNY = 7.2000
         store.saveCustomRate(from: "USD", to: "CNY", rateMicros: 7_200_000)
@@ -168,7 +168,7 @@ final class LedgerStoreTests: XCTestCase {
             displayCurrency: "CNY"
         )
         XCTAssertEqual(stats.count, 1)
-        XCTAssertEqual(stats[0].categoryName, "AI与云服务")
+        XCTAssertEqual(stats[0].categoryName, "AI云服务")
         XCTAssertEqual(stats[0].totalBaseMicros, 1_440_000)
         XCTAssertEqual(stats[0].percentage, 1.0, accuracy: 0.0001)
     }
@@ -375,6 +375,8 @@ final class LedgerStoreTests: XCTestCase {
         // 1. 验证默认分类（115 个）：去重完整、无其他杂项、115 个唯一 iconKey 且对应 115 个非兜底 SF Symbol
         let categories = DefaultSeedData.makeDefaultCategories()
         XCTAssertEqual(categories.count, 115)
+        XCTAssertEqual(categories.filter { $0.parentId == nil }.count, 25)
+        XCTAssertEqual(categories.filter { $0.parentId != nil }.count, 90)
         XCTAssertEqual(Set(categories.map { "\($0.type)::\($0.name)" }).count, 115)
         XCTAssertFalse(categories.contains { $0.name == "其他杂项" })
         XCTAssertEqual(Set(categories.map(\.icon)).count, 115)
@@ -385,16 +387,19 @@ final class LedgerStoreTests: XCTestCase {
         // 验证 7 个细化分类图标键
         XCTAssertEqual(categories.first { $0.name == "课程培训" }?.icon, "menu_course")
         XCTAssertEqual(categories.first { $0.name == "文具办公" }?.icon, "stationery")
-        XCTAssertEqual(categories.first { $0.name == "宠物食品" }?.icon, "pet_food")
+        XCTAssertEqual(categories.first { $0.name == "宠物口粮" }?.icon, "pet_food")
         XCTAssertEqual(categories.first { $0.name == "宠物用品" }?.icon, "pet_supplies")
-        XCTAssertEqual(categories.first { $0.name == "早教培训" }?.icon, "early_edu")
-        XCTAssertEqual(categories.first { $0.name == "餐补交通补" }?.icon, "commute_allowance")
+        XCTAssertEqual(categories.first { $0.name == "早教托育" }?.icon, "early_edu")
+        XCTAssertEqual(categories.first { $0.name == "工作补贴" }?.icon, "commute_allowance")
         XCTAssertEqual(categories.first { $0.name == "购物退款" }?.icon, "refund_parcel")
 
         // 2. 验证默认标签（28 个，含 11 大电商平台）：无重复名称、与分类名零重叠、无已清理冗余系统标签、与 115 个分类合并共 143 个全局唯一非兜底 SF Symbol
         let tags = DefaultSeedData.makeDefaultTags()
         XCTAssertEqual(tags.count, 28)
         XCTAssertEqual(Set(tags.map(\.name)).count, 28)
+        XCTAssertEqual(PresetCatalog.tagGroups, ["使用场景", "消费对象", "消费特点", "结算与税务", "渠道平台"])
+        XCTAssertEqual(Set(tags.map(\.groupName)), Set(PresetCatalog.tagGroups))
+        XCTAssertEqual(tags.first { $0.name == "饿了么" }?.icon, "tag_ele")
         let categoryNames = Set(categories.map(\.name))
         XCTAssertTrue(tags.allSatisfy { !categoryNames.contains($0.name) })
         let removedTagNames: Set<String> = ["外卖", "网购", "聚餐", "宠物", "请客", "公司报销", "定期订阅"]
@@ -469,6 +474,7 @@ final class LedgerStoreTests: XCTestCase {
         XCTAssertEqual(store.tags.count, 31)
         XCTAssertFalse(store.tags.contains { $0.isSystem && $0.name == "网购" })
         XCTAssertEqual(store.tags.first { $0.name == "大促囤货" }?.icon, "tag_stockup")
+        XCTAssertEqual(store.tags.first { $0.name == "大促囤货" }?.groupName, "消费特点")
         let customTag = try XCTUnwrap(store.tags.first { !$0.isSystem && $0.name == "外卖" })
         XCTAssertEqual(customTag.icon, "star")
         let repairedHaitaoTag = try XCTUnwrap(store.tags.first { !$0.isSystem && $0.name == "海淘" })
@@ -481,13 +487,13 @@ final class LedgerStoreTests: XCTestCase {
         XCTAssertEqual(res.addedCategories, 0)
         XCTAssertEqual(res.addedTags, 0)
 
-        // 4. 历史一木导入同义大类（居家生活 -> 居家物业、购物消费 -> 日用购物）无损合并、子类去重与图标修复验证
+        // 4. 历史一木导入同义大类（居家生活 -> 居家缴费、购物消费 -> 日用购物）无损合并、子类去重与图标修复验证
         let dir2 = makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir2) }
         try FileManager.default.createDirectory(at: dir2, withIntermediateDirectories: true)
 
         var yimuSnapshot = DefaultSeedData.makeInitialSnapshot()
-        let homeCanonParent = try XCTUnwrap(yimuSnapshot.categories.first { $0.parentId == nil && $0.name == "居家物业" })
+        let homeCanonParent = try XCTUnwrap(yimuSnapshot.categories.first { $0.parentId == nil && $0.name == "居家缴费" })
         let homeCanonBroadband = try XCTUnwrap(yimuSnapshot.categories.first { $0.parentId == homeCanonParent.id && $0.name == "话费宽带" })
         let shopCanonParent = try XCTUnwrap(yimuSnapshot.categories.first { $0.parentId == nil && $0.name == "日用购物" })
 
@@ -575,6 +581,104 @@ final class LedgerStoreTests: XCTestCase {
         let yimuIdempotent = yimuStore.ensurePresetCatalogSeeded()
         XCTAssertEqual(yimuIdempotent.addedCategories, 0)
         XCTAssertEqual(yimuIdempotent.addedTags, 0)
+    }
+
+    @MainActor
+    func testRestoringOldPresetsPreservesReferencesAndUpgradesOnlyOnce() throws {
+        let dir = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = LedgerStore(storageDirectory: dir, useKeychain: false)
+        let expense = TransactionType.EXPENSE
+        let income = TransactionType.INCOME
+        var snapshot = DefaultSeedData.makeInitialSnapshot()
+        snapshot.categories = [
+            CategoryDto(id: 1, name: "差旅住宿", type: expense, icon: "flight", colorHex: 0xFF2563EB),
+            CategoryDto(id: 2, parentId: 1, name: "机票船票", type: expense, icon: "flight", colorHex: 0xFF2563EB, sortOrder: 101),
+            CategoryDto(id: 3, parentId: 1, name: "旅游门票", type: expense, icon: "star", colorHex: 0xFF123456, sortOrder: 106),
+            CategoryDto(id: 4, name: "工资薪金", type: income, icon: "work"),
+            CategoryDto(id: 5, parentId: 4, name: "年终奖", type: income, icon: "card_giftcard", sortOrder: 13),
+            CategoryDto(id: 6, name: "兼职副业", type: income, icon: "business_center"),
+            CategoryDto(id: 7, parentId: 6, name: "二手闲置", type: income, icon: "sell", colorHex: 0xFF112233, sortOrder: 53)
+        ]
+        snapshot.transactions = [TransactionDto(
+            id: 8, type: expense, timestamp: 1_772_352_000_000, origAmountMicros: 10_000, origCurrency: "CNY",
+            accountId: 1, accountAmountMicros: 10_000, accountCurrency: "CNY", categoryId: 3, tags: "差旅,分期"
+        )]
+        snapshot.budgets = [BudgetDto(id: 9, name: "机票", categoryId: 2, limitAmountMicros: 1_000_000)]
+        snapshot.tags = [
+            TagDto(id: 10, name: "饿了么", groupName: "渠道平台", colorHex: 0xFF0097FF, icon: "tag_eleme"),
+            TagDto(id: 11, name: "差旅", groupName: "场景行程", colorHex: 0xFF334455, sortOrder: 99, icon: "star"),
+            TagDto(id: 12, name: "分期", groupName: "消费属性", icon: "credit_card"),
+            TagDto(id: 13, name: "装修", groupName: "我的项目", icon: "tag_renovation"),
+            TagDto(id: 14, name: "得物", groupName: "收藏", isSystem: false, icon: "sport_shoe")
+        ]
+        store.restoreFromSnapshot(snapshot)
+
+        XCTAssertEqual(store.categories.count, 115)
+        XCTAssertEqual(store.category(byId: 1)?.name, "旅行住宿")
+        XCTAssertEqual(store.category(byId: 1)?.icon, "explore")
+        let flight = try XCTUnwrap(store.category(byId: 2))
+        XCTAssertEqual(store.category(byId: flight.parentId)?.name, "交通出行")
+        XCTAssertEqual(flight.colorHex, 0xFF0284C7)
+        XCTAssertEqual(flight.sortOrder, 28)
+        let ticket = try XCTUnwrap(store.category(byId: 3))
+        XCTAssertEqual(ticket.name, "景点门票")
+        XCTAssertEqual(ticket.icon, "star")
+        XCTAssertEqual(ticket.colorHex, 0xFF123456)
+        XCTAssertEqual(ticket.sortOrder, 106)
+        XCTAssertEqual(store.category(byId: 4)?.name, "工作薪酬")
+        let bonus = try XCTUnwrap(store.category(byId: 5))
+        XCTAssertEqual(store.category(byId: bonus.parentId)?.name, "奖金福利")
+        XCTAssertEqual(bonus.sortOrder, 24)
+        XCTAssertEqual(bonus.icon, "emoji_events")
+        let resale = try XCTUnwrap(store.category(byId: 7))
+        XCTAssertEqual(resale.name, "闲置转卖")
+        XCTAssertEqual(store.category(byId: resale.parentId)?.name, "其他收入")
+        XCTAssertEqual(resale.colorHex, 0xFF112233)
+        XCTAssertEqual(resale.sortOrder, 91)
+        XCTAssertEqual(store.budgets.first?.categoryId, 2)
+        XCTAssertEqual(store.transactions, snapshot.transactions)
+        let transaction = try XCTUnwrap(store.transactions.first)
+        XCTAssertTrue(store.matchesSearchQuery("旅游门票", for: transaction))
+        XCTAssertTrue(store.matchesSearchQuery("差旅住宿", for: transaction))
+
+        XCTAssertEqual(store.tags.count, 28)
+        XCTAssertEqual(store.tags.first { $0.id == 10 }?.icon, "tag_ele")
+        XCTAssertEqual(store.tags.first { $0.id == 10 }?.colorHex, 0xFF0284C7)
+        XCTAssertEqual(store.tags.first { $0.id == 11 }?.groupName, "使用场景")
+        XCTAssertEqual(store.tags.first { $0.id == 11 }?.icon, "star")
+        XCTAssertEqual(store.tags.first { $0.id == 11 }?.colorHex, 0xFF334455)
+        XCTAssertEqual(store.tags.first { $0.id == 11 }?.sortOrder, 99)
+        XCTAssertEqual(store.tags.first { $0.id == 12 }?.groupName, "结算与税务")
+        XCTAssertEqual(store.tags.first { $0.id == 12 }?.icon, "tag_installment")
+        XCTAssertEqual(store.tags.first { $0.id == 13 }?.groupName, "我的项目")
+        XCTAssertEqual(store.tags.first { $0.id == 14 }, snapshot.tags.last)
+
+        // 已迁移的子类可以被用户重新挪回原父级，重启也应保留此调整。
+        var edited = flight
+        edited.parentId = 1
+        edited.icon = "category"
+        edited.sortOrder = 108
+        store.saveCategory(edited)
+        let reopened = LedgerStore(storageDirectory: dir, useKeychain: false)
+        XCTAssertEqual(reopened.categories, store.categories)
+        XCTAssertEqual(reopened.tags, store.tags)
+        XCTAssertEqual(reopened.category(byId: 2), edited)
+    }
+
+    func testCustomChildWithNewParentNameDoesNotBecomeAParent() {
+        let type = TransactionType.EXPENSE
+        let trip = CategoryDto(id: 10, name: "差旅住宿", type: type, icon: "explore")
+        let custom = CategoryDto(id: 11, parentId: 10, name: "旅行住宿", type: type, icon: "star", isSystem: false)
+        var rows = [trip, custom]
+        _ = DefaultSeedData.mergeMissingPresetCategories(into: &rows)
+        XCTAssertEqual(rows.first { $0.id == 10 }, trip)
+        XCTAssertEqual(rows.first { $0.id == 11 }, custom)
+        XCTAssertEqual(rows.first { $0.name == "纪念品" }?.parentId, trip.id)
+        XCTAssertFalse(PresetCatalog.matchesAlias(custom, query: "差旅住宿"))
+        let first = rows
+        XCTAssertEqual(DefaultSeedData.mergeMissingPresetCategories(into: &rows), 0)
+        XCTAssertEqual(rows, first)
     }
 
     @MainActor

@@ -44,6 +44,7 @@ object CartoonCategoryIcons {
 
     // 已有账本、导入数据和早期版本可能仍在使用这些键。
     private val legacyKeys = mapOf(
+        "tag_eleme" to "tag_ele", // 旧版 iOS 账本中的饿了么
         "family_restroom" to "tag_family", "local_fire_department" to "propane_tank",
         "smartphone" to "smartphone_dev", "map" to "explore", "public" to "tag_crossborder",
         "person" to "tag_self", "verified" to "tag_essential", "show_chart" to "trending_up",

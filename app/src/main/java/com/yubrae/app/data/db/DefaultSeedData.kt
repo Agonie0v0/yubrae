@@ -90,7 +90,7 @@ object DefaultSeedData {
         "淘宝" to setOf("shopping_bag"),
         "京东" to setOf("local_shipping"),
         "美团" to setOf("fastfood"),
-        "饿了么" to setOf("tag_meituan"),
+        "饿了么" to setOf("tag_eleme", "tag_meituan", "delivery_dining"),
         "抖音" to setOf("music_note"),
         "小红书" to setOf("book"),
         "得物" to setOf("sport_shoe"),
@@ -575,7 +575,9 @@ object DefaultSeedData {
         return row.copy(
             icon = if (replaceIcon) spec.icon else row.icon,
             groupName = if (row.groupName.isBlank() || row.groupName == spec.previousGroup) spec.groupName else row.groupName,
-            colorHex = if (row.name == "饿了么" && row.colorHex == 0xFFF59E0BL) spec.colorHex else row.colorHex
+            colorHex = if (row.name == "饿了么" && (row.colorHex == 0xFFF59E0BL || row.colorHex == 0xFF0097FFL)) {
+                spec.colorHex
+            } else row.colorHex
         )
     }
 

@@ -108,14 +108,14 @@ final class ExternalBillAndUpdateTests: XCTestCase {
         // 2. 滴滴打车 42.00（继承昨天偏移）
         XCTAssertEqual(drafts[1].type, TransactionType.EXPENSE)
         XCTAssertEqual(drafts[1].origAmountMicros, 420_000)
-        XCTAssertEqual(drafts[1].categoryName, "网约打车")
+        XCTAssertEqual(drafts[1].categoryName, "打车")
         let day1 = cal.component(.day, from: Date(timeIntervalSince1970: Double(drafts[1].timestamp) / 1000.0))
         XCTAssertEqual(day1, 14)
 
         // 3. 今天上午 发工资 8000
         XCTAssertEqual(drafts[2].type, TransactionType.INCOME)
         XCTAssertEqual(drafts[2].origAmountMicros, 80_000_000)
-        XCTAssertEqual(drafts[2].categoryName, "工资薪金")
+        XCTAssertEqual(drafts[2].categoryName, "工作薪酬")
         let day2 = cal.component(.day, from: Date(timeIntervalSince1970: Double(drafts[2].timestamp) / 1000.0))
         XCTAssertEqual(day2, 15)
 
@@ -138,8 +138,79 @@ final class ExternalBillAndUpdateTests: XCTestCase {
         XCTAssertEqual(drafts.count, 1)
         XCTAssertEqual(drafts[0].origCurrency, "USD")
         XCTAssertEqual(drafts[0].origAmountMicros, 200_000)
-        XCTAssertEqual(drafts[0].categoryName, "AI与云服务")
+        XCTAssertEqual(drafts[0].categoryName, "AI云服务")
         XCTAssertEqual(drafts[0].accountId, accounts.first(where: { $0.currencyCode == "USD" })?.id)
+    }
+
+    func testSmartInputMatchesCurrentAndPreviousTitlesInTheRightDirection() throws {
+        let (accounts, aliases) = DefaultSeedData.makeDefaultAccounts()
+        let presets = DefaultSeedData.makeDefaultCategories()
+        let custom = CategoryDto(id: 9_999, name: "工资薪金", type: TransactionType.EXPENSE, isSystem: false)
+        let cases = [
+            ("聚餐请客", "聚餐宴请"), ("昨天买日用品", "家居日用"), ("买了机票", "机票船票"),
+            ("昨天续费影音会员", "影音会员"), ("ai与云服务", "AI云服务"), ("本月工作补贴", "工作补贴"),
+            ("年终奖", "年终奖"), ("昨天闲置转卖", "闲置转卖"), ("二手闲置", "闲置转卖"),
+            ("收到费用报销", "费用报销"), ("工资薪金", "工作薪酬")
+        ]
+        for (text, name) in cases {
+            let expected = try XCTUnwrap(presets.first { $0.name == name }, name)
+            let drafts = SmartTextBillParser.parseLocalBatch(
+                text: "\(text) 88元", accounts: accounts, categories: [custom] + presets, aliases: aliases
+            )
+            XCTAssertEqual(drafts.count, 1, text)
+            let draft = try XCTUnwrap(drafts.first, text)
+            XCTAssertEqual(draft.categoryId, expected.id, text)
+            XCTAssertEqual(draft.type, expected.type, text)
+        }
+    }
+
+    func testCategorySearchAndSuggestionsAcceptPresetAliasesOnlyForSystemCategories() {
+        let categories = DefaultSeedData.makeDefaultCategories()
+        let expense = TransactionType.EXPENSE
+        let results = IOSRecordUsageRanker.searchCategories(query: "数字订阅", type: expense, categories: categories)
+        XCTAssertEqual(results.first?.category.name, "数字服务")
+        XCTAssertTrue(results.contains { $0.category.name == "AI云服务" })
+        XCTAssertTrue(IOSRecordUsageRanker.hasExactCategoryName(name: "ai与云服务", type: expense, categories: categories))
+        let custom = CategoryDto(id: 1, name: "数字服务", type: expense, isSystem: false)
+        XCTAssertFalse(IOSRecordUsageRanker.hasExactCategoryName(name: "数字订阅", type: expense, categories: [custom]))
+        XCTAssertTrue(IOSRecordUsageRanker.searchCategories(query: "数字订阅", type: expense, categories: [custom]).isEmpty)
+        XCTAssertEqual(IOSRecordUsageRanker.suggestCategoryStyle(name: "影音音乐").icon, "music_note")
+        XCTAssertEqual(IOSRecordUsageRanker.suggestCategoryIconCandidates(name: "影音会员").first, "music_note")
+        XCTAssertEqual(IOSRecordUsageRanker.suggestCategoryStyle(name: "影音会员", parent: custom).colorHex, custom.colorHex)
+    }
+
+    func testTagSuggestionsAndHistoricalTagsRespectCustomStyles() throws {
+        XCTAssertEqual(IOSRecordUsageRanker.canonicalTagGroups, ["使用场景", "消费对象", "消费特点", "结算与税务", "渠道平台", "自定义"])
+        for tag in DefaultSeedData.makeDefaultTags() {
+            let style = IOSRecordUsageRanker.suggestTagStyle(name: tag.name)
+            XCTAssertEqual(style.icon, tag.icon, tag.name)
+            XCTAssertEqual(style.colorHex, tag.colorHex, tag.name)
+            XCTAssertEqual(IOSRecordUsageRanker.suggestTagGroup(name: tag.name), tag.groupName, tag.name)
+        }
+        XCTAssertEqual(IOSRecordUsageRanker.suggestTagStyle(name: "饿了么外卖").icon, "tag_ele")
+        XCTAssertEqual(IOSRecordUsageRanker.suggestTagStyle(name: "山姆会员").icon, "tag_sams")
+        XCTAssertEqual(IOSRecordUsageRanker.suggestTagStyle(name: "外卖").icon, "delivery_dining")
+        XCTAssertEqual(IOSRecordUsageRanker.suggestTagGroup(name: "旅行淘宝"), "渠道平台")
+        XCTAssertEqual(IOSRecordUsageRanker.suggestTagGroup(name: "日常手冲咖啡"), "自定义")
+        XCTAssertEqual(IOSRecordUsageRanker.resolvedTagIcon(name: "饿了么", icon: "tag_eleme"), "tag_ele")
+
+        let history = TransactionDto(
+            type: TransactionType.EXPENSE, timestamp: 100, origAmountMicros: 10_000, origCurrency: "CNY",
+            accountId: 1, accountAmountMicros: 10_000, accountCurrency: "CNY", tags: "饿了么,山姆,得物"
+        )
+        let tags = [
+            TagDto(id: 1, name: "山姆", groupName: "自定义", isSystem: false),
+            TagDto(id: 2, name: "得物", groupName: "收藏", colorHex: 0xFF123456, isSystem: false, icon: "star")
+        ]
+        let browser = IOSRecordUsageRanker.buildTagBrowserData(
+            query: "", selectedGroup: nil, availableTags: tags, selectedTagNames: [], allTransactions: [history]
+        )
+        let platforms = try XCTUnwrap(browser.sections.first { $0.groupName == "渠道平台" })
+        XCTAssertEqual(Set(platforms.tags.map(\.icon)), ["tag_ele", "tag_sams"])
+        let custom = try XCTUnwrap(browser.flatFiltered.first { $0.name == "得物" })
+        XCTAssertEqual(custom.groupName, "收藏")
+        XCTAssertEqual(custom.icon, "star")
+        XCTAssertEqual(custom.colorHex, 0xFF123456)
     }
 
     // MARK: - WebDAV Multi-Status XML Parsing Tests
@@ -937,6 +1008,12 @@ final class ExternalBillAndUpdateTests: XCTestCase {
         XCTAssertEqual(saved2.origCurrency, "CNY")
         XCTAssertEqual(store.category(byId: saved2.categoryId)?.name, "服饰鞋包")
         XCTAssertTrue(TagTextCodec.parse(saved2.tags).contains("得物"))
+
+        let legacy = try store.recordExternalBill(ExternalBillParams(
+            origAmountMicros: 300_000, type: TransactionType.EXPENSE, categoryName: "旅游门票"
+        ))
+        XCTAssertEqual(store.category(byId: legacy.categoryId)?.name, "景点门票")
+        XCTAssertTrue(TagTextCodec.parse(legacy.tags).contains("差旅"))
     }
 
     func testLlmBillServiceExtractDraftsTagsAliasesAndCurrencyNormalization() throws {
@@ -976,6 +1053,13 @@ final class ExternalBillAndUpdateTests: XCTestCase {
         XCTAssertTrue(singleTags.contains("球鞋"))
         XCTAssertTrue(singleTags.contains("得物"))
         XCTAssertFalse(singleTags.contains("网购"))
+
+        let legacy = try XCTUnwrap(try LlmBillService.extractSingleDraft(
+            fromContent: #"{"type":"EXPENSE","amount":"28","categoryName":"网约打车"}"#,
+            timestamp: 1_763_899_200_000, accounts: accounts, categories: categories
+        ))
+        XCTAssertEqual(legacy.categoryName, "打车")
+        XCTAssertTrue(TagTextCodec.parse(legacy.tags).contains("通勤"))
 
         let batchJson = """
         [

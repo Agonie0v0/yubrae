@@ -195,22 +195,13 @@ public struct IOSTagBrowserData {
 public enum IOSRecordUsageRanker {
     public static let tagTabAll = "全部"
     public static let tagTabFrequent = "常用"
-    public static let canonicalTagGroups: [String] = [
-        "渠道平台", "场景行程", "消费属性", "对象账务", "自定义"
-    ]
+    public static let canonicalTagGroups = PresetCatalog.tagGroups + ["自定义"]
 
     public static let selectableColorPalette: [Int64] = [
         0xFF2AA876, 0xFF006874, 0xFF07C160, 0xFF16A34A,
         0xFF0D9488, 0xFF0284C7, 0xFF1677FF, 0xFF4F46E5,
         0xFF7C3AED, 0xFFDB2777, 0xFFE11D48, 0xFFDC2626,
         0xFFEA580C, 0xFFD97706, 0xFF475569
-    ]
-
-    public static let quickCategoryIconKeys: [String] = [
-        "restaurant", "delivery_dining", "local_cafe", "shopping_bag",
-        "directions_car", "subway", "home", "sports_esports",
-        "subscriptions", "medical_services", "flight", "school",
-        "card_giftcard", "pets", "work", "trending_up"
     ]
 
     private static let dayMillis: Int64 = 86_400_000
@@ -292,9 +283,9 @@ public enum IOSRecordUsageRanker {
             let score: Int
             if nameLower == needle { score = 0 }
             else if nameLower.hasPrefix(needle) { score = 1 }
-            else if nameLower.contains(needle) { score = 2 }
+            else if nameLower.contains(needle) || PresetCatalog.matchesAlias(cat, query: needle) { score = 2 }
             else if parentLower.hasPrefix(needle) { score = 3 }
-            else if parentLower.contains(needle) { score = 4 }
+            else if let parent, PresetCatalog.matches(parent, query: needle) { score = 4 }
             else { continue }
             matches.append((score, IOSCategorySearchResult(category: cat, parent: parent)))
         }
@@ -314,9 +305,12 @@ public enum IOSRecordUsageRanker {
     ) -> Bool {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
-        return categories.contains {
-            $0.type.caseInsensitiveCompare(type) == .orderedSame &&
-                $0.name.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(trimmed) == .orderedSame
+        return categories.contains { category in
+            guard category.type.caseInsensitiveCompare(type) == .orderedSame else { return false }
+            let current = category.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if current.caseInsensitiveCompare(trimmed) == .orderedSame { return true }
+            return category.isSystem &&
+                PresetCatalog.alternateName(current, type: category.type)?.caseInsensitiveCompare(trimmed) == .orderedSame
         }
     }
 
@@ -371,13 +365,15 @@ public enum IOSRecordUsageRanker {
 
         let allItems: [IOSTagDisplayItem] = orderedNames.map { name in
             let entity = entityByName[name]
-            let grp = entity?.groupName.trimmingCharacters(in: .whitespacesAndNewlines)
-            let resolvedGroup = (grp?.isEmpty == false) ? grp! : "自定义"
+            let group = entity?.groupName.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let icon = entity?.icon.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let inferGroup = group.isEmpty || (group == "自定义" && entity?.isSystem == false && icon.isEmpty)
+            let suggestion = inferGroup || icon.isEmpty ? tagSuggestion(for: name) : nil
             return IOSTagDisplayItem(
                 name: name,
-                groupName: resolvedGroup,
-                colorHex: entity?.colorHex ?? stableFallbackColorHex(name),
-                icon: entity?.icon ?? "",
+                groupName: inferGroup ? (suggestion?.groupName ?? "自定义") : group,
+                colorHex: entity?.colorHex ?? suggestion?.colorHex ?? stableFallbackColorHex(name),
+                icon: resolvedTagIcon(name: name, icon: icon.isEmpty ? suggestion?.icon : icon),
                 usageCount: usageCounts[name] ?? 0
             )
         }
@@ -412,7 +408,7 @@ public enum IOSRecordUsageRanker {
         let needle = trimmed.lowercased()
         let canQuickCreate = !trimmed.isEmpty && !allItems.contains { $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }
 
-        let activeGroup = (selectedGroup != nil && tabs.contains(selectedGroup!)) ? selectedGroup! : tagTabAll
+        let activeGroup = selectedGroup.flatMap { tabs.contains($0) ? $0 : nil } ?? tagTabAll
         let scope: [IOSTagDisplayItem]
         if activeGroup == tagTabAll {
             scope = allItems
@@ -466,6 +462,10 @@ public enum IOSRecordUsageRanker {
         guard !text.isEmpty else { return [] }
         var seen: Set<String> = []
         var result: [String] = []
+        if let preset = PresetCatalog.categoryStyle(name: text), preset.icon != "category" {
+            seen.insert(preset.icon)
+            result.append(preset.icon)
+        }
         for (kws, icon, _) in categoryStyleRules where icon != "category" && kws.contains(where: { text.contains($0) }) {
             if seen.insert(icon).inserted {
                 result.append(icon)
@@ -476,6 +476,9 @@ public enum IOSRecordUsageRanker {
 
     public static func suggestCategoryStyle(name: String, parent: CategoryDto? = nil) -> (icon: String, colorHex: Int64) {
         let text = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let preset = PresetCatalog.categoryStyle(name: text) {
+            return (preset.icon, parent?.colorHex ?? preset.colorHex)
+        }
         if !text.isEmpty {
             for (kws, icon, color) in categoryStyleRules where kws.contains(where: { text.contains($0) }) {
                 return (icon, parent?.colorHex ?? color)
@@ -487,42 +490,44 @@ public enum IOSRecordUsageRanker {
         return ("category", text.isEmpty ? 0xFF2AA876 : stableFallbackColorHex(text))
     }
 
-    /// 根据标签名称智能推荐专属标签图标与主题色（不与分类撞图）。
     public static func suggestTagStyle(name: String) -> (icon: String, colorHex: Int64) {
-        let text = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if !text.isEmpty {
-            for (kws, icon, color) in tagStyleRules where kws.contains(where: { text.contains($0) }) {
-                return (icon, color)
-            }
-        }
-        let icon = text.isEmpty
-            ? tagFallbackIcons[0]
-            : tagFallbackIcons[abs(stableHash(text)) % tagFallbackIcons.count]
-        let color = text.isEmpty ? 0xFF2AA876 : stableFallbackColorHex(text)
-        return (icon, color)
+        let suggestion = tagSuggestion(for: name)
+        return (suggestion.icon, suggestion.colorHex)
     }
 
-    /// 根据标签名称智能推荐所属分组（确保新增电商平台与系统场景标签归入规范分组而非「自定义」）。
     public static func suggestTagGroup(name: String) -> String {
+        tagSuggestion(for: name).groupName
+    }
+
+    /// 流水可能只存有标签名，旧版 iOS 使用 tag_eleme 表示饿了么。
+    public static func resolvedTagIcon(name: String, icon: String?) -> String {
+        guard let key = icon?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else {
+            return suggestTagStyle(name: name).icon
+        }
+        return key == "tag_eleme" ? "tag_ele" : key
+    }
+
+    private static let platformTags = PresetCatalog.tags.filter { $0.groupName == "渠道平台" }
+
+    private static func tagSuggestion(for name: String) -> (icon: String, colorHex: Int64, groupName: String) {
         let text = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !text.isEmpty else { return "自定义" }
-        if ["拼多多", "拼单", "百亿补贴", "淘宝", "天猫", "闲鱼", "京东", "京喜", "美团", "大众点评",
-            "饿了么", "拉扎斯", "ele.me", "抖音", "douyin", "小红书", "xiaohongshu", "xhs",
-            "得物", "识装", "duapp", "poizon", "唯品会", "唯品", "vipshop", "盒马", "freshippo",
-            "山姆", "samsclub", "sam's club", "线下", "门店", "实体", "堂食", "跨境", "海淘", "免税", "进口", "关税"
-        ].contains(where: { text.contains($0) }) {
-            return "渠道平台"
+        guard !text.isEmpty else { return (tagFallbackIcons[0], 0xFF2AA876, "自定义") }
+
+        // 优先识别平台全名，例如“饿了么外卖”“通勤美团”“山姆会员”。
+        if let tag = platformTags.first(where: { text.contains($0.name.lowercased()) })
+            ?? PresetCatalog.tags.first(where: { text.contains($0.name.lowercased()) }) {
+            return (tag.icon, tag.colorHex, tag.groupName)
         }
-        if ["通勤", "差旅", "出差", "旅行", "旅游", "囤货", "大促", "双11", "双十一", "618"].contains(where: { text.contains($0) }) {
-            return "场景行程"
+        for tag in PresetCatalog.tags where tag.keywords.contains(where: { text.contains($0) }) {
+            // “日常手冲咖啡”这类包含泛词的标签只推荐图案，保留自定义分组。
+            let group = tag.keywords.contains(text) ? tag.groupName : "自定义"
+            return (tag.icon, tag.colorHex, group)
         }
-        if ["刚需", "分期", "立减", "优惠", "满减", "折扣", "冲动", "剁手", "大额"].contains(where: { text.contains($0) }) {
-            return "消费属性"
+        for (keywords, icon, color) in extraTagRules where keywords.contains(where: { text.contains($0) }) {
+            return (icon, color, "自定义")
         }
-        if ["自己", "家人", "父母", "伴侣", "对象", "aa", "均摊", "抵税", "退税", "装修"].contains(where: { text.contains($0) }) {
-            return "对象账务"
-        }
-        return "自定义"
+        let icon = tagFallbackIcons[stableHash(text) % tagFallbackIcons.count]
+        return (icon, stableFallbackColorHex(text), "自定义")
     }
 
     private static let tagFallbackIcons: [String] = [
@@ -530,35 +535,8 @@ public enum IOSRecordUsageRanker {
         "tag_offline", "sell", "bookmark", "star", "flag"
     ]
 
-    private static let tagStyleRules: [([String], String, Int64)] = [
-        (["拼多多", "拼单", "百亿补贴"], "tag_pdd", 0xFFE11D48),
-        (["淘宝", "天猫", "闲鱼"], "tag_taobao", 0xFFD97706),
-        (["京东", "京喜"], "tag_jd", 0xFFDC2626),
-        (["美团", "大众点评", "外卖", "闪购"], "tag_meituan", 0xFFF59E0B),
-        (["饿了么", "拉扎斯", "ele.me"], "tag_eleme", 0xFF0097FF),
-        (["抖音", "抖音商城", "douyin"], "tag_douyin", 0xFF475569),
-        (["小红书", "xiaohongshu", "xhs"], "tag_xhs", 0xFFE11D48),
-        (["得物", "识装", "duapp", "poizon"], "tag_dewu", 0xFF0D9488),
-        (["唯品会", "唯品", "vipshop"], "tag_vipshop", 0xFFDB2777),
-        (["盒马", "盒马鲜生", "freshippo"], "tag_hema", 0xFF0284C7),
-        (["山姆", "山姆会员", "samsclub", "sam's club"], "tag_sams", 0xFF1D4ED8),
-        (["线下", "门店", "实体", "堂食"], "tag_offline", 0xFF0D9488),
-        (["跨境", "海淘", "免税", "进口", "关税"], "tag_crossborder", 0xFF4F46E5),
-        (["通勤", "地铁", "公交", "早晚高峰"], "tag_commute", 0xFF0369A1),
-        (["差旅", "出差", "商旅", "报销单"], "tag_businesstrip", 0xFF2563EB),
-        (["旅行", "旅游", "度假", "游玩", "打卡"], "tag_travel", 0xFF0F766E),
-        (["囤货", "大促", "双11", "双十一", "618"], "tag_stockup", 0xFF9333EA),
-        (["刚需", "日常", "必需", "固定"], "tag_essential", 0xFF16A34A),
-        (["分期", "白条", "花呗", "月供", "免息"], "tag_installment", 0xFF64748B),
-        (["立减", "优惠", "满减", "神券", "折扣", "返现"], "tag_discount", 0xFF15803D),
-        (["冲动", "种草", "剁手", "氪金"], "tag_impulse", 0xFFE11D48),
-        (["大额", "贵重", "重磅"], "tag_large", 0xFFDC2626),
-        (["自己", "个人", "私用"], "tag_self", 0xFF2AA876),
-        (["家人", "父母", "家里", "家庭", "父母家"], "tag_family", 0xFFEA580C),
-        (["伴侣", "对象", "恋爱", "纪念日", "约会"], "tag_partner", 0xFFEC4899),
-        (["aa", "均摊", "平摊", "分摊"], "tag_aa", 0xFF0284C7),
-        (["抵税", "退税", "发票", "专项扣除"], "tag_taxdeduct", 0xFF4F46E5),
-        (["装修", "家装", "硬装", "软装", "改造"], "tag_renovation", 0xFF0D9488),
+    private static let extraTagRules: [([String], String, Int64)] = [
+        (["外卖", "送餐"], "delivery_dining", 0xFFEA580C),
         (["报销", "公费"], "receipt_long", 0xFF0284C7),
         (["订阅", "会员", "续费"], "subscriptions", 0xFF7C3AED),
         (["攒钱", "储蓄"], "savings", 0xFF16A34A),
@@ -691,15 +669,21 @@ public enum IOSRecordUsageRanker {
         (["退税", "个税", "抵税"], "calculate", 0xFF006874)
     ]
 
+    private static let fallbackTagPalette: [Int64] = [
+        0xFF2AA876, 0xFF006874, 0xFF0284C7, 0xFF1677FF, 0xFF7C3AED,
+        0xFFDB2777, 0xFFE11D48, 0xFFEA580C, 0xFFD97706, 0xFF0D9488
+    ]
+
     public static func stableFallbackColorHex(_ label: String) -> Int64 {
-        Int64(selectableColorPalette[abs(stableHash(label)) % selectableColorPalette.count])
+        fallbackTagPalette[stableHash(label) % fallbackTagPalette.count]
     }
 
     private static func stableHash(_ label: String) -> Int {
-        var hash = 0
-        for scalar in label.unicodeScalars {
-            hash = hash &* 31 &+ Int(scalar.value)
+        // 与 Android String.hashCode() 一致，含 emoji 的自定义标签也能跨端取到相同的图案与颜色。
+        var hash: Int32 = 0
+        for unit in label.utf16 {
+            hash = hash &* 31 &+ Int32(unit)
         }
-        return hash
+        return Int(hash.magnitude)
     }
 }

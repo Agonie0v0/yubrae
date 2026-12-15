@@ -178,6 +178,7 @@ public struct TransactionsView: View {
         let refundedByOrigId = store.computeRefundedAmountsByOrigTxId()
         let categoryById = Dictionary(store.categories.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let accountById = Dictionary(store.accounts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let tagsByName = store.tags.indexedByName
 
         return NavigationStack {
             VStack(spacing: 0) {
@@ -206,6 +207,7 @@ public struct TransactionsView: View {
                                     group,
                                     refundedByOrigId: refundedByOrigId,
                                     categoryById: categoryById,
+                                    tagsByName: tagsByName,
                                     accountById: accountById
                                 )
                             }
@@ -678,7 +680,12 @@ public struct TransactionsView: View {
         return YubraeCard(palette: palette, padding: 12, cornerRadius: 14) {
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 8) {
-                    Label(progress.categoryName, systemImage: "gauge.medium")
+                    if let id = progress.budget.categoryId, let category = store.category(byId: id) {
+                        YubraeGlyph(iconKey: category.icon, size: 18)
+                    } else {
+                        Image(systemName: "gauge.medium").font(.caption.weight(.semibold))
+                    }
+                    Text(progress.categoryName)
                         .font(.caption.weight(.semibold))
                         .foregroundColor(palette.textPrimary)
                         .lineLimit(1)
@@ -819,6 +826,7 @@ public struct TransactionsView: View {
         _ group: DayTransactionGroup,
         refundedByOrigId: [Int64: Int64],
         categoryById: [Int64: CategoryDto],
+        tagsByName: [String: TagDto],
         accountById: [Int64: AccountDto]
     ) -> some View {
         let baseCur = store.settings.baseCurrency
@@ -892,6 +900,7 @@ public struct TransactionsView: View {
                             tx: tx,
                             category: cat,
                             parentCategory: parentCat,
+                            tagsByName: tagsByName,
                             account: acc,
                             toAccount: toAcc,
                             refundedMicros: refundedByOrigId[tx.id] ?? 0,
