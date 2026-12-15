@@ -6,6 +6,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -60,9 +63,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextFieldColors
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -153,6 +159,32 @@ internal fun formatSmartDateTimeChip(epochMillis: Long): String {
     return "$datePrefix $timeStr"
 }
 
+/** 用于智能记账草稿和自动记账规则，沿用悬浮窗的两级选择与旧名搜索。 */
+@Composable
+internal fun CaptureCategoryPickerDialog(
+    txType: String,
+    categories: List<CategoryEntity>,
+    selectedCategoryId: Long?,
+    onSelect: (CategoryEntity) -> Unit,
+    onDismiss: () -> Unit
+) {
+    YubraeDialog(
+        onDismissRequest = onDismiss,
+        title = if (txType == TransactionType.INCOME) "选择收入分类" else "选择支出分类",
+        confirmButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    ) {
+        CategoryExplorerPanel(
+            txType = txType,
+            categories = categories,
+            selectedCategoryId = selectedCategoryId,
+            recentTransactions = null,
+            onSelectCategory = { id -> categories.firstOrNull { it.id == id }?.let(onSelect) },
+            confirmParent = true,
+            compactMode = true
+        )
+    }
+}
+
 /**
  * 纯内嵌分类浏览器（严禁 Dialog / DropdownMenu，可供 QuickRecordSheet 与 FloatingConfirmService 安全复用）：
  * - 实时搜索分类名/父级名，无精确匹配时一键带入新建；
@@ -160,15 +192,17 @@ internal fun formatSmartDateTimeChip(epochMillis: Long): String {
  * - 5 列多色卡通图标网格 + 紧贴选中行的二级子分类展开面板（含 + 子类）；
  * - 内联快速新建一/二级分类并自动选中。
  */
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun CategoryExplorerPanel(
     txType: String,
     categories: List<CategoryEntity>,
     selectedCategoryId: Long?,
-    recentTransactions: List<TransactionEntity>,
+    recentTransactions: List<TransactionEntity>?,
     onSelectCategory: (Long) -> Unit,
-    onCreateCategory: suspend (CategoryEntity) -> Long?,
+    onCreateCategory: (suspend (CategoryEntity) -> Long?)? = null,
+    confirmParent: Boolean = false,
+    initialParentId: Long? = null,
     onOpenCategoryManager: (() -> Unit)? = null,
     onRequestImeFocus: () -> Unit = {},
     onReleaseImeFocus: () -> Unit = {},
@@ -176,7 +210,6 @@ internal fun CategoryExplorerPanel(
     modifier: Modifier = Modifier
 ) {
     val focusManager = LocalFocusManager.current
-    val coroutineScope = rememberCoroutineScope()
 
     var searchQuery by remember(txType) { mutableStateOf("") }
     var isCreating by remember(txType) { mutableStateOf(false) }
@@ -191,8 +224,17 @@ internal fun CategoryExplorerPanel(
     val childrenByParent = remember(typeCats) {
         typeCats.filter { it.parentId != null }.groupBy { it.parentId!! }
     }
+    // 弹窗中展开大类只是浏览，直到点选子类或「只选一级」才改动账单。
+    var browsingParentId by remember(txType, selectedCategoryId, initialParentId) { mutableStateOf(initialParentId) }
+    val selectOrExpand: (CategoryEntity) -> Unit = { category ->
+        if (confirmParent && category.parentId == null && !childrenByParent[category.id].isNullOrEmpty()) {
+            browsingParentId = category.id
+        } else {
+            onSelectCategory(category.id)
+        }
+    }
     val frequentCats = remember(txType, typeCats, recentTransactions) {
-        RecordUsageRanker.rankFrequentCategories(
+        if (recentTransactions == null) emptyList() else RecordUsageRanker.rankFrequentCategories(
             type = txType,
             categories = typeCats,
             transactions = recentTransactions,
@@ -214,7 +256,7 @@ internal fun CategoryExplorerPanel(
         label = "category_explorer_mode",
         modifier = modifier.fillMaxWidth()
     ) { creating ->
-        if (creating) {
+        if (creating && onCreateCategory != null) {
             QuickCreateCategoryInline(
                 txType = txType,
                 parents = parents,
@@ -264,34 +306,36 @@ internal fun CategoryExplorerPanel(
                         modifier = Modifier.weight(1f)
                     )
 
-                    GlassAdaptivePill(
-                        selected = true,
-                        accentTint = MaterialTheme.colorScheme.primary,
-                        fallbackColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-                        fallbackBorder = BorderStroke(0.6.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
-                        contentColor = MaterialTheme.colorScheme.primary,
-                        onClick = { openInlineCreate("", null) },
-                        modifier = Modifier.height(if (compactMode) 32.dp else 35.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    if (onCreateCategory != null) {
+                        GlassAdaptivePill(
+                            selected = true,
+                            accentTint = MaterialTheme.colorScheme.primary,
+                            fallbackColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                            fallbackBorder = BorderStroke(0.6.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+                            contentColor = MaterialTheme.colorScheme.primary,
+                            onClick = { openInlineCreate("", null) },
+                            modifier = Modifier.height(if (compactMode) 32.dp else 35.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Add,
-                                contentDescription = "新建分类",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Text(
-                                text = "新建",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = "新建分类",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = "新建",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
                     }
 
@@ -330,7 +374,7 @@ internal fun CategoryExplorerPanel(
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        if (!exactExists) {
+                        if (onCreateCategory != null && !exactExists) {
                             InlineQuickCreateBanner(
                                 title = "新建「$trimmedQuery」分类",
                                 subtitle = "一键创建并自动选中",
@@ -339,7 +383,7 @@ internal fun CategoryExplorerPanel(
                         }
                         if (results.isEmpty()) {
                             Text(
-                                text = "未找到「$trimmedQuery」，点击上方卡片即可直接新建",
+                                text = "未找到「$trimmedQuery」",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp)
@@ -366,7 +410,7 @@ internal fun CategoryExplorerPanel(
                                         focusManager.clearFocus()
                                         onReleaseImeFocus()
                                         searchQuery = ""
-                                        onSelectCategory(item.category.id)
+                                        selectOrExpand(item.category)
                                     },
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
@@ -412,7 +456,7 @@ internal fun CategoryExplorerPanel(
                     val selectedCatObj = remember(typeCats, selectedCategoryId) {
                         typeCats.firstOrNull { it.id == selectedCategoryId }
                     }
-                    val activeParentId = selectedCatObj?.parentId ?: selectedCatObj?.id
+                    val activeParentId = browsingParentId ?: selectedCatObj?.parentId ?: selectedCatObj?.id
                     val subCategories = remember(childrenByParent, activeParentId) {
                         if (activeParentId != null) childrenByParent[activeParentId].orEmpty() else emptyList()
                     }
@@ -458,7 +502,7 @@ internal fun CategoryExplorerPanel(
                                                     MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
                                                 }
                                             ),
-                                            onClick = { onSelectCategory(cat.id) },
+                                            onClick = { selectOrExpand(cat) },
                                             modifier = Modifier.height(if (compactMode) 30.dp else 32.dp)
                                         ) {
                                             Row(
@@ -499,15 +543,18 @@ internal fun CategoryExplorerPanel(
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                InlineQuickCreateBanner(
-                                    title = "新建首个分类",
-                                    subtitle = "无需跳出当前记账弹窗",
-                                    onClick = { openInlineCreate("", null) }
-                                )
+                                if (onCreateCategory != null) {
+                                    InlineQuickCreateBanner(
+                                        title = "新建首个分类",
+                                        subtitle = "无需跳出当前记账弹窗",
+                                        onClick = { openInlineCreate("", null) }
+                                    )
+                                }
+
                             }
                         } else {
-                            val gridSlots: List<CategoryEntity?> = remember(parents) {
-                                parents.map<CategoryEntity, CategoryEntity?> { it } + null
+                            val gridSlots: List<CategoryEntity?> = remember(parents, onCreateCategory != null) {
+                                if (onCreateCategory == null) parents else parents + null
                             }
                             BoxWithConstraints(Modifier.fillMaxWidth()) {
                                 val labelWidth = with(LocalDensity.current) { 44.sp.toDp() }
@@ -532,7 +579,7 @@ internal fun CategoryExplorerPanel(
                                                         category = slot,
                                                         selected = isParentActive,
                                                         compactMode = compactMode,
-                                                        onClick = { onSelectCategory(slot.id) },
+                                                        onClick = { selectOrExpand(slot) },
                                                         modifier = Modifier.weight(1f)
                                                     )
                                                 }
@@ -546,6 +593,13 @@ internal fun CategoryExplorerPanel(
                                         val rowContainsActiveParent = activeParentId != null &&
                                             rowSlots.any { it?.id == activeParentId }
                                         if (rowContainsActiveParent && activeParent != null && subCategories.isNotEmpty()) {
+                                            val requester = remember { BringIntoViewRequester() }
+                                            LaunchedEffect(activeParent.id) {
+                                                if (confirmParent) {
+                                                    withFrameNanos { }
+                                                    requester.bringIntoView()
+                                                }
+                                            }
                                             GlassAdaptiveSurface(
                                                 shape = RoundedCornerShape(12.dp),
                                                 tintColor = Color(activeParent.colorHex).copy(alpha = 0.08f),
@@ -554,7 +608,7 @@ internal fun CategoryExplorerPanel(
                                                     0.6.dp,
                                                     Color(activeParent.colorHex).copy(alpha = 0.28f)
                                                 ),
-                                                modifier = Modifier.fillMaxWidth()
+                                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(requester)
                                             ) {
                                                 Column(
                                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -576,13 +630,27 @@ internal fun CategoryExplorerPanel(
                                                                 .weight(1f, fill = false)
                                                                 .padding(end = 8.dp)
                                                         )
-                                                        Text(
-                                                            text = if (selectedCategoryId == activeParent.id) "可选" else "再点一次取消",
-                                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                            maxLines = 1,
-                                                            softWrap = false
-                                                        )
+                                                        if (confirmParent) {
+                                                            GlassAdaptivePill(
+                                                                fallbackColor = MaterialTheme.colorScheme.primaryContainer,
+                                                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                                onClick = { onSelectCategory(activeParent.id) }
+                                                            ) {
+                                                                Text(
+                                                                    text = "只选一级",
+                                                                    style = MaterialTheme.typography.labelMedium,
+                                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                                                )
+                                                            }
+                                                        } else {
+                                                            Text(
+                                                                text = if (selectedCategoryId == activeParent.id) "可选" else "再点一次取消",
+                                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                maxLines = 1,
+                                                                softWrap = false
+                                                            )
+                                                        }
                                                     }
                                                     FlowRow(
                                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -594,60 +662,63 @@ internal fun CategoryExplorerPanel(
                                                                 category = sub,
                                                                 selected = isSubSelected,
                                                                 onClick = {
-                                                                    onSelectCategory(if (isSubSelected) activeParent.id else sub.id)
+                                                                    onSelectCategory(if (isSubSelected && !confirmParent) activeParent.id else sub.id)
                                                                 }
                                                             )
                                                         }
-                                                        val addSubContent: @Composable () -> Unit = {
-                                                            Row(
-                                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                                                                verticalAlignment = Alignment.CenterVertically,
-                                                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                                            ) {
-                                                                Icon(
-                                                                    imageVector = Icons.Rounded.Add,
-                                                                    contentDescription = null,
-                                                                    tint = MaterialTheme.colorScheme.primary,
-                                                                    modifier = Modifier.size(13.dp)
+                                                        if (onCreateCategory != null) {
+                                                            val addSubContent: @Composable () -> Unit = {
+                                                                Row(
+                                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                                                    verticalAlignment = Alignment.CenterVertically,
+                                                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                                ) {
+                                                                    Icon(
+                                                                        imageVector = Icons.Rounded.Add,
+                                                                        contentDescription = null,
+                                                                        tint = MaterialTheme.colorScheme.primary,
+                                                                        modifier = Modifier.size(13.dp)
+                                                                    )
+                                                                    Text(
+                                                                        text = "子类",
+                                                                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
+                                                                        color = MaterialTheme.colorScheme.primary,
+                                                                        fontWeight = FontWeight.SemiBold
+                                                                    )
+                                                                }
+                                                            }
+                                                            if (KairoTheme.semantic.isLiquidGlass) {
+                                                                Surface(
+                                                                    shape = CircleShape,
+                                                                    color = Color.Transparent,
+                                                                    contentColor = MaterialTheme.colorScheme.primary,
+                                                                    modifier = Modifier
+                                                                        .liquidGlassPress(maxScale = 1.045f)
+                                                                        .clip(CircleShape)
+                                                                        .liquidGlassWithin(
+                                                                            shape = CircleShape,
+                                                                            active = false,
+                                                                            accentTint = MaterialTheme.colorScheme.primary
+                                                                        )
+                                                                        .clickable { openInlineCreate("", activeParent.id) },
+                                                                    content = addSubContent
                                                                 )
-                                                                Text(
-                                                                    text = "子类",
-                                                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
-                                                                    color = MaterialTheme.colorScheme.primary,
-                                                                    fontWeight = FontWeight.SemiBold
+                                                            } else {
+                                                                GlassAdaptivePill(
+                                                                    selected = false,
+                                                                    accentTint = MaterialTheme.colorScheme.primary,
+                                                                    fallbackColor = Color.Transparent,
+                                                                    fallbackBorder = BorderStroke(
+                                                                        0.7.dp,
+                                                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                                                    ),
+                                                                    contentColor = MaterialTheme.colorScheme.primary,
+                                                                    onClick = { openInlineCreate("", activeParent.id) },
+                                                                    content = addSubContent
                                                                 )
                                                             }
                                                         }
-                                                        if (KairoTheme.semantic.isLiquidGlass) {
-                                                            Surface(
-                                                                shape = CircleShape,
-                                                                color = Color.Transparent,
-                                                                contentColor = MaterialTheme.colorScheme.primary,
-                                                                modifier = Modifier
-                                                                    .liquidGlassPress(maxScale = 1.045f)
-                                                                    .clip(CircleShape)
-                                                                    .liquidGlassWithin(
-                                                                        shape = CircleShape,
-                                                                        active = false,
-                                                                        accentTint = MaterialTheme.colorScheme.primary
-                                                                    )
-                                                                    .clickable { openInlineCreate("", activeParent.id) },
-                                                                content = addSubContent
-                                                            )
-                                                        } else {
-                                                            GlassAdaptivePill(
-                                                                selected = false,
-                                                                accentTint = MaterialTheme.colorScheme.primary,
-                                                                fallbackColor = Color.Transparent,
-                                                                fallbackBorder = BorderStroke(
-                                                                    0.7.dp,
-                                                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                                                                ),
-                                                                contentColor = MaterialTheme.colorScheme.primary,
-                                                                onClick = { openInlineCreate("", activeParent.id) },
-                                                                content = addSubContent
-                                                            )
-                                                        }
+
                                                     }
                                                 }
                                             }

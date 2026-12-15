@@ -102,6 +102,7 @@ class FloatingConfirmService : Service() {
         val accounts: List<AccountEntity>,
         val categories: List<CategoryEntity>,
         val ledgers: List<LedgerEntity>,
+        val ledgerId: Long,
         val tags: List<TagEntity>,
         val recentTransactions: List<TransactionEntity>
     )
@@ -353,8 +354,13 @@ class FloatingConfirmService : Service() {
                 val allLedgers = runCatching { db?.ledgerDao()?.getAll() }.getOrNull().orEmpty()
                 val activeLedgers = allLedgers.filter { !it.archived }.ifEmpty { allLedgers }
                 val tags = runCatching { db?.tagDao()?.getAll() }.getOrNull().orEmpty()
-                val recentTxs = runCatching { db?.transactionDao()?.getAll()?.take(300) }.getOrNull().orEmpty()
-                LoadedContext(settings, tx, activeAccounts, categories, activeLedgers, tags, recentTxs)
+                val ledgerId = tx?.ledgerId?.takeIf { id -> activeLedgers.any { it.id == id } }
+                    ?: settings.activeLedgerId.takeIf { id -> activeLedgers.any { it.id == id } }
+                    ?: activeLedgers.firstOrNull()?.id ?: 1L
+                val recentTxs = runCatching {
+                    db?.transactionDao()?.getRecentConfirmed(ledgerId, System.currentTimeMillis(), 300)
+                }.getOrNull().orEmpty()
+                LoadedContext(settings, tx, activeAccounts, categories, activeLedgers, ledgerId, tags, recentTxs)
             }
 
             val shown = showInteractiveOverlay(payload, loaded)
@@ -427,19 +433,9 @@ class FloatingConfirmService : Service() {
         val resolvedToAccountId = tx?.toAccountId?.takeIf { id ->
             loaded.accounts.any { it.id == id } && id != resolvedAccountId
         } ?: loaded.accounts.firstOrNull { it.id != resolvedAccountId }?.id
-        val resolvedCategoryId = tx?.categoryId?.takeIf { id -> loaded.categories.any { it.id == id } }
-            ?: findExactCategoryMatch(
-                payload.categoryName,
-                loaded.categories.filter { it.type.equals(normalizedType, ignoreCase = true) }
-            )?.id
-            ?: loaded.categories.firstOrNull {
-                it.type.equals(normalizedType, ignoreCase = true) && it.parentId == null
-            }?.id
-            ?: loaded.categories.firstOrNull { it.type.equals(normalizedType, ignoreCase = true) }?.id
-        val resolvedLedgerId = tx?.ledgerId?.takeIf { id -> loaded.ledgers.any { it.id == id } }
-            ?: loaded.settings.activeLedgerId.takeIf { id -> loaded.ledgers.any { it.id == id } }
-            ?: loaded.ledgers.firstOrNull()?.id
-            ?: 1L
+        val resolvedCategoryId = resolveOverlayCategoryId(
+            normalizedType, tx?.categoryId, payload.categoryName, loaded.categories
+        )
 
         val initialAccAmt = tx?.accountAmountMicros?.takeIf { it > 0L } ?: payload.accountAmountMicros
         val initialAccCur = tx?.accountCurrency?.takeIf { it.isNotBlank() }
@@ -459,7 +455,7 @@ class FloatingConfirmService : Service() {
             initialAccountId = resolvedAccountId,
             initialToAccountId = resolvedToAccountId,
             initialCategoryId = resolvedCategoryId,
-            initialLedgerId = resolvedLedgerId,
+            initialLedgerId = loaded.ledgerId,
             initialMerchant = tx?.merchant ?: payload.merchant,
             initialNote = tx?.note.orEmpty(),
             initialReimburseStatus = tx?.reimburseStatus ?: ReimburseStatus.NONE,
@@ -680,11 +676,7 @@ class FloatingConfirmService : Service() {
             }
             if (state.countdownPaused) return@launch
             state.remainingSeconds = 0
-            isSubmittingCurrentAction = true
-            withContext(Dispatchers.IO) {
-                CaptureRuntimeHelper.ledgerServiceOrNull(applicationContext)?.confirmTransaction(state.txId)
-            }
-            advanceQueueOrStop()
+            performQuickConfirmAndDismiss(state)
         }
     }
 
@@ -790,6 +782,7 @@ class FloatingConfirmService : Service() {
             accountId = state.accountId,
             toAccountId = state.toAccountId,
             categoryId = state.categoryId,
+            categoryPicked = state.categoryPicked,
             ledgerId = state.ledgerId,
             merchant = state.merchant.trim(),
             note = state.note.trim(),
@@ -802,6 +795,11 @@ class FloatingConfirmService : Service() {
 
     private fun performQuickConfirmAndDismiss(state: FloatingEditorUiState) {
         if (isSubmittingCurrentAction) return
+        // 编辑后切回精简卡片，确认时也要保存用户的修改。
+        if (activeInitialSnapshot != captureEditSnapshot(state)) {
+            performSaveConfirmAndDismiss(state)
+            return
+        }
         countdownJob?.cancel()
         if (state.isPreviewMode) {
             Toast.makeText(applicationContext, "预览演示：已模拟确认入账（未写入真实账单）", Toast.LENGTH_SHORT).show()
@@ -810,8 +808,15 @@ class FloatingConfirmService : Service() {
         }
         isSubmittingCurrentAction = true
         serviceScope.launch {
-            withContext(Dispatchers.IO) {
-                CaptureRuntimeHelper.ledgerServiceOrNull(applicationContext)?.confirmTransaction(state.txId)
+            val confirmed = withContext(Dispatchers.IO) {
+                CaptureRuntimeHelper.ledgerServiceOrNull(applicationContext)?.confirmTransaction(state.txId)?.isSuccess == true
+            }
+            if (!confirmed) {
+                isSubmittingCurrentAction = false
+                state.countdownPaused = true
+                state.isExpanded = true
+                Toast.makeText(applicationContext, "确认失败，已保留账单，请重试", Toast.LENGTH_SHORT).show()
+                return@launch
             }
             advanceQueueOrStop()
         }
@@ -873,7 +878,10 @@ class FloatingConfirmService : Service() {
                 ledgerService.saveTransaction(request).isSuccess
             }
             if (!saveSuccess) {
-                Toast.makeText(applicationContext, "保存失败，请稍后重试", Toast.LENGTH_SHORT).show()
+                isSubmittingCurrentAction = false
+                state.isExpanded = true
+                Toast.makeText(applicationContext, "保存失败，已保留修改，请重试", Toast.LENGTH_SHORT).show()
+                return@launch
             }
             advanceQueueOrStop()
         }
@@ -1182,6 +1190,19 @@ class FloatingConfirmService : Service() {
     }
 }
 
+internal fun resolveOverlayCategoryId(
+    type: String,
+    id: Long?,
+    name: String,
+    categories: List<CategoryEntity>
+): Long? {
+    if (type == TransactionType.TRANSFER) return null
+    val typed = categories.filter { it.type.equals(type, ignoreCase = true) }
+    return typed.firstOrNull { it.id == id }?.id
+        ?: findExactCategoryMatch(name, typed)?.id
+        ?: typed.firstOrNull { it.name == if (type == TransactionType.INCOME) "其他收入" else "其他支出" }?.id
+}
+
 internal data class FloatingEditSnapshot(
     val type: String,
     val origAmountMicros: Long,
@@ -1196,7 +1217,8 @@ internal data class FloatingEditSnapshot(
     val reimburseStatus: String,
     val excludeFromStats: Boolean,
     val excludeFromBudget: Boolean,
-    val preserveInitialRate: Boolean
+    val preserveInitialRate: Boolean,
+    val categoryPicked: Boolean = false
 )
 
 internal enum class FloatingConfirmIncomingAction {
@@ -1246,7 +1268,7 @@ internal object FloatingConfirmMergePolicy {
         val currencyChanged = !normEdited.origCurrency.equals(normInitial.origCurrency, ignoreCase = true)
         val accountChanged = normEdited.accountId != normInitial.accountId
         val toAccountChanged = normEdited.toAccountId != normInitial.toAccountId
-        val categoryChanged = normEdited.categoryId != normInitial.categoryId
+        val categoryChanged = normEdited.categoryPicked || normEdited.categoryId != normInitial.categoryId
         val ledgerChanged = normEdited.ledgerId != normInitial.ledgerId
         val merchantChanged = normEdited.merchant != normInitial.merchant
         val noteChanged = normEdited.note != normInitial.note
@@ -1343,7 +1365,7 @@ internal object FloatingConfirmMergePolicy {
 
         val finalCategoryId = if (finalType == TransactionType.TRANSFER) {
             null
-        } else if (categoryChanged) {
+        } else if (typeChanged || categoryChanged) {
             normEdited.categoryId
         } else {
             latestDbTx?.categoryId ?: normEdited.categoryId

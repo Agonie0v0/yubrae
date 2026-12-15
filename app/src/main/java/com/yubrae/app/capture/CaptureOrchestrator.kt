@@ -38,6 +38,7 @@ import com.yubrae.app.data.db.TransactionType
 import com.yubrae.app.data.prefs.AppSettings
 import com.yubrae.app.data.prefs.SettingsStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.buildJsonObject
@@ -187,7 +188,7 @@ class CaptureOrchestrator(
             return CaptureHandleResult(logId = logId, status = ParseStatus.IGNORED, message = msg)
         }
 
-        // 3. 本地规则优先级：用户自定义正则 -> JS 规则引擎 -> 内置正则 -> 启发式兜底
+        // 3. 本地优先级：用户自定义正则 -> 明确的退款金额 -> JS 规则 -> 内置正则 -> 启发式兜底
         val rules = parseRuleDao.getEnabled()
         val aliases = accountAliasDao.getEnabled()
         val allAccounts = accountDao.getAll()
@@ -326,7 +327,12 @@ class CaptureOrchestrator(
         val categories = categoryDao.getAll()
 
         val normalizedOrigCurrency = localRuleParser.normalizeStrictCurrencyCode(origCurrency)
-        val resolvedAccount = resolveExternalAccount(accountNameOrHint, normalizedOrigCurrency, activeAccounts, aliases)
+        val resolvedAccount = if (type.equals(TransactionType.TRANSFER, ignoreCase = true)) {
+            val id = resolveStrictAccountByHint(accountNameOrHint.orEmpty(), activeAccounts, aliases)
+            activeAccounts.firstOrNull { it.id == id }
+        } else {
+            resolveExternalAccount(accountNameOrHint, normalizedOrigCurrency, activeAccounts, aliases)
+        }
         val finalCurrency = normalizedOrigCurrency
             ?: resolvedAccount?.currencyCode?.takeIf { it.isNotBlank() }
             ?: settings.baseCurrency
@@ -358,21 +364,21 @@ class CaptureOrchestrator(
             note = cleanedNote
         )
 
-        val resolvedCategory = if (type.equals(TransactionType.TRANSFER, ignoreCase = true) && categoryName.isNullOrBlank()) {
+        val resolvedCategory = if (type.equals(TransactionType.TRANSFER, ignoreCase = true)) {
             null
         } else {
             resolveExternalCategory(
                 type = type,
                 categoryName = categoryName,
                 merchant = resolvedMerchant,
-                fullText = listOf(categoryName.orEmpty(), cleanMerchantInput, cleanShopItem, cleanNoteInput)
+                fullText = listOf(cleanMerchantInput, cleanShopItem, cleanNoteInput)
                     .filter { it.isNotBlank() }
                     .joinToString(" "),
                 categories = categories
             )
         }
 
-        val resolvedCategoryName = resolvedCategory?.name ?: categoryName.orEmpty()
+        val resolvedCategoryName = resolvedCategory?.name.orEmpty()
         val autoInferredTags = localRuleParser.inferAutoTags(
             sourcePackage = sourcePackage,
             merchant = resolvedMerchant,
@@ -638,6 +644,25 @@ class CaptureOrchestrator(
         val accountsById = activeAccounts.associateBy { it.id }
         val categoriesById = categories.associateBy { it.id }
 
+        // 后台 AI 和外部协议转账没有草稿编辑步骤，缺任一端都不能自动从默认账户扣款。
+        val explicitTransfer = matchedStatus == ParseStatus.MATCHED_AI || draft.parserUsed == "EXTERNAL_PROTOCOL"
+        if (explicitTransfer && draft.type == TransactionType.TRANSFER &&
+            (draft.accountId == draft.toAccountId || accountsById[draft.accountId]?.archived != false ||
+                accountsById[draft.toAccountId]?.archived != false)
+        ) {
+            val msg = "未识别出两个不同的有效转账账户，请核对后手动记账"
+            rawCaptureLogDao.update(
+                initialLog.copy(
+                    id = logId,
+                    parseStatus = ParseStatus.FAILED,
+                    parserUsed = draft.parserUsed,
+                    extractedJson = draftToJson(draft, screenOrderNo, screenDedupFingerprint, screenPageKind),
+                    errorMessage = msg
+                )
+            )
+            return CaptureHandleResult(logId = logId, status = ParseStatus.FAILED, draft = draft, message = msg)
+        }
+
         val resolvedAccountId = draft.accountId?.takeIf { it in accountsById }
             ?: if (draft.manualAccountAmountMicros != null &&
                 !draft.origCurrency.equals(settings.baseCurrency, ignoreCase = true)
@@ -679,39 +704,13 @@ class CaptureOrchestrator(
             aliases = effectiveAliases
         )
         val resolvedFromAccountId = transferResolution.fromAccountId
-        val recoveredCategory = if (
-            transferResolution.type != TransactionType.TRANSFER &&
-            (draft.categoryId == null || draft.categoryId !in categoriesById) &&
-            categories.isNotEmpty()
-        ) {
-            val typedCategories = categories.filter { it.type.equals(transferResolution.type, ignoreCase = true) }
-                .ifEmpty { categories }
-            val explicitTarget = draft.categoryName.trim()
-            val matchedByName = if (explicitTarget.isNotBlank() && explicitTarget !in FALLBACK_CATEGORY_NAMES) {
-                findExactCategoryMatch(explicitTarget, typedCategories)
-            } else {
-                null
-            }
-            matchedByName ?: localRuleParser.resolveCategory(
-                type = transferResolution.type,
-                merchant = draft.merchant,
-                fullText = listOf(draft.categoryName, draft.merchant, draft.note, rawText)
-                    .filter { it.isNotBlank() }
-                    .joinToString(" "),
-                ruleDefaultCategoryName = explicitTarget.ifBlank {
-                    if (transferResolution.type == TransactionType.INCOME) "其他收入" else "其他支出"
-                },
-                categories = categories
-            )
-        } else {
-            null
-        }
+        val category = resolveDraftCategory(draft, transferResolution.type, categoriesById, rawText)
         val finalDraft = draft.copy(
             type = transferResolution.type,
             accountId = resolvedFromAccountId,
             toAccountId = transferResolution.toAccountId,
-            categoryId = recoveredCategory?.id ?: draft.categoryId,
-            categoryName = recoveredCategory?.name ?: draft.categoryName,
+            categoryId = category?.id,
+            categoryName = category?.name.orEmpty(),
             externalOrderNo = effectiveOrderNo
         )
         val draftJson = draftToJson(finalDraft, effectiveOrderNo, screenDedupFingerprint, screenPageKind)
@@ -725,7 +724,7 @@ class CaptureOrchestrator(
                     val linkedTxId = candidate.linkedTransactionId ?: continue
                     if (!logMatchesOrderNo(candidate, effectiveOrderNo)) continue
                     val existingTx = transactionDao.getById(linkedTxId)
-                    if (existingTx != null) {
+                    if (existingTx != null && existingTx.type == finalDraft.type) {
                         val dedupMsg = "同单号已记账（交易 #${existingTx.id}），跳过重复记录"
                         return@withLock markLogMergedAndBuildResult(
                             logId = logId,
@@ -742,8 +741,10 @@ class CaptureOrchestrator(
                         .asSequence()
                         .take(ORDER_DEDUP_TX_SCAN_LIMIT)
                         .firstOrNull { tx ->
-                            extractOrderNoFromRecord(tx, emptyList()).equals(effectiveOrderNo, ignoreCase = true) ||
-                                (effectiveOrderNo.length >= 8 && tx.note.contains(effectiveOrderNo, ignoreCase = true))
+                            tx.type == finalDraft.type && (
+                                extractOrderNoFromRecord(tx, emptyList()).equals(effectiveOrderNo, ignoreCase = true) ||
+                                    (effectiveOrderNo.length >= 8 && containsOrderNo(tx.note, effectiveOrderNo))
+                                )
                         }
                     if (existingByOrderNo != null) {
                         val dedupMsg = "同单号已记账（交易 #${existingByOrderNo.id}），跳过重复记录"
@@ -1009,6 +1010,7 @@ class CaptureOrchestrator(
                         incomingSourcePackage = sourcePackage,
                         orderNo = effectiveOrderNo,
                         accountsById = accountsById,
+                        categoriesById = categoriesById,
                         allowRichEnrichment = allowRichEnrichment
                     )
                     val dedupMessage = if (isPaySuccess) {
@@ -1146,7 +1148,8 @@ class CaptureOrchestrator(
             } else {
                 applyHistoricalMerchantCategoryMemory(
                     draft = finalDraft,
-                    categoriesById = categoriesById
+                    categoriesById = categoriesById,
+                    activeLedgerId = settings.activeLedgerId
                 )
             }
             val effectiveDraftJson = if (effectiveDraft != finalDraft) {
@@ -1284,6 +1287,18 @@ class CaptureOrchestrator(
         val categories = categoryDao.getAll()
         val now = System.currentTimeMillis()
 
+        // 规则测试与新账单共用分类校验和商户记忆，仅读取历史，不创建交易或采集日志。
+        suspend fun preview(draft: ParsedBillDraft?): ParsedBillDraft? {
+            if (draft == null) return null
+            if (draft.type == TransactionType.TRANSFER) return draft.copy(categoryId = null, categoryName = "")
+            val pool = categories.associateBy { it.id }
+            val category = resolveDraftCategory(draft, draft.type, pool, "$title\n$content")
+            return applyHistoricalMerchantCategoryMemory(
+                draft.copy(categoryId = category?.id, categoryName = category?.name.orEmpty()),
+                pool, settings.activeLedgerId
+            )
+        }
+
         if (channel.equals(CaptureChannel.SCREEN, ignoreCase = true)) {
             val contentLines = content.lines()
                 .map { it.trim() }
@@ -1309,7 +1324,7 @@ class CaptureOrchestrator(
                 categories = categories
             )
             if (outcome.draft != null) {
-                return Result.success(outcome.draft)
+                return Result.success(preview(outcome.draft))
             }
 
             val cleanTitle = title.trim()
@@ -1325,7 +1340,7 @@ class CaptureOrchestrator(
                     categories = categories
                 )
                 if (withTitleOutcome.draft != null) {
-                    return Result.success(withTitleOutcome.draft)
+                    return Result.success(preview(withTitleOutcome.draft))
                 }
                 if (withTitleOutcome.ignoredReason.isNotBlank()) {
                     outcome = withTitleOutcome
@@ -1348,7 +1363,7 @@ class CaptureOrchestrator(
                     enableCategoryJs = settings.jsCategoryFallbackEnabled
                 )
                 if (ocrDraft != null) {
-                    return Result.success(ocrDraft)
+                    return Result.success(preview(ocrDraft))
                 }
             }
 
@@ -1363,7 +1378,7 @@ class CaptureOrchestrator(
                 timestamp = now
             )
             return llmBillParser.parse(screenInput, settings, activeAccounts, categories).map { aiDraft ->
-                aiDraft?.let {
+                preview(aiDraft)?.let {
                     enrichDraftAutoTags(
                         draft = it,
                         sourcePackage = sourcePackage,
@@ -1395,7 +1410,7 @@ class CaptureOrchestrator(
             settings = settings
         )
         if (localDraft != null) {
-            return Result.success(localDraft)
+            return Result.success(preview(localDraft))
         }
 
         if (!allowLlm) {
@@ -1403,7 +1418,7 @@ class CaptureOrchestrator(
         }
 
         return llmBillParser.parse(input, settings, activeAccounts, categories).map { aiDraft ->
-            aiDraft?.let {
+            preview(aiDraft)?.let {
                 enrichDraftAutoTags(
                     draft = it,
                     sourcePackage = sourcePackage,
@@ -1498,6 +1513,11 @@ class CaptureOrchestrator(
                 accounts = activeAccounts,
                 categories = categories
             )?.let { return it }
+        }
+
+        // 同时出现消费和退款时，通用支付模板容易提取到原订单金额。
+        if (localRuleParser.hasSettledRefundAmount("${input.title}\n${input.content}")) {
+            localRuleParser.parseHeuristicallyOnly(input, aliases, activeAccounts, categories)?.let { return it }
         }
 
         if (settings.jsRulesEnabled && jsRuleEngine != null) {
@@ -1746,6 +1766,31 @@ class CaptureOrchestrator(
         }
     }
 
+    // 屏幕识别与保存之间可能删改了分类，转账还可能因缺少目标账户而降级为支出。
+    private fun resolveDraftCategory(
+        draft: ParsedBillDraft,
+        type: String,
+        categoriesById: Map<Long, CategoryEntity>,
+        rawText: String
+    ): CategoryEntity? {
+        if (type == TransactionType.TRANSFER) return null
+        val byId = draft.categoryId?.let { categoriesById[it] }
+        if (byId != null && byId.type.equals(type, ignoreCase = true)) return byId
+        val typedCategories = categoriesById.values.filter { it.type.equals(type, ignoreCase = true) }
+        if (typedCategories.isEmpty()) return null
+        val name = draft.categoryName.trim()
+        if (name.isNotBlank() && name !in FALLBACK_CATEGORY_NAMES) {
+            findExactCategoryMatch(name, typedCategories)?.let { return it }
+        }
+        return localRuleParser.resolveCategory(
+            type = type,
+            merchant = draft.merchant,
+            fullText = listOf(draft.note, rawText).joinToString(" "),
+            ruleDefaultCategoryName = "",
+            categories = typedCategories
+        )
+    }
+
     private fun resolveExternalCategory(
         type: String,
         categoryName: String?,
@@ -1753,24 +1798,26 @@ class CaptureOrchestrator(
         fullText: String,
         categories: List<CategoryEntity>
     ): CategoryEntity? {
-        if (categories.isEmpty()) return null
         val typedCategories = categories.filter { it.type.equals(type, ignoreCase = true) }
-            .ifEmpty { categories }
+        if (typedCategories.isEmpty()) return null
         val target = categoryName?.trim().orEmpty()
-        if (target.isNotEmpty()) {
-            // 优先匹配外部原文和映射后的标准分类，再尝试模糊匹配。
-            val mappedCandidates = JsCategoryMapper.mapToYubraeCandidates(target, type)
-            val nonFallbackCandidates = mappedCandidates.filterNot { it in FALLBACK_CATEGORY_NAMES }
-            findBestCategoryMatch((listOf(target) + nonFallbackCandidates).distinct(), typedCategories)?.let { return it }
+        if (target.isNotEmpty() && target !in FALLBACK_CATEGORY_NAMES) {
+            findExactCategoryMatch(target, typedCategories)?.let { return it }
         }
-
-        return localRuleParser.resolveCategory(
+        // 外部平台的“购物”等宽泛标签往往覆盖实际商品。具体的映射或自定义分类优先。
+        val candidates = JsCategoryMapper.mapToYubraeCandidates(target, type)
+            .filterNot { it in FALLBACK_CATEGORY_NAMES }
+        val mapped = findBestCategoryMatch(candidates, typedCategories)
+        if (mapped != null && !JsCategoryMapper.isBroadExpense(target, type)) return mapped
+        val inferred = localRuleParser.resolveCategory(
             type = type,
             merchant = merchant,
             fullText = fullText,
-            ruleDefaultCategoryName = target,
-            categories = categories
+            ruleDefaultCategoryName = "",
+            categories = typedCategories
         )
+        if (mapped == null || inferred?.parentId == mapped.id) return inferred
+        return if (target == "购物" && inferred != null && inferred.name !in FALLBACK_CATEGORY_NAMES) inferred else mapped
     }
 
     private fun buildScreenLogTitle(packageName: String, pageKind: ScreenPageKind): String {
@@ -1820,17 +1867,21 @@ class CaptureOrchestrator(
     private fun appendOrderNoIfMissing(note: String, orderNo: String): String {
         val cleanNote = note.trim()
         val cleanOrder = orderNo.trim()
-        if (cleanOrder.isBlank() || cleanNote.contains(cleanOrder)) return cleanNote
+        if (cleanOrder.isBlank() || containsOrderNo(cleanNote, cleanOrder)) return cleanNote
         return if (cleanNote.isBlank()) "单号:$cleanOrder" else "$cleanNote | 单号:$cleanOrder"
     }
 
     private fun logMatchesOrderNo(log: RawCaptureLogEntity, orderNo: String): Boolean {
         val extracted = extractOrderNoFromJson(log.extractedJson)
-        if (extracted.isNotBlank() && extracted.equals(orderNo, ignoreCase = true)) {
-            return true
-        }
-        return orderNo.length >= 8 && log.content.contains(orderNo, ignoreCase = true)
+        if (extracted.isNotBlank()) return extracted.equals(orderNo, ignoreCase = true)
+        return orderNo.length >= 8 && containsOrderNo(log.content, orderNo)
     }
+
+    // 订单号可能只差末尾的分单后缀，子串相同不能作为强防重依据。
+    private fun containsOrderNo(text: String, orderNo: String): Boolean =
+        text.contains(orderNo, ignoreCase = true) && ORDER_NO_TOKEN.findAll(text).any {
+            it.value.equals(orderNo, ignoreCase = true)
+        }
 
     private fun enrichMergedRequest(
         base: RecordTransactionRequest,
@@ -2395,6 +2446,7 @@ class CaptureOrchestrator(
         incomingSourcePackage: String,
         orderNo: String,
         accountsById: Map<Long, AccountEntity>,
+        categoriesById: Map<Long, CategoryEntity>,
         allowRichEnrichment: Boolean
     ): Long {
         val mergedNoteBody = if (allowRichEnrichment) {
@@ -2450,7 +2502,7 @@ class CaptureOrchestrator(
             existing.tags
         }
         val finalCategoryId = if (allowRichEnrichment) {
-            existing.categoryId ?: incomingDraft.categoryId
+            deduplicator.chooseBetterCategoryId(existing, existingLog, incomingDraft.categoryId, categoriesById)
         } else {
             existing.categoryId
         }
@@ -2488,7 +2540,7 @@ class CaptureOrchestrator(
             sourceType = existing.sourceType,
             rawEventId = existing.rawEventId,
             status = existing.status
-        )
+        ).preserveDetailsOf(existing)
         return ledgerService.saveTransaction(req).getOrNull()?.id ?: existing.id
     }
 
@@ -2516,7 +2568,8 @@ class CaptureOrchestrator(
 
     private suspend fun applyHistoricalMerchantCategoryMemory(
         draft: ParsedBillDraft,
-        categoriesById: Map<Long, CategoryEntity>
+        categoriesById: Map<Long, CategoryEntity>,
+        activeLedgerId: Long
     ): ParsedBillDraft {
         val currentCategoryName = draft.categoryId?.let { categoriesById[it]?.name?.trim() }
             ?: draft.categoryName.trim()
@@ -2530,19 +2583,27 @@ class CaptureOrchestrator(
             return draft
         }
 
-        val rememberedCategory = transactionDao.getAll()
+        // “全部账本”下，新交易写入首个可用账本，商户记忆也限定在同一账本。
+        val ledgers = ledgerService.observeLedgers().first()
+        val ledgerId = ledgers.firstOrNull { it.id == activeLedgerId && !it.archived }?.id
+            ?: ledgers.firstOrNull { !it.archived }?.id
+            ?: ledgers.firstOrNull()?.id
+            ?: activeLedgerId.takeIf { it > 0 } ?: 1L
+        val recent = transactionDao.getRecentConfirmed(ledgerId, draft.timestamp, HISTORY_CATEGORY_SCAN_LIMIT)
             .asSequence()
-            .take(HISTORY_CATEGORY_SCAN_LIMIT)
             .mapNotNull { tx ->
-                if (tx.status != TransactionStatus.CONFIRMED) return@mapNotNull null
                 if (tx.type != draft.type) return@mapNotNull null
                 val catId = tx.categoryId ?: return@mapNotNull null
                 val cat = categoriesById[catId] ?: return@mapNotNull null
-                if (cat.name.trim() in FALLBACK_CATEGORY_NAMES) return@mapNotNull null
+                if (cat.type != draft.type || cat.name.trim() in FALLBACK_CATEGORY_NAMES) return@mapNotNull null
                 if (normalizeMerchantForMatch(tx.merchant) != normMerchant) return@mapNotNull null
                 cat
             }
-            .firstOrNull()
+            .take(5)
+            .toList()
+        // 只继承近期多数选择。商户有多种用途且票数相当时交给用户确认。
+        val rememberedCategory = recent.groupingBy { it }.eachCount().entries
+            .firstOrNull { it.value > recent.size / 2 }?.key
             ?: return draft
 
         return draft.copy(
@@ -2552,7 +2613,9 @@ class CaptureOrchestrator(
     }
 
     private fun isGenericMerchantForMemory(normMerchant: String): Boolean {
-        if (normMerchant in GENERIC_MERCHANT_MEMORY_EXCLUSIONS) return true
+        if (normMerchant in GENERIC_MERCHANT_MEMORY_EXCLUSIONS ||
+            isBankIssuerShellMerchant(normMerchant) || CaptureDeduplicator.isGenericPlatformMerchant(normMerchant)
+        ) return true
         return normMerchant.endsWith("平台商户") ||
             normMerchant.contains("信息技术有限公司") ||
             normMerchant.contains("网络有限公司") ||
@@ -2760,6 +2823,7 @@ class CaptureOrchestrator(
         private const val ORDER_DEDUP_SCAN_LIMIT = 500
         private const val ORDER_DEDUP_TX_SCAN_LIMIT = 1000
         private const val ORDER_DEDUP_TX_MIN_LENGTH = 6
+        private val ORDER_NO_TOKEN = Regex("[A-Za-z0-9_-]+")
         private const val ORDER_EXPLICIT_TIME_DEDUP_WINDOW_MILLIS = 1_800_000L
         private const val ORDER_TIMELESS_LOOKBACK_MILLIS = 30L * 86_400_000L
         private const val ORDER_TIMELESS_ENRICH_WINDOW_MILLIS = 86_400_000L

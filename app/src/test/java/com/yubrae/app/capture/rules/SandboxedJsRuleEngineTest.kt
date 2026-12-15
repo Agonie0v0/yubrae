@@ -236,6 +236,8 @@ class SandboxedJsRuleEngineTest {
         val pocketDraft = engine.parseIncoming(pocketNotice, aliases, accounts, categories)
         assertNotNull(pocketDraft)
         assertEquals(TransactionType.TRANSFER, pocketDraft!!.type)
+        assertNull(pocketDraft.categoryId)
+        assertEquals("", pocketDraft.categoryName)
         assertEquals(MoneyAmount.parseToMicros("50.00"), pocketDraft.origAmountMicros)
         assertEquals(accounts.first { it.name == "支付宝" }.id, pocketDraft.accountId)
         assertEquals(accounts.first { it.name == "支付宝小荷包" }.id, pocketDraft.toAccountId)
@@ -369,6 +371,12 @@ class SandboxedJsRuleEngineTest {
         val draft = engine.parseIncoming(smsForCategoryFallback, aliases, accounts, categories, enableCategoryJs = true)
         assertNotNull(draft)
         assertEquals("三餐外食", draft!!.categoryName)
+
+        // 仅有同名的收入分类时，支出短信不应借用其 ID。
+        val wrongType = listOf(CategoryEntity(id = 91, type = TransactionType.INCOME, name = "三餐外食"))
+        val unclassified = requireNotNull(engine.parseIncoming(smsForCategoryFallback, aliases, accounts, wrongType))
+        assertNull(unclassified.categoryId)
+        assertEquals("", unclassified.categoryName)
     }
 
     @Test

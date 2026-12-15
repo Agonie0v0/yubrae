@@ -10,6 +10,8 @@ import com.yubrae.app.data.db.CategoryEntity
 import com.yubrae.app.data.db.RawCaptureLogEntity
 import com.yubrae.app.data.db.TagTextCodec
 import com.yubrae.app.data.db.TransactionEntity
+import com.yubrae.app.data.db.TransactionStatus
+import com.yubrae.app.data.db.TransactionType
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -279,6 +281,18 @@ data class DedupMatch(
     val existingTransaction: TransactionEntity,
     val mergedRequest: RecordTransactionRequest,
     val reason: String
+)
+
+/** 自动补全只能更新识别字段。其余字段若走 RecordTransactionRequest 缺省值，会抹掉已保存的编辑。 */
+internal fun RecordTransactionRequest.preserveDetailsOf(tx: TransactionEntity): RecordTransactionRequest = copy(
+    ledgerId = tx.ledgerId,
+    excludeFromStats = tx.excludeFromStats,
+    excludeFromBudget = tx.excludeFromBudget,
+    refundOfTxId = tx.refundOfTxId,
+    attachmentPaths = tx.attachmentPaths,
+    reimbursedTxId = tx.reimbursedTxId,
+    discountAmountMicros = tx.discountAmountMicros,
+    feeAmountMicros = tx.feeAmountMicros
 )
 
 /**
@@ -688,7 +702,7 @@ class CaptureDeduplicator(
             existing = existing,
             existingLog = existingLog,
             incomingDraft = incomingDraft,
-            incomingChannel = existing.sourceType,
+            incomingChannel = incomingChannel,
             incomingSourcePackage = incomingSourcePackage
         )
 
@@ -759,23 +773,9 @@ class CaptureDeduplicator(
         // 融合商户：优先保留明确、非泛化的商户名
         val finalMerchant = chooseBetterMerchant(existing.merchant, incomingDraft.merchant)
 
-        // 融合分类：支付成功页重复刷新时绝不用广告误判分类覆盖原有效分类；跨渠道融合则择优升级
-        val finalCategoryId = if (isPaySuccessRefresh) {
-            val existingCategoryName = existing.categoryId?.let { categoriesById[it]?.name?.trim() }
-            when {
-                existing.categoryId == null -> incomingDraft.categoryId
-                existingCategoryName in FALLBACK_CATCHALL_CATEGORY_NAMES &&
-                    incomingDraft.categoryId != null &&
-                    categorySpecificityTier(categoriesById[incomingDraft.categoryId]) > 0 -> incomingDraft.categoryId
-                else -> existing.categoryId
-            }
-        } else {
-            chooseBetterCategoryId(
-                existingCategoryId = existing.categoryId,
-                incomingCategoryId = incomingDraft.categoryId,
-                categoriesById = categoriesById
-            )
-        }
+        val finalCategoryId = chooseBetterCategoryId(
+            existing, existingLog, incomingDraft.categoryId, categoriesById, isPaySuccessRefresh
+        )
 
         // 融合备注与标签：同包名支付成功页刷新保留原标签与原备注，绝不并入底部推广标签
         val finalNote = if (isPaySuccessRefresh && existing.note.isNotBlank()) {
@@ -815,7 +815,7 @@ class CaptureDeduplicator(
             sourceType = existing.sourceType,
             rawEventId = existing.rawEventId,
             status = existing.status
-        )
+        ).preserveDetailsOf(existing)
     }
 
     private fun merchantSpecificityTier(merchant: String): Int = when {
@@ -845,17 +845,34 @@ class CaptureDeduplicator(
         return if (b.length > a.length && !b.contains("尾号")) b else a
     }
 
-    private fun chooseBetterCategoryId(
-        existingCategoryId: Long?,
+    internal fun chooseBetterCategoryId(
+        existing: TransactionEntity,
+        existingLog: RawCaptureLogEntity?,
         incomingCategoryId: Long?,
-        categoriesById: Map<Long, CategoryEntity>
+        categoriesById: Map<Long, CategoryEntity>,
+        isPaySuccessRefresh: Boolean = false
     ): Long? {
-        if (existingCategoryId == null) return incomingCategoryId
-        if (incomingCategoryId == null || existingCategoryId == incomingCategoryId) return existingCategoryId
-
-        val existingTier = categorySpecificityTier(categoriesById[existingCategoryId])
-        val incomingTier = categorySpecificityTier(categoriesById[incomingCategoryId])
-        return if (incomingTier > existingTier) incomingCategoryId else existingCategoryId
+        if (existing.type == TransactionType.TRANSFER) return null
+        if (categoriesById.isEmpty()) return existing.categoryId ?: incomingCategoryId
+        val current = existing.categoryId?.let { categoriesById[it] }?.takeIf { it.type == existing.type }
+        val incoming = incomingCategoryId?.let { categoriesById[it] }?.takeIf { it.type == existing.type }
+        if (current == null) return incoming?.id
+        if (incoming == null || categorySpecificityTier(incoming) <= categorySpecificityTier(current)) return current.id
+        // 支付页刷新常混入广告。更详细的跨渠道账单也应尊重手动选择的一级分类。
+        if (isPaySuccessRefresh && current.name !in FALLBACK_CATCHALL_CATEGORY_NAMES) return current.id
+        if (existing.status == TransactionStatus.CONFIRMED) {
+            if (existing.sourceType == CaptureChannel.MANUAL || !current.isSystem) return current.id
+            if (existingLog != null && existingLog.id == existing.rawEventId) {
+                val initial = runCatching {
+                    DEDUP_LENIENT_JSON.parseToJsonElement(existingLog.extractedJson) as? JsonObject
+                }.getOrNull()
+                if (initial != null && "categoryId" in initial) {
+                    val originalId = (initial["categoryId"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
+                    if (originalId != current.id) return current.id
+                }
+            }
+        }
+        return incoming.id
     }
 
     private fun categorySpecificityTier(category: CategoryEntity?): Int {

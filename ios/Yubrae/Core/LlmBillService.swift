@@ -20,6 +20,10 @@ public enum SmartTextBillParser {
         guard !trimmed.isEmpty else { return true }
         let lower = trimmed.lowercased()
 
+        if firstMatch(expectedSettlementRegex, in: lower) != nil { return true }
+        if firstMatch(incompletePaymentRegex, in: lower) != nil && firstMatch(settledRefundRegex, in: lower) == nil {
+            return true
+        }
         if strongNoiseKeywords.contains(where: { lower.contains($0) }) ||
             firstMatch(otpWordRegex, in: lower) != nil {
             return true
@@ -79,7 +83,10 @@ public enum SmartTextBillParser {
         let withoutUrls = replaceRegex(urlRegex, in: cleanText, withTemplate: " ")
         let withoutBoilerplate = replaceRegex(smsBoilerplateTailRegex, in: withoutUrls, withTemplate: " ")
         let withoutBalance = stripBalanceClauses(withoutBoilerplate)
-        let segments = splitClauses(withoutBalance)
+        // 退款通知常同时列出原消费金额与本次实退金额。只有带原单线索的单笔退款才合并解析。
+        let isRefundNotice = firstMatch(originalOrderRegex, in: withoutBalance) != nil &&
+            allMatches(settledRefundRegex, in: withoutBalance).count == 1
+        let segments = isRefundNotice ? [withoutBalance] : splitClauses(withoutBalance)
         guard !segments.isEmpty else { return [] }
 
         var results: [ParsedBillDraft] = []
@@ -237,10 +244,14 @@ public enum SmartTextBillParser {
         let pool = categories.filter { $0.type.caseInsensitiveCompare(type) == .orderedSame }
         guard !pool.isEmpty else { return nil }
         let rules = type == TransactionType.INCOME ? incomeCategoryRules : expenseCategoryRules
-        let haystack = "\(merchant) \(fullText)".lowercased()
+        let rawText = "\(merchant) \(fullText)".lowercased()
+        let haystack = replaceRegex(categoryNoiseRegex, in: rawText, withTemplate: " ")
 
         for rule in rules {
-            if rule.keywords.contains(where: { haystack.contains($0) }) {
+            if rule.keywords.contains(where: { word in
+                if let regex = shortKeywordRegexes[word] { return firstMatch(regex, in: haystack) != nil }
+                return haystack.contains(word)
+            }) {
                 if let matched = PresetCatalog.bestMatch(rule.candidates, in: pool) {
                     return matched
                 }
@@ -278,25 +289,22 @@ public enum SmartTextBillParser {
         let title = normalizedClause.replacingOccurrences(of: amountMatch.matchedToken, with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let presetType = PresetCatalog.categoryType(name: title)
-        let explicitCategory = presetType.flatMap { type in
-            PresetCatalog.exactMatch(title, in: categories.filter { $0.type.caseInsensitiveCompare(type) == .orderedSame })
-        }
-        let txType = presetType ?? inferTransactionType(normalizedClause)
-        var transferFromId: Int64?
-        var transferToAccount: AccountDto?
-        if txType == TransactionType.TRANSFER,
-           let pair = extractTransferAccounts(normalizedClause, accounts: accounts, aliases: aliases, currency: amountMatch.currency) {
-            transferFromId = pair.fromAccountId
-            transferToAccount = pair.toAccount
-        }
+        let pool = presetType.map { type in categories.filter { $0.type == type } } ?? categories
+        let explicitCategory = PresetCatalog.exactMatch(title, in: pool)
+        let txType = explicitCategory?.type ?? presetType ?? inferTransactionType(normalizedClause)
+        let transfer = txType == TransactionType.TRANSFER
+            ? extractTransferAccounts(title, accounts: accounts, aliases: aliases, currency: amountMatch.currency)
+            : nil
+        let transferToAccount = transfer?.toAccount
 
         let accountHint = extractCardLast4(normalizedClause)
-        let resolvedAccountId = transferFromId ?? resolveAccountId(
+        let resolvedAccountId = transfer != nil ? transfer?.fromAccountId : resolveAccountId(
             clause: normalizedClause,
             accountHint: accountHint,
             currency: amountMatch.currency,
             aliases: aliases,
-            accounts: accounts
+            accounts: accounts,
+            allowFallback: txType != TransactionType.TRANSFER
         )
         let effectiveHint = transferToAccount.map { "->\($0.name)" } ?? accountHint
 
@@ -430,6 +438,19 @@ public enum SmartTextBillParser {
         options: .caseInsensitive
     )
     private static let bareNumberRegex = try! NSRegularExpression(pattern: #"[0-9]+(?:,[0-9]{3})*(?:\.[0-9]{1,2})?"#)
+    private static let expectedSettlementRegex = try! NSRegularExpression(
+        pattern: #"(?:预计|预估|等待|尚未|稍后|将于)[^，,。；;\n]{0,20}(?:到账|入账|退回)"#
+    )
+    private static let incompletePaymentRegex = try! NSRegularExpression(
+        pattern: #"(?:支付|付款|扣款|交易|转账|退款|还款)(?:已)?(?:失败|取消|关闭|未完成|处理中)|等待(?:买家)?付款|待支付|待付款|未支付|订单已取消|退款申请|申请退款|退款审核中"#
+    )
+    private static let originalOrderRegex = try! NSRegularExpression(
+        pattern: #"原(?:订单|交易|支付|消费|付款|价|单)|订单金额|实付金额|【[^】]+银行】"#
+    )
+    private static let settledRefundRegex = try! NSRegularExpression(
+        pattern: #"(?:退款(?:已)?(?:成功|到账|入账)|已退款|已退回|消费退款)\s*(?:金额)?\s*[:：]?\s*[+＋]?"# + currencyAmountRegex.pattern,
+        options: .caseInsensitive
+    )
     private static let receiptLabeledAmountRegex = try! NSRegularExpression(
         pattern: #"(?:实付金额|实付款|实付合计|实付|应付金额|支付金额|付款金额|消费金额|扣款金额|转账金额|收款金额|总计|合计|总额|金额|total|subtotal|amount)\s*[：:=]?\s*([-+＋－])?\s*(US\$|HK\$|NT\$|S\$|A\$|C\$|JP¥|USD|EUR|GBP|HKD|JPY|SGD|AUD|CAD|CHF|TWD|KRW|CNY|RMB|人民币|美元|美金|欧元|英镑|港币|港元|日元|新元|新加坡元|澳元|加元|瑞郎|新台币|韩元|\$|€|£|¥|￥|₩)?\s*([-+＋－])?\s*([0-9]+(?:,[0-9]{3})*(?:\.[0-9]{1,2})?)\s*(元|美元|美金|欧元|英镑|港币|港元|日元|新元|新加坡元|澳元|加元|瑞郎|新台币|韩元|USD|EUR|GBP|HKD|JPY|SGD|AUD|CAD|CHF|TWD|KRW|CNY|RMB)?"#,
         options: .caseInsensitive
@@ -455,7 +476,9 @@ public enum SmartTextBillParser {
         try! NSRegularExpression(pattern: #"(?:向|给)\s*([^\s,，。;；()（）]{1,32}?)\s*(?:付款|支付|转账)"#),
         try! NSRegularExpression(pattern: #"(?:在)\s*([^\s,，。;；]{1,32}?)\s*(?:消费|刷卡|购买|下单)"#)
     ]
-    private static let transferFromToRegex = try! NSRegularExpression(pattern: #"从\s*([^\s,，。;；]+?)\s*转(?:到|入|给)\s*([^\s,，。;；0-9]+)"#)
+    private static let transferFromToRegex = try! NSRegularExpression(pattern: #"(?:从\s*)?([^\s,，。;；]+?)\s*转(?:账)?(?:到|入|给)\s*([^\s,，。;；]+)"#)
+    private static let transferTargetRegex = try! NSRegularExpression(pattern: #"^()转(?:账)?(?:到|给)\s*([^\s,，。;；]+)"#)
+    private static let repayCreditCardRegex = try! NSRegularExpression(pattern: #"(.*?)还\s*(信用卡)"#)
     private static let transferPersonRegex = try! NSRegularExpression(pattern: #"(?:转账给|转给)\s*([^\s,，。;；0-9¥￥$€£]{1,20})"#)
     private static let relativeDateRegex = try! NSRegularExpression(pattern: #"(?:大前天|前天|前日|前晚|昨天|昨日|昨晚|昨夜|今天|今日|今晚|今早|刚刚|刚才)"#)
     private static let timePeriodRegex = try! NSRegularExpression(pattern: #"(?:凌晨|早上|早晨|清晨|上午|中午|下午|傍晚|晚上|夜里)"#)
@@ -625,11 +648,23 @@ public enum SmartTextBillParser {
     ]
     private static let strongTransferPhrases = ["转账给", "转给", "转到", "还信用卡", "还花呗", "还白条", "还款"]
 
+    private static let categoryNoiseRegex = try! NSRegularExpression(
+        pattern: #"(?:收货|配送|收件|寄送|送货|联系|送达)地址[:：]?\s*[^\n;；。·]*|(?:地铁|公交车?|高铁|动车|火车|轻轨|铁路)(?=玩具|模型|积木|拼图|绘本|贴纸|摆件|手办|挂件|周边|同款)|(?:酒店|宾馆|民宿|旅馆)(?=同款|风|专用|用品|拖鞋|洗漱|毛巾|浴巾|枕头|床单|四件套|一次性|模型|玩具)|手机(?:银行|钱包)|会员(?:商店|超市|专属|折扣|优惠|积分|价)"#
+    )
+    private static let shortKeywordRegexes = Dictionary(uniqueKeysWithValues: ["aws", "bus", "etc", "psn", "kfc"].map { word in
+        (word, try! NSRegularExpression(pattern: #"(?<![a-z])\#(word)(?![a-z])"#))
+    })
+
     private static let expenseCategoryRules: [(keywords: [String], candidates: [String])] = [
+        (["手机充值", "充话费", "话费充值"], ["话费宽带", "居家缴费"]),
+        (["手机壳", "手机套", "手机膜", "充电线", "充电器", "数据线", "保护膜", "耳机", "键盘", "鼠标", "airpods"], ["数码配件", "数码家电"]),
+        (["抽纸", "纸巾", "牙膏", "牙刷", "毛巾", "浴巾", "洗衣液"], ["家居日用", "日用购物"]),
+        (["玩具", "积木", "童装", "童鞋"], ["童装玩具", "亲子育儿"]),
+        (["医保缴费", "医疗保险", "居民医保"], ["医疗保险", "医疗健康"]),
         (["美团外卖", "饿了么", "拉扎斯", "外卖", "点餐", "uber eats", "doordash"], ["外卖", "餐饮美食"]),
         (["星巴克", "starbucks", "瑞幸", "luckin", "库迪", "喜茶", "奈雪", "霸王茶姬", "蜜雪冰城", "咖啡", "奶茶", "果茶"], ["咖啡茶饮", "餐饮美食"]),
         (["零食", "蛋糕", "面包", "烘焙", "甜品", "冰淇淋"], ["零食甜品", "餐饮美食"]),
-        (["盒马", "叮咚买菜", "山姆", "水果", "海鲜", "生鲜"], ["水果生鲜", "餐饮美食"]),
+        (["盒马", "叮咚买菜", "水果", "海鲜", "生鲜"], ["水果生鲜", "餐饮美食"]),
         (["火锅", "海底捞", "烧烤", "烤肉", "酒吧", "聚餐"], ["聚餐请客", "餐饮美食"]),
         (["买菜", "菜市场", "蔬菜", "猪肉", "牛肉", "鸡蛋"], ["买菜做饭", "餐饮美食"]),
         (["早饭", "早餐", "午饭", "午餐", "晚饭", "晚餐", "夜宵", "吃饭", "肯德基", "kfc", "麦当劳", "拉面", "面馆", "食堂", "快餐", "便当", "餐饮", "饭店", "大众点评"], ["三餐外食", "餐饮美食"]),
@@ -643,7 +678,7 @@ public enum SmartTextBillParser {
         (["openai", "chatgpt", "claude", "gemini", "cursor", "icloud", "aws", "cloudflare", "阿里云", "腾讯云", "云服务", "网盘"], ["AI云服务", "数字服务"]),
         (["影音会员", "影音音乐", "spotify", "netflix", "youtube", "bilibili", "b站", "爱奇艺", "腾讯视频", "网易云", "qq音乐", "apple music"], ["影音会员", "数字服务"]),
         (["steam", "switch", "psn", "原神", "王者荣耀", "游戏充值"], ["游戏充值", "数字订阅"]),
-        (["app store", "apple", "github", "notion", "会员", "订阅", "subscription"], ["软件会员", "数字订阅"]),
+        (["app store", "github", "notion", "会员", "订阅", "subscription"], ["软件会员", "数字订阅"]),
         (["机票", "船票", "航空", "航班", "flight"], ["机票船票", "交通出行", "旅行住宿"]),
         (["门票", "景区", "景点"], ["景点门票", "旅行住宿"]),
         (["酒店", "宾馆", "民宿", "亚朵", "全季", "华住", "汉庭", "如家", "希尔顿", "万豪", "携程", "飞猪", "去哪儿", "airbnb", "hotel"], ["酒店民宿", "差旅住宿"]),
@@ -659,14 +694,16 @@ public enum SmartTextBillParser {
         (["课程", "网课", "培训", "学费"], ["课程培训", "学习办公"]),
         (["电影", "影院", "演唱会", "猫眼", "大麦"], ["电影演出", "休闲娱乐"]),
         (["健身", "瑜伽", "游泳", "羽毛球", "运动"], ["运动健身", "休闲娱乐"]),
-        (["iphone", "ipad", "macbook", "手机", "电脑", "耳机", "airpods", "键盘", "鼠标", "数码"], ["手机电脑", "数码家电"]),
-        (["优衣库", "uniqlo", "nike", "衣服", "外套", "裤子", "鞋", "服饰", "理发", "护肤", "化妆品"], ["服饰鞋包", "服饰美容"]),
+        (["iphone", "ipad", "macbook", "手机", "电脑", "数码"], ["手机电脑", "数码家电"]),
+        (["理发", "美发", "美甲"], ["理发美甲", "服饰美妆"]),
+        (["护肤", "化妆品", "防晒"], ["美妆护肤", "服饰美妆"]),
+        (["优衣库", "uniqlo", "nike", "衣服", "外套", "裤子", "鞋", "服饰"], ["服饰鞋包", "服饰美妆"]),
         (["猫粮", "狗粮", "猫砂", "宠物"], ["宠物口粮", "宠物生活"]),
         (["送礼", "礼物", "礼品", "鲜花"], ["赠送礼物", "社交人情"]),
         (["红包", "礼金", "份子钱", "请客", "约会"], ["红包礼金", "社交人情"]),
         (["顺丰", "快递", "邮费"], ["快递邮寄", "日用购物"]),
-        (["家居", "日用品", "日用百货", "纸巾", "牙膏", "牙刷", "收纳"], ["家居日用", "日用购物"]),
-        (["便利店", "7-11", "全家", "罗森", "沃尔玛", "永辉", "超市", "买水", "饮料"], ["超市便利", "日用购物"]),
+        (["家居", "日用品", "日用百货", "收纳"], ["家居日用", "日用购物"]),
+        (["便利店", "7-11", "全家", "罗森", "lawson", "山姆", "沃尔玛", "永辉", "超市", "买水", "饮料"], ["超市购物", "日用购物"]),
         (["淘宝", "天猫", "闲鱼", "京东", "拼多多", "抖音商城", "小红书", "得物", "唯品会", "amazon", "网购", "购物"], ["网购百货", "日用购物"])
     ]
 
@@ -1015,10 +1052,20 @@ public enum SmartTextBillParser {
         return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private static func settledRefundAmount(_ text: String) -> (amountMicros: Int64, currency: String, matchedToken: String)? {
+        guard let match = firstMatch(settledRefundRegex, in: text),
+              let number = groupString(match, at: 2, in: text),
+              let amount = MoneyAmount.parseToMicros(number), amount > 0 else { return nil }
+        let token = groupString(match, at: 1, in: text) ?? groupString(match, at: 3, in: text)
+        let currency = token.map(normalizeCurrencyToken) ?? CurrencyCatalog.detectCurrency(from: text)
+        return (amount, currency, number)
+    }
+
     private static func extractAmountAndCurrency(
         strippedText: String,
         originalText: String
     ) -> (amountMicros: Int64, currency: String, matchedToken: String)? {
+        if let refund = settledRefundAmount(strippedText) { return refund }
         // 1. 优先匹配显式带币种前缀或后缀的金额
         for match in allMatches(currencyAmountRegex, in: strippedText) {
             let prefixCur = groupString(match, at: 1, in: strippedText) ?? ""
@@ -1072,6 +1119,7 @@ public enum SmartTextBillParser {
 
     private static func inferTransactionType(_ text: String) -> String {
         let lower = text.lowercased()
+        if firstMatch(settledRefundRegex, in: text) != nil { return TransactionType.INCOME }
         if strongIncomePhrases.contains(where: { lower.contains($0) }) {
             return TransactionType.INCOME
         }
@@ -1094,21 +1142,23 @@ public enum SmartTextBillParser {
         aliases: [AccountAliasDto],
         currency: String
     ) -> (fromAccountId: Int64?, toAccount: AccountDto?)? {
-        guard let match = firstMatch(transferFromToRegex, in: clause),
+        guard let match = firstMatch(transferFromToRegex, in: clause) ?? firstMatch(repayCreditCardRegex, in: clause)
+                ?? firstMatch(transferTargetRegex, in: clause),
               let fromPart = groupString(match, at: 1, in: clause)?.trimmingCharacters(in: .whitespacesAndNewlines),
               let toPart = groupString(match, at: 2, in: clause)?.trimmingCharacters(in: .whitespacesAndNewlines) else {
             return nil
         }
-        let fromId = resolveAccountId(
-            clause: fromPart,
-            accountHint: extractCardLast4(fromPart),
-            currency: currency,
-            aliases: aliases,
-            accounts: accounts
-        )
-        let toAcc = findDirectAccountMatch(text: toPart, accounts: accounts)
-            ?? accounts.first { $0.id != fromId && matchesCommonAccountKeyword(text: toPart, account: $0) }
-        return (fromId, toAcc)
+        func matchSide(_ text: String) -> Int64? {
+            guard !text.isEmpty else { return nil }
+            return resolveAccountId(
+                clause: text, accountHint: extractCardLast4(text), currency: currency,
+                aliases: aliases, accounts: accounts, allowFallback: false
+            )
+        }
+        let fromId = matchSide(fromPart)
+        let toId = matchSide(toPart)
+        if toId == nil && fromPart.isEmpty && clause.contains("给") { return nil }
+        return (fromId, accounts.first { $0.id == toId && $0.id != fromId })
     }
 
     public static func extractCardLast4(_ text: String) -> String {
@@ -1124,7 +1174,8 @@ public enum SmartTextBillParser {
         accountHint: String,
         currency: String,
         aliases: [AccountAliasDto],
-        accounts: [AccountDto]
+        accounts: [AccountDto],
+        allowFallback: Bool = true
     ) -> Int64? {
         guard !accounts.isEmpty else { return nil }
         if let direct = findDirectAccountMatch(text: clause, accounts: accounts) {
@@ -1169,9 +1220,9 @@ public enum SmartTextBillParser {
             }
         }
 
-        if let common = accounts.first(where: { matchesCommonAccountKeyword(text: clause, account: $0) }) {
-            return common.id
-        }
+        let common = accounts.filter { matchesCommonAccountKeyword(text: clause, account: $0) }
+        if !common.isEmpty && (allowFallback || common.count == 1) { return common.first?.id }
+        guard allowFallback else { return nil }
 
         let upperCur = CurrencyCatalog.normalizeAlias(currency)
         let sameCur = accounts.filter { $0.currencyCode.uppercased() == upperCur }
@@ -1234,7 +1285,7 @@ public enum SmartTextBillParser {
             return inferred
         }
         let pool = categories.filter { $0.type.caseInsensitiveCompare(type) == .orderedSame }
-        return PresetCatalog.bestMatch([defaultName], in: pool) ?? pool.first
+        return PresetCatalog.exactMatch(defaultName, in: pool)
     }
 
     private static func extractCleanMerchant(
@@ -1421,7 +1472,7 @@ public enum SmartTextBillParser {
         categoryName: String,
         shoppingPlatformTag: String?
     ) -> Bool {
-        if categoryName == "高铁火车" { return false }
+        if categoryName == "高铁火车" || categoryName == "停车路费" || categoryName == "停车过路" { return false }
 
         let rawCombined = "\(merchant) \(fullText)"
         let rawLower = rawCombined.lowercased()
@@ -1509,6 +1560,9 @@ public enum SmartTextBillParser {
         sanitizedText: String,
         originalText: String
     ) -> (amountMicros: Int64, currency: String, hasExplicitCue: Bool, isPositiveSigned: Bool)? {
+        if let refund = settledRefundAmount(sanitizedText) {
+            return (refund.amountMicros, refund.currency, true, true)
+        }
         // 1. 优先提取显式“实付/合计/总计/支付金额”标签后的金额（取最后一次出现，避开明细项）
         let labeledMatches = allMatches(receiptLabeledAmountRegex, in: sanitizedText)
         for match in labeledMatches.reversed() {
@@ -1719,7 +1773,7 @@ public final class LlmBillService: Sendable {
         nowMillis: Int64 = currentEpochMillis()
     ) async -> [ParsedBillDraft] {
         let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty else { return [] }
+        guard !cleaned.isEmpty, !SmartTextBillParser.isNoise(cleaned) else { return [] }
 
         if settings.llmEnabled && Self.hasUsableLlmConfig(settings) {
             if let aiDrafts = try? await parseNaturalLanguageBatch(
@@ -2183,25 +2237,40 @@ public final class LlmBillService: Sendable {
             accountHint: accountHint,
             currency: origCurrency,
             aliases: aliases,
-            accounts: accountPool
+            accounts: accountPool,
+            allowFallback: type != TransactionType.TRANSFER
         )
+        let toAccountId: Int64?
+        if type == TransactionType.TRANSFER {
+            toAccountId = resolveAccountId(
+                requestedId: int64Value(obj["toAccountId"]),
+                requestedName: (stringValue(obj["toAccountName"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+                accountHint: (stringValue(obj["toAccountHint"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+                currency: origCurrency, aliases: aliases, accounts: accountPool, allowFallback: false
+            )
+        } else {
+            toAccountId = nil
+        }
 
+        let merchant = (stringValue(obj["merchant"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let note = (stringValue(obj["note"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let categoryPool = categories.filter { $0.type.caseInsensitiveCompare(type) == .orderedSame }
         let requestedCatId = int64Value(obj["categoryId"])
         let requestedCatName = (stringValue(obj["categoryName"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedCategory: CategoryDto?
-        if type == TransactionType.TRANSFER && requestedCatId == nil && requestedCatName.isEmpty {
+        if type == TransactionType.TRANSFER {
             resolvedCategory = nil
         } else {
             resolvedCategory = resolveCategory(
                 requestedId: requestedCatId,
                 requestedName: requestedCatName,
+                type: type,
+                merchant: merchant,
+                note: note,
                 categories: categoryPool
             )
         }
 
-        let merchant = (stringValue(obj["merchant"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let note = (stringValue(obj["note"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let confidence = min(1.0, max(0.0, doubleValue(obj["confidence"]) ?? 0.85))
         let dateStr = (stringValue(obj["date"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let finalTimestamp = dateStr.isEmpty
@@ -2209,7 +2278,7 @@ public final class LlmBillService: Sendable {
             : (parseOptionalDateMillis(dateStr, fallbackMillis: defaultTimestamp) ?? defaultTimestamp)
 
         let llmTags = parseTagsField(obj["tags"] ?? obj["tag"])
-        let resolvedCategoryName = resolvedCategory?.name ?? requestedCatName
+        let resolvedCategoryName = resolvedCategory?.name ?? ""
         let autoTags = SmartTextBillParser.inferAutoTags(
             text: "\(merchant) \(note)",
             merchant: merchant,
@@ -2223,6 +2292,7 @@ public final class LlmBillService: Sendable {
             origAmountMicros: origAmountMicros,
             origCurrency: origCurrency,
             accountId: resolvedAccountId,
+            toAccountId: toAccountId == resolvedAccountId ? nil : toAccountId,
             accountHint: accountHint,
             categoryId: resolvedCategory?.id,
             categoryName: resolvedCategoryName,
@@ -2258,7 +2328,8 @@ public final class LlmBillService: Sendable {
         accountHint: String,
         currency: String,
         aliases: [AccountAliasDto],
-        accounts: [AccountDto]
+        accounts: [AccountDto],
+        allowFallback: Bool
     ) -> Int64? {
         guard !accounts.isEmpty else { return nil }
         if let id = requestedId, accounts.contains(where: { $0.id == id }) { return id }
@@ -2321,6 +2392,7 @@ public final class LlmBillService: Sendable {
             }
         }
 
+        guard allowFallback else { return nil }
         if let byCurrency = accounts.first(where: { $0.currencyCode.caseInsensitiveCompare(currency) == .orderedSame }) { return byCurrency.id }
         return accounts.first?.id
     }
@@ -2328,12 +2400,27 @@ public final class LlmBillService: Sendable {
     private static func resolveCategory(
         requestedId: Int64?,
         requestedName: String,
+        type: String,
+        merchant: String,
+        note: String,
         categories: [CategoryDto]
     ) -> CategoryDto? {
         guard !categories.isEmpty else { return nil }
-        if let id = requestedId, let found = categories.first(where: { $0.id == id }) { return found }
-        guard !requestedName.isEmpty else { return categories.first }
-        return PresetCatalog.bestMatch([requestedName], in: categories) ?? categories.first
+        let fallback = type == TransactionType.INCOME ? "其他收入" : "其他支出"
+        let byName = PresetCatalog.exactMatch(requestedName, in: categories)
+        let selected = categories.first { $0.id == requestedId } ?? byName
+        if let selected, selected.name != fallback {
+            if selected.parentId == nil && selected.isSystem {
+                if let byName, byName.parentId == selected.id { return byName }
+                if let child = SmartTextBillParser.inferCategory(
+                    type: type, merchant: merchant, fullText: note, categories: categories
+                ), child.parentId == selected.id { return child }
+            }
+            return selected
+        }
+        return SmartTextBillParser.inferCategory(type: type, merchant: merchant, fullText: note, categories: categories)
+            ?? PresetCatalog.bestMatch([requestedName], in: categories)
+            ?? PresetCatalog.exactMatch(fallback, in: categories)
     }
 
     private static func stripCodeFence(_ raw: String) -> String {
@@ -2406,7 +2493,7 @@ public final class LlmBillService: Sendable {
             "- id=\($0.id), name=\"\($0.name)\", currency=\($0.currencyCode), group=\($0.groupType)"
         }.joined(separator: "\n")
         let catList = categories.map {
-            "- id=\($0.id), name=\"\($0.name)\", type=\($0.type)"
+            "- id=\($0.id), name=\"\(PresetCatalog.path(for: $0, in: categories))\", type=\($0.type)"
         }.joined(separator: "\n")
         let aliasList = aliases
             .filter { $0.enabled && accById[$0.accountId] != nil }
@@ -2443,8 +2530,9 @@ public final class LlmBillService: Sendable {
             "amount": "纯数字金额字符串如 28.50",
             "currency": "ISO 4217 币种代码如 CNY, USD, EUR, GBP, JPY, HKD",
             "merchant": "商户或交易对象名称",
-            "categoryName": "最匹配的分类名称",
-            "accountName": "最匹配的账户名称",
+            "categoryName": "同方向的完整分类路径，优先使用二级分类，转账留空",
+            "accountName": "账户名称，转账时填明确的转出账户，未知留空",
+            "toAccountName": "转账时的转入账户，未知或非转账留空",
             "accountHint": "可选银行卡尾号4位数字如6688，无则空字符串",
             "note": "简短中文备注",
             "tags": ["可选标签如 淘宝, 京东, 美团, 饿了么, 抖音, 小红书, 得物, 唯品会, 盒马, 山姆, 通勤, 差旅, 线下, 跨境, 刚需；严禁使用已废弃标签 外卖/网购/定期订阅，无则空数组"],
@@ -2452,6 +2540,7 @@ public final class LlmBillService: Sendable {
           }
         ]
         其中 timestampOffsetDays 为相对今天的天数偏移：今天=0，昨天/昨晚=-1，前天=-2。若整段文本不包含任何有效记账金额，返回 []。
+        已到账的退款只记录本次实际退回的收入，跳过原消费金额、待支付、失败和预计到账信息。
 
         可用账户列表:
         \(accountsDesc)\(aliasSection)
@@ -2492,10 +2581,11 @@ public final class LlmBillService: Sendable {
              "amount": "实付总金额纯数字字符串如 45.50",
              "currency": "ISO 4217 币种代码如 CNY, USD, EUR, GBP, JPY, HKD",
              "accountId": 匹配的账户id或null,
-             "accountName": "匹配的账户名称",
+             "accountName": "账户名称，转账时填转出账户，未知留空",
+             "toAccountName": "转账时的转入账户，未知或非转账留空",
              "accountHint": "图片中银行卡尾号4位数字如6688，无则空字符串",
              "categoryId": 匹配的分类id或null,
-             "categoryName": "最匹配的分类名称",
+             "categoryName": "同方向的完整分类路径，优先使用二级分类，转账留空",
              "merchant": "商户名称",
              "note": "简短商品明细或中文备注",
              "tags": ["可选标签如 淘宝, 京东, 美团, 饿了么, 抖音, 小红书, 得物, 唯品会, 盒马, 山姆, 通勤, 差旅, 线下, 跨境；严禁使用 外卖/网购/定期订阅，无则空数组"],

@@ -78,6 +78,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.yubrae.app.capture.findExactCategoryMatch
 import com.yubrae.app.capture.rules.CloudRuleRepository
 import com.yubrae.app.capture.rules.CloudRuleStatus
 import com.yubrae.app.capture.rules.JsRuleMeta
@@ -87,9 +88,11 @@ import com.yubrae.app.data.db.AccountAliasEntity
 import com.yubrae.app.data.db.AccountEntity
 import com.yubrae.app.data.db.AliasMatchType
 import com.yubrae.app.data.db.CaptureChannel
+import com.yubrae.app.data.db.CategoryEntity
 import com.yubrae.app.data.db.ParseRuleEntity
 import com.yubrae.app.data.db.TransactionType
 import com.yubrae.app.data.prefs.AppSettings
+import com.yubrae.app.ui.components.CaptureCategoryPickerDialog
 import com.yubrae.app.ui.components.CompactHairlineDivider
 import com.yubrae.app.ui.components.CompactSwitchRow
 import com.yubrae.app.ui.components.ConfirmActionDialog
@@ -130,6 +133,7 @@ fun RulesAndAliasesScreen(
     val rules by viewModel.parseRules.collectAsStateWithLifecycle()
     val accounts by viewModel.activeAccounts.collectAsStateWithLifecycle()
     val sandboxState by viewModel.sandboxState.collectAsStateWithLifecycle()
+    val categories by viewModel.categories.collectAsStateWithLifecycle()
 
     val accountMap = remember(accounts) { accounts.associateBy { it.id } }
 
@@ -247,6 +251,7 @@ fun RulesAndAliasesScreen(
                 1 -> SandboxTestTab(
                     sandboxState = sandboxState,
                     accountMap = accountMap,
+                    categories = categories,
                     onRunTest = { title, content, pkg, allowLlm, channel ->
                         viewModel.runSandboxTest(title, content, pkg, allowLlm, channel)
                     }
@@ -308,6 +313,7 @@ fun RulesAndAliasesScreen(
     if (showCreateRule || editingRule != null) {
         RuleEditorDialog(
             existing = editingRule,
+            categories = categories,
             onSave = { rule ->
                 viewModel.saveRule(rule) {
                     showCreateRule = false
@@ -957,6 +963,7 @@ private fun resolveRuleZipDisplayName(context: Context, uri: Uri): String? {
 private fun SandboxTestTab(
     sandboxState: SandboxTestUiState,
     accountMap: Map<Long, AccountEntity>,
+    categories: List<CategoryEntity>,
     onRunTest: (title: String, content: String, sourcePackage: String, allowLlm: Boolean, channel: String) -> Unit
 ) {
     val semantic = KairoTheme.semantic
@@ -1212,8 +1219,15 @@ private fun SandboxTestTab(
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
+                        val category = categories.firstOrNull { it.id == draft.categoryId }
+                        val parent = categories.firstOrNull { it.id == category?.parentId }
+                        val path = when {
+                            draft.type == TransactionType.TRANSFER -> "转账"
+                            parent != null && category != null -> "${parent.name} / ${category.name}"
+                            else -> draft.categoryName.ifBlank { "未匹配" }
+                        }
                         Text(
-                            text = "分类：${draft.categoryName.ifBlank { "未匹配" }} · 商户：${draft.merchant.ifBlank { "-" }}",
+                            text = "分类：$path · 商户：${draft.merchant.ifBlank { "-" }}",
                             style = MaterialTheme.typography.bodySmall
                         )
                         if (draft.note.isNotBlank()) {
@@ -1456,13 +1470,18 @@ private fun AliasEditorDialog(
     YubraeDialog(
         onDismissRequest = onDismiss,
         title = if (existing == null) "新增账户指纹" else "编辑账户指纹",
+        subtitle = errorMsg,
         icon = Icons.Rounded.Fingerprint,
         confirmButton = {
             Button(
                 onClick = {
                     when {
-                        selectedAccountId == 0L -> errorMsg = "请选择目标账户"
+                        accounts.none { it.id == selectedAccountId } -> errorMsg = "请选择可用的目标账户"
                         pattern.trim().isEmpty() -> errorMsg = "请输入匹配模式"
+                        matchType == AliasMatchType.CARD_LAST4 && !pattern.trim().matches(Regex("[0-9]{4}")) ->
+                            errorMsg = "请填写银行卡末尾 4 位数字"
+                        matchType == AliasMatchType.REGEX && runCatching { Regex(pattern.trim()) }.isFailure ->
+                            errorMsg = "请输入合法的正则表达式"
                         else -> onSave(
                             AccountAliasEntity(
                                 id = existing?.id ?: 0L,
@@ -1549,7 +1568,6 @@ private fun AliasEditorDialog(
                 checked = enabled,
                 onCheckedChange = { enabled = it }
             )
-            errorMsg?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         }
     }
 }
@@ -1558,6 +1576,7 @@ private fun AliasEditorDialog(
 @Composable
 private fun RuleEditorDialog(
     existing: ParseRuleEntity?,
+    categories: List<CategoryEntity>,
     onSave: (ParseRuleEntity) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1571,21 +1590,33 @@ private fun RuleEditorDialog(
     var defaultCurrency by remember { mutableStateOf(existing?.defaultCurrency ?: "CNY") }
     var accountHintGroup by remember { mutableStateOf((existing?.accountHintGroup ?: 0).toString()) }
     var merchantGroup by remember { mutableStateOf((existing?.merchantGroup ?: 0).toString()) }
-    var defaultCategoryName by remember { mutableStateOf(existing?.defaultCategoryName ?: "其他支出") }
+    val fallbackName = if (txType == TransactionType.INCOME) "其他收入" else "其他支出"
+    val typedCategories = remember(txType, categories) { categories.filter { it.type == txType } }
+    var defaultCategoryName by remember(txType) {
+        val saved = existing?.takeIf { it.transactionType == txType }?.defaultCategoryName.orEmpty()
+        mutableStateOf(if (saved.isBlank() || saved == "其他收入" || saved == "其他支出") fallbackName else saved)
+    }
+    val selectedCategory = remember(defaultCategoryName, typedCategories) {
+        findExactCategoryMatch(defaultCategoryName, typedCategories)
+    }
+    var showCategoryPicker by remember { mutableStateOf(false) }
     var priority by remember { mutableStateOf((existing?.priority ?: 60).toString()) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     YubraeDialog(
         onDismissRequest = onDismiss,
         title = if (existing == null) "新增正则规则" else "编辑正则规则",
+        subtitle = errorMsg,
         icon = Icons.AutoMirrored.Rounded.Rule,
         confirmButton = {
             Button(
                 onClick = {
-                    val compiledOk = runCatching { Regex(regexPattern) }.isSuccess
+                    val groupError = validateCaptureGroups(regexPattern, amountGroup, currencyGroup, accountHintGroup, merchantGroup)
                     when {
                         name.trim().isEmpty() -> errorMsg = "请输入规则名称"
-                        regexPattern.isBlank() || !compiledOk -> errorMsg = "请输入合法的正则表达式"
+                        groupError != null -> errorMsg = groupError
+                        defaultCategoryName.isNotBlank() && defaultCategoryName != fallbackName && selectedCategory == null ->
+                            errorMsg = "未找到该方向的分类，请重新选择或留空自动匹配"
                         else -> onSave(
                             ParseRuleEntity(
                                 id = existing?.id ?: 0L,
@@ -1599,7 +1630,7 @@ private fun RuleEditorDialog(
                                 defaultCurrency = defaultCurrency.trim().ifEmpty { "CNY" },
                                 accountHintGroup = accountHintGroup.toIntOrNull() ?: 0,
                                 merchantGroup = merchantGroup.toIntOrNull() ?: 0,
-                                defaultCategoryName = defaultCategoryName.trim().ifEmpty { "其他支出" },
+                                defaultCategoryName = defaultCategoryName.trim().ifEmpty { fallbackName },
                                 priority = priority.toIntOrNull() ?: 60,
                                 enabled = existing?.enabled ?: true,
                                 isBuiltIn = existing?.isBuiltIn ?: false
@@ -1746,13 +1777,51 @@ private fun RuleEditorDialog(
             OutlinedTextField(
                 value = defaultCategoryName,
                 onValueChange = { defaultCategoryName = it },
-                label = { Text("默认分类名称") },
+                label = { Text("默认分类") },
+                trailingIcon = {
+                    TextButton(onClick = { showCategoryPicker = true }) { Text("选择分类") }
+                },
+                supportingText = {
+                    Text(if (existing?.isBuiltIn == true) "用于智能匹配未命中时" else "选定分类优先，留空或选「$fallbackName」时自动匹配")
+                },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 colors = kairoOutlinedTextFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
-            errorMsg?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         }
     }
+    if (showCategoryPicker) {
+        CaptureCategoryPickerDialog(
+            txType = txType,
+            categories = typedCategories,
+            selectedCategoryId = selectedCategory?.id,
+            onSelect = { category ->
+                val parent = typedCategories.firstOrNull { it.id == category.parentId }
+                defaultCategoryName = if (parent == null) category.name else "${parent.name} / ${category.name}"
+                showCategoryPicker = false
+                errorMsg = null
+            },
+            onDismiss = { showCategoryPicker = false }
+        )
+    }
+}
+
+internal fun validateCaptureGroups(
+    pattern: String,
+    amount: String,
+    currency: String,
+    account: String,
+    merchant: String
+): String? {
+    val count = runCatching { Regex(pattern).toPattern().matcher("").groupCount() }.getOrNull()
+        ?: return "请输入合法的正则表达式"
+    if (count == 0) return "请用括号捕获金额，例如 ([0-9.]+)"
+    if (amount.toIntOrNull() !in 1..count) return "金额组号应在 1 到 $count 之间"
+    for ((label, value) in listOf("币种" to currency, "卡尾号" to account, "商户" to merchant)) {
+        if (value.isNotBlank() && value.toIntOrNull() !in 0..count) {
+            return "${label}组号应在 0 到 $count 之间，0 表示不提取"
+        }
+    }
+    return null
 }

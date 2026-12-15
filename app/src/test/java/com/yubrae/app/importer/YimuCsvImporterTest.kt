@@ -1104,6 +1104,11 @@ class YimuCsvImporterTest {
         override suspend fun getByLedgerId(ledgerId: Long): List<TransactionEntity> =
             items.values.filter { it.ledgerId == ledgerId }
 
+        override suspend fun getRecentConfirmed(ledgerId: Long, through: Long, limit: Int): List<TransactionEntity> =
+            getByLedgerId(ledgerId).filter { it.status == "CONFIRMED" && it.timestamp <= through }
+                .sortedWith(compareByDescending<TransactionEntity> { it.timestamp }.thenByDescending { it.id })
+                .take(limit)
+
         override suspend fun insert(tx: TransactionEntity): Long {
             val id = if (tx.id > 0L) tx.id else nextId++
             if (id >= nextId) nextId = id + 1

@@ -287,6 +287,51 @@ class ScreenBillParserTest {
     }
 
     @Test
+    fun incompleteRefundScreensBlockFallbackWithoutSuppressingAfterSalesButtons() {
+        val detail = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "BillDetailActivity",
+            texts = listOf("账单详情", "淘宝", "¥100.00", "当前状态", "支付成功", "付款方式", "花呗")
+        )
+        for (status in listOf("退款处理中", "退款失败", "退款审核中", "退款成功 预计3个工作日到账")) {
+            val screen = detail.copy(texts = detail.texts + listOf("退款状态", status, "退款金额", "¥20.00"))
+            val result = parser.parse(screen, aliases, accounts, categories)
+            assertNull(status, result.draft)
+            assertFalse(status, result.shouldFallbackToLlm)
+            assertTrue(status, result.ignoredReason.isNotBlank())
+            assertNull(status, parser.detectCheckoutCompletionSignal(screen))
+        }
+        val pending = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "WalletRefundSuccessUI",
+            texts = listOf("退款成功", "京东商城", "¥20.00", "预计", "3个工作日到账", "完成")
+        )
+        val blocked = parser.parse(pending, aliases, accounts, categories)
+        assertNull(blocked.draft)
+        assertTrue(blocked.ignoredReason.isNotBlank())
+        assertFalse(blocked.shouldFallbackToLlm)
+        val paid = detail.copy(texts = detail.texts + listOf("申请退款", "申请售后", "退款失败怎么办？"))
+        val expense = parser.parse(paid, aliases, accounts, categories)
+        assertEquals(TransactionType.EXPENSE, expense.draft?.type)
+        assertEquals(MoneyAmount.parseToMicros("100"), expense.draft?.origAmountMicros)
+    }
+
+    @Test
+    fun settledRefundUsesItsLabeledAmountInsteadOfOriginalPayment() {
+        val screen = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "BillDetailActivity",
+            texts = listOf(
+                "账单详情", "淘宝", "¥100.00", "当前状态", "退款成功", "实付金额", "¥100.00",
+                "退款金额", "¥20.00", "退款去向", "招商银行信用卡(6688)", "退款时间", "2026-03-17 11:20:00"
+            )
+        )
+        val draft = parser.parse(screen, aliases, accounts, categories).draft
+        assertEquals(TransactionType.INCOME, draft?.type)
+        assertEquals(MoneyAmount.parseToMicros("20"), draft?.origAmountMicros)
+    }
+
+    @Test
     fun ignoresClosedFailedCancelledAndPendingPaymentScreens() {
         val closedStatuses = listOf("交易关闭", "已关闭", "支付失败", "订单已取消", "等待付款", "待支付")
         for (status in closedStatuses) {

@@ -8,6 +8,8 @@ import com.yubrae.app.data.db.DefaultSeedData
 import com.yubrae.app.data.db.TransactionType
 import com.yubrae.app.data.prefs.AppSettings
 import com.yubrae.app.testutil.TestHttpServer
+import com.yubrae.app.ui.viewmodel.smartInputError
+import com.yubrae.app.ui.viewmodel.toSmartInputRequest
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonArray
@@ -20,6 +22,8 @@ import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -197,6 +201,28 @@ class SmartInputParserTest {
         val salary = smartParser.parseLocalBatch("工资薪金 8000元", accounts, listOf(customExpense) + presets, aliases).single()
         assertEquals(TransactionType.INCOME, salary.type)
         assertEquals(presets.single { it.name == "工作薪酬" }.id, salary.categoryId)
+
+        val customIncome = CategoryEntity(
+            id = 1001, name = "摄影结算", type = TransactionType.INCOME,
+            parentId = presets.single { it.name == "兼职副业" }.id, isSystem = false
+        )
+        val custom = smartParser.parseLocalBatch("摄影结算 800元", accounts, presets + customIncome, aliases).single()
+        assertEquals(TransactionType.INCOME, custom.type)
+        assertEquals(customIncome.id, custom.categoryId)
+        val fromPath = smartParser.parseLocalBatch("兼职副业 / 摄影结算 800元", accounts, presets + customIncome, aliases).single()
+        assertEquals(customIncome.id, fromPath.categoryId)
+        assertEquals(TransactionType.INCOME, fromPath.type)
+        val request = custom.copy(toAccountId = accounts.last().id).toSmartInputRequest(accounts, 1, null)
+        assertEquals(customIncome.id, request.categoryId)
+        assertNull(request.toAccountId)
+    }
+
+    @Test
+    fun refundNoticesSkipOriginalAndUnsettledAmountsButKeepIndependentEntries() {
+        val text = "原消费100元，退款到账+20元\n退款成功88元，预计3个工作日到账\n支付失败30元\n午餐12元，打车9元"
+        val items = smartParser.parseLocalBatch(text, accounts, categories, aliases)
+        assertEquals(listOf(200_000L, 120_000L, 90_000L), items.map { it.origAmountMicros })
+        assertEquals(TransactionType.INCOME, items.first().type)
     }
 
     @Test
@@ -212,15 +238,60 @@ class SmartInputParserTest {
         assertEquals(MoneyAmount.parseToMicros("500"), fromToDraft.origAmountMicros)
         assertEquals("微信零钱", accounts.first { it.id == fromToDraft.accountId }.name)
         assertTrue(fromToDraft.accountHint.contains("支付宝"))
+        assertEquals("支付宝", fromToDraft.toAccountHint)
+        assertEquals(accounts.single { it.name == "支付宝" }.id, fromToDraft.toAccountId)
+        assertNull(fromToDraft.smartInputError(accounts))
+        val request = fromToDraft.copy(categoryId = 99L).toSmartInputRequest(accounts, 7L, null)
+        assertEquals(fromToDraft.toAccountId, request.toAccountId)
+        assertEquals(fromToDraft.accountId, request.accountId)
+        assertEquals(7L, request.ledgerId)
+        assertNull(request.categoryId)
 
         val repayDraft = smartParser.parseLocalBatch("还信用卡 3000 元", accounts, categories, aliases).single()
         assertEquals(TransactionType.TRANSFER, repayDraft.type)
         assertEquals(MoneyAmount.parseToMicros("3000"), repayDraft.origAmountMicros)
+        assertNull(repayDraft.accountId)
+        assertEquals(accounts.single { it.name == "招商信用卡6688" }.id, repayDraft.toAccountId)
 
         val receivedDraft = smartParser.parseLocalBatch("转账收到 800 元支付宝", accounts, categories, aliases).single()
         assertEquals(TransactionType.INCOME, receivedDraft.type)
         assertEquals(MoneyAmount.parseToMicros("800"), receivedDraft.origAmountMicros)
         assertEquals("支付宝", accounts.first { it.id == receivedDraft.accountId }.name)
+    }
+
+    @Test
+    fun smartTransferMatchesBothSidesIndependentlyAndBlocksUnresolvedAccounts() {
+        fun parse(text: String) = smartParser.parseLocalBatch(text, accounts, categories, aliases).single()
+
+        val wechat = accounts.single { it.name == "微信零钱" }
+        val alipay = accounts.single { it.name == "支付宝" }
+        val alias = parse("从Wise转到支付宝 120元")
+        assertEquals(accounts.single { it.currencyCode == "USD" }.id, alias.accountId)
+        assertEquals(alipay.id, alias.toAccountId)
+        val credit = parse("微信还信用卡 380元")
+        assertEquals(wechat.id, credit.accountId)
+        assertEquals(accounts.single { it.name == "招商信用卡6688" }.id, credit.toAccountId)
+
+        val unknownSource = parse("从新账户转到支付宝 99元")
+        assertNull(unknownSource.accountId)
+        assertEquals(alipay.id, unknownSource.toAccountId)
+        val targetOnly = parse("转到支付宝 100元")
+        assertNull(targetOnly.accountId)
+        assertEquals(alipay.id, targetOnly.toAccountId)
+        val giveToAlipay = parse("转账给支付宝 100元")
+        assertNull(giveToAlipay.accountId)
+        assertEquals(alipay.id, giveToAlipay.toAccountId)
+        assertNull(parse("转账给张三 200元").accountId)
+        for (invalid in listOf(
+            unknownSource, parse("支付宝转到新账户 100元"), parse("从微信转到微信 50元"),
+            alias.copy(toAccountId = alias.accountId), alias.copy(toAccountId = 9999L),
+            alias.copy(origAmountMicros = 0L)
+        )) {
+            assertNotNull(invalid.smartInputError(accounts))
+            assertThrows(IllegalArgumentException::class.java) { invalid.toSmartInputRequest(accounts, 1L, null) }
+        }
+        val archived = accounts.map { if (it.id == alipay.id) it.copy(archived = true) else it }
+        assertNotNull(alias.smartInputError(archived))
     }
 
     @Test

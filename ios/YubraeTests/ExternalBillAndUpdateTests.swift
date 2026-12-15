@@ -164,6 +164,67 @@ final class ExternalBillAndUpdateTests: XCTestCase {
         }
     }
 
+    func testCategoryPathsDisambiguateNamesAndFollowMovedPresets() throws {
+        var categories = DefaultSeedData.makeDefaultCategories()
+        let expense = TransactionType.EXPENSE
+        let shopping = try XCTUnwrap(categories.first { $0.name == "日用购物" })
+        let transport = try XCTUnwrap(categories.first { $0.name == "交通出行" })
+        categories.append(CategoryDto(id: 9_901, parentId: shopping.id, name: "周末", type: expense, isSystem: false))
+        categories.append(CategoryDto(id: 9_902, parentId: transport.id, name: "周末", type: expense, isSystem: false))
+        XCTAssertNil(PresetCatalog.bestMatch(["周末"], in: categories))
+        XCTAssertNil(PresetCatalog.bestMatch(["会员"], in: categories))
+        XCTAssertNil(PresetCatalog.bestMatch(["日用购物 / 打车"], in: categories))
+        XCTAssertEqual(PresetCatalog.exactMatch("交通出行 / 周末", in: categories)?.id, 9_902)
+        XCTAssertEqual(PresetCatalog.path(for: try XCTUnwrap(categories.last), in: categories), "交通出行 / 周末")
+        for (path, name) in [
+            ("交通出行 / 网约打车", "打车"), ("差旅住宿/机票船票", "机票船票"),
+            ("工资薪金 > 年终奖", "年终奖"), ("兼职副业 → 二手闲置", "闲置转卖")
+        ] {
+            XCTAssertEqual(PresetCatalog.exactMatch(path, in: categories)?.name, name, path)
+        }
+        let input = SmartTextBillParser.parseLocalBatch(text: "日用购物 / 周末 30元", accounts: [], categories: categories)
+        XCTAssertEqual(input.first?.categoryId, 9_901)
+    }
+
+    func testProductKeywordsBeatPlatformsAndDeliveryAddresses() {
+        let categories = DefaultSeedData.makeDefaultCategories()
+        for (merchant, item, expected) in [
+            ("京东", "购买笔记本电脑", "手机电脑"), ("淘宝", "iPhone 手机壳", "数码配件"),
+            ("支付宝", "手机充值", "话费宽带"), ("手机银行", "国家电网缴费", "水电燃气"),
+            ("山姆会员商店", "会员专属 抽纸", "家居日用"), ("拼多多", "五星酒店同款浴巾 收货地址：人民医院地铁站", "家居日用"),
+            ("淘宝", "儿童地铁玩具", "童装玩具"), ("停车费", "停车场服务费", "停车路费"),
+            ("滴滴打车费", "车费", "打车"), ("携程旅行", "高铁火车票", "高铁火车"),
+            ("飞猪", "预订飞机票", "机票船票"), ("同程旅行", "景区门票", "景点门票"),
+            ("医保缴费", "城乡医疗保险", "医疗保险"), ("Lawson", "消费", "超市购物"),
+            ("Uber Eats", "消费", "外卖"), ("AWS", "消费", "AI云服务")
+        ] {
+            let selected = SmartTextBillParser.inferCategory(
+                type: TransactionType.EXPENSE, merchant: merchant, fullText: item, categories: categories
+            )
+            XCTAssertEqual(selected?.name, expected, "\(merchant) \(item)")
+        }
+    }
+
+    func testRefundUsesOnlyAmountReceivedAndRejectsUnsettledNotifications() throws {
+        let categories = DefaultSeedData.makeDefaultCategories()
+        for text in ["原消费100元，退款到账20元", "原消费100元，退款已入账金额：20", "【招商银行】您账户1234消费100元，商户：闲鱼，退款到账20元"] {
+            let drafts = SmartTextBillParser.parseLocalBatch(text: text, accounts: [], categories: categories)
+            XCTAssertEqual(drafts.count, 1, text)
+            let draft = try XCTUnwrap(drafts.first)
+            XCTAssertEqual(draft.origAmountMicros, 200_000)
+            XCTAssertEqual(draft.type, TransactionType.INCOME)
+            XCTAssertEqual(draft.categoryName, "购物退款")
+        }
+        let receipt = try XCTUnwrap(SmartTextBillParser.parseReceiptOcrText(
+            "支付成功\n实付金额100元\n退款到账20.00元", accounts: [], categories: categories
+        ))
+        XCTAssertEqual(receipt.origAmountMicros, 200_000)
+        XCTAssertEqual(receipt.type, TransactionType.INCOME)
+        for text in ["支付成功\n付款失败，未支付88.00元", "待付款88元", "退款处理中88元", "退款成功88元，预计3个工作日到账"] {
+            XCTAssertTrue(SmartTextBillParser.isNoise(text), text)
+        }
+    }
+
     func testCategorySearchAndSuggestionsAcceptPresetAliasesOnlyForSystemCategories() {
         let categories = DefaultSeedData.makeDefaultCategories()
         let expense = TransactionType.EXPENSE
@@ -1014,6 +1075,63 @@ final class ExternalBillAndUpdateTests: XCTestCase {
         ))
         XCTAssertEqual(store.category(byId: legacy.categoryId)?.name, "景点门票")
         XCTAssertTrue(TagTextCodec.parse(legacy.tags).contains("差旅"))
+    }
+
+    @MainActor
+    func testSmartDraftCategoryDirectionMerchantHistoryAndTransferValidation() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let store = LedgerStore(storageDirectory: dir, useKeychain: false)
+        let salary = try XCTUnwrap(store.categories.first { $0.name == "基本工资" })
+        let account = try XCTUnwrap(store.activeAccounts.first)
+        let draft = ParsedBillDraft(
+            type: TransactionType.EXPENSE, origAmountMicros: 300_000, accountId: account.id,
+            categoryId: salary.id, categoryName: salary.name, merchant: "星巴克"
+        )
+        let saved = try store.recordParsedDraft(draft)
+        XCTAssertEqual(store.category(byId: saved.categoryId)?.name, "咖啡茶饮")
+        func capture(_ path: String?, _ time: Int64) throws -> String? {
+            let tx = try store.recordExternalBill(ExternalBillParams(
+                origAmountMicros: 200_000, type: TransactionType.EXPENSE, categoryName: path,
+                merchant: "西溪小铺", timestamp: 1_763_899_200_000 + time
+            ))
+            return store.category(byId: tx.categoryId)?.name
+        }
+        XCTAssertEqual(try capture("交通出行 / 网约打车", 1), "打车")
+        XCTAssertEqual(try capture("书籍资料", 2), "书籍资料")
+        XCTAssertEqual(try capture("书籍资料", 9), "书籍资料")
+        XCTAssertEqual(try capture(nil, 3), "其他支出")
+        XCTAssertEqual(try capture("打车", 4), "打车")
+        XCTAssertEqual(try capture(nil, 5), "打车")
+        let targetOnly = try XCTUnwrap(SmartTextBillParser.parseLocalBatch(
+            text: "转账给支付宝 100元", accounts: store.activeAccounts, categories: store.categories
+        ).first)
+        XCTAssertNil(targetOnly.accountId)
+        XCTAssertEqual(targetOnly.toAccountId, store.activeAccounts.first { $0.name == "支付宝" }?.id)
+        XCTAssertThrowsError(try store.recordParsedDraft(targetOnly))
+        XCTAssertThrowsError(try store.recordExternalBill(ExternalBillParams(
+            origAmountMicros: 20_000, type: TransactionType.TRANSFER, accountNameOrHint: "微信零钱"
+        )))
+    }
+
+    func testModelUsesTypedCategoryPathsAndRequiresTransferAccounts() throws {
+        let (accounts, _) = DefaultSeedData.makeDefaultAccounts()
+        let categories = DefaultSeedData.makeDefaultCategories()
+        func parse(_ json: String) throws -> ParsedBillDraft {
+            try XCTUnwrap(LlmBillService.extractSingleDraft(
+                fromContent: json, timestamp: 1_763_899_200_000, accounts: accounts, categories: categories
+            ))
+        }
+        XCTAssertEqual(try parse(#"{"amount":"5","categoryName":"交通出行 / 网约打车"}"#).categoryName, "打车")
+        XCTAssertEqual(try parse(#"{"amount":"5","categoryName":"交通出行","note":"机票"}"#).categoryName, "机票船票")
+        XCTAssertEqual(try parse(#"{"amount":"5","categoryName":"基本工资","merchant":"星巴克"}"#).categoryName, "咖啡茶饮")
+        XCTAssertEqual(try parse(#"{"amount":"5","categoryId":-1}"#).categoryName, "其他支出")
+        let transfer = try parse(#"{"type":"TRANSFER","amount":"10","toAccountName":"支付宝","categoryName":"打车"}"#)
+        XCTAssertNil(transfer.accountId)
+        XCTAssertNil(transfer.categoryId)
+        XCTAssertEqual(transfer.categoryName, "")
+        XCTAssertEqual(transfer.toAccountId, accounts.first { $0.name == "支付宝" }?.id)
     }
 
     func testLlmBillServiceExtractDraftsTagsAliasesAndCurrencyNormalization() throws {

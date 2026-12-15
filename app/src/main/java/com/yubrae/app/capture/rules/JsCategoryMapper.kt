@@ -22,7 +22,7 @@ object JsCategoryMapper {
         "下午茶" to listOf("咖啡茶饮", "零食甜品", "餐饮美食"),
         "晚餐" to listOf("三餐外食", "餐饮美食"),
         "夜宵" to listOf("三餐外食", "餐饮美食"),
-        "电器数码" to listOf("数码配件", "家用电器", "手机电脑", "数码家电"),
+        "电器数码" to listOf("数码家电"),
         "运动" to listOf("运动健身", "休闲娱乐"),
         "房租" to listOf("房租房贷", "居家物业"),
         "零食" to listOf("零食甜品", "餐饮美食"),
@@ -32,7 +32,7 @@ object JsCategoryMapper {
         "网购代付" to listOf("网购百货", "日用购物"),
         "烟酒" to listOf("烟酒茶", "餐饮美食"),
         "搬家" to listOf("家政服务", "物业维修", "居家物业", "其他支出"),
-        "购物" to listOf("超市便利", "网购百货", "家居日用", "日用购物"),
+        "购物" to listOf("日用购物"),
         "党费会费" to listOf("其他支出"),
         "话费网费" to listOf("话费宽带", "居家物业"),
         "水电煤" to listOf("水电燃气", "居家物业"),
@@ -45,13 +45,13 @@ object JsCategoryMapper {
         "游戏" to listOf("游戏充值", "数字订阅", "休闲娱乐"),
         "小说漫画" to listOf("影音音乐", "软件会员", "数字订阅", "书籍资料", "学习成长"),
         "电影" to listOf("电影演出", "休闲娱乐"),
-        "旅行" to listOf("酒店民宿", "旅游门票", "差旅住宿"),
+        "旅行" to listOf("旅行住宿"),
         "打赏" to listOf("聚会玩乐", "软件会员", "休闲娱乐", "人情社交"),
         "聚会" to listOf("聚餐请客", "聚会玩乐", "餐饮美食", "休闲娱乐"),
         "收藏" to listOf("特产纪念", "聚会玩乐", "日用购物", "休闲娱乐", "其他支出"),
-        "娱乐" to listOf("聚会玩乐", "休闲娱乐"),
-        "医疗" to listOf("看病挂号", "买药保健", "医疗健康"),
-        "学习" to listOf("书籍资料", "课程培训", "文具办公", "学习成长"),
+        "娱乐" to listOf("休闲娱乐"),
+        "医疗" to listOf("医疗健康"),
+        "学习" to listOf("学习办公"),
         "罚款" to listOf("利息罚息", "意外丢失", "其他支出"),
         "捐赠" to listOf("公益捐赠", "其他支出"),
         "公交地铁" to listOf("地铁公交", "交通出行"),
@@ -59,7 +59,7 @@ object JsCategoryMapper {
         "火车" to listOf("高铁火车", "交通出行"),
         "飞机" to listOf("机票船票", "交通出行", "旅行住宿"),
         "汽车加油" to listOf("加油充电", "养车维修", "交通出行"),
-        "育儿" to listOf("奶粉辅食", "童装玩具", "早教培训", "亲子育儿"),
+        "育儿" to listOf("亲子育儿"),
         "发红包" to listOf("红包礼金", "送礼请客", "人情社交"),
         "工资" to listOf("其他支出"),
         "收红包" to listOf("红包礼金", "人情社交"),
@@ -88,7 +88,14 @@ object JsCategoryMapper {
         "其他" to listOf("其他收入")
     )
 
+    // 这些外部分类只说明大类。未提供商品明细时保留大类，避免把每笔“购物”都标为超市。
+    private val broadExpenseNames = setOf("购物", "电器数码", "旅行", "娱乐", "医疗", "学习", "育儿")
+
+    internal fun isBroadExpense(name: String, type: String): Boolean =
+        type.equals(TransactionType.EXPENSE, ignoreCase = true) && name in broadExpenseNames
+
     fun mapToYubraeCandidates(externalCategory: String, transactionType: String): List<String> {
+        if (transactionType.equals(TransactionType.TRANSFER, ignoreCase = true)) return emptyList()
         val cleaned = externalCategory.trim()
         val isIncome = transactionType.equals(TransactionType.INCOME, ignoreCase = true)
         val fallback = if (isIncome) listOf("其他收入") else listOf("其他支出")

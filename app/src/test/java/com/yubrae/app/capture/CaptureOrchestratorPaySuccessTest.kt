@@ -448,6 +448,66 @@ class CaptureOrchestratorPaySuccessTest {
     }
 
     @Test
+    fun merchantHistoryUsesRecentConsensusInActiveLedgerAndValidDirectionOnly() = runTest {
+        currentSettings = currentSettings.copy(activeLedgerId = 1L)
+        val orchestrator = buildOrchestrator()
+        val now = System.currentTimeMillis()
+        val account = accountDao.getByName("微信零钱")!!
+        val other = categoryDao.findByNameAndType("其他支出", TransactionType.EXPENSE)!!
+        val meals = categoryDao.findByNameAndType("三餐外食", TransactionType.EXPENSE)!!
+        val online = categoryDao.findByNameAndType("网购百货", TransactionType.EXPENSE)!!
+        val salary = categoryDao.findByNameAndType("基本工资", TransactionType.INCOME)!!
+        suspend fun history(name: String, id: Long, days: Int, ledger: Long = 1L) {
+            transactionDao.insert(TransactionEntity(
+                type = TransactionType.EXPENSE, timestamp = now - days * 86_400_000L,
+                origAmountMicros = 100_000L, origCurrency = "CNY", accountId = account.id,
+                accountAmountMicros = 100_000L, accountCurrency = "CNY", ledgerId = ledger,
+                categoryId = id, merchant = name
+            ))
+        }
+        var capturedAt = now
+        suspend fun capture(name: String, id: Long = other.id, title: String = other.name): ParsedBillDraft {
+            capturedAt += 180_000L
+            val snapshot = ScreenSnapshot("com.tencent.mm", "WalletPaidSuccessUI", listOf(name), capturedAt)
+            val draft = ParsedBillDraft(
+                type = TransactionType.EXPENSE, origAmountMicros = 200_000L, origCurrency = "CNY",
+                accountId = account.id, categoryId = id, categoryName = title, merchant = name,
+                timestamp = capturedAt, parserUsed = "SCREEN_PAY_SUCCESS"
+            )
+            val result = orchestrator.handleScreenCapture(snapshot, ScreenParseOutcome(ScreenPageKind.PAY_SUCCESS, draft))
+            assertEquals(ParseStatus.MATCHED_LOCAL, result.status)
+            return requireNotNull(result.draft)
+        }
+        history("阿芳小店", meals.id, 5)
+        history("阿芳小店", meals.id, 4)
+        history("阿芳小店", online.id, 3)
+        history("阿芳小店", online.id, 2, ledger = 2L)
+        history("阿芳小店", salary.id, 1)
+        history("阿芳小店", online.id, -1)
+        assertEquals(meals.id, capture("阿芳小店").categoryId)
+        history("光华商行", meals.id, 2)
+        history("光华商行", online.id, 1)
+        assertEquals(other.id, capture("光华商行").categoryId)
+        history("招商银行", meals.id, 1)
+        assertEquals(other.id, capture("招商银行").categoryId)
+        currentSettings = currentSettings.copy(activeLedgerId = 0L)
+        history("晚晴商行", online.id, 1, ledger = 2L)
+        assertEquals(other.id, capture("晚晴商行").categoryId)
+        history("青溪商行", meals.id, 1)
+        assertEquals(meals.id, capture("青溪商行").categoryId)
+        history("明光小铺", online.id, 1)
+        val count = transactionDao.getAll().size
+        val preview = orchestrator.testParseText("微信支付", "向明光小铺付款32.00元", "com.tencent.mm", false)
+        assertEquals(online.id, preview.getOrNull()?.categoryId)
+        assertEquals(count, transactionDao.getAll().size)
+        assertEquals("打车", capture("城际专车", salary.id, "交通出行/网约打车").categoryName)
+        categoryDao.clearAll()
+        val missing = capture("晓晓书店", 999_999L, "书籍资料")
+        assertNull(missing.categoryId)
+        assertEquals("", missing.categoryName)
+    }
+
+    @Test
     fun mergesTaobaoFlashSaleOrderWithAlipayBillDetailPreservingStoreTakeoutAndUpgradingAccountAndOrderNo() = runTest {
         val mybankAccountId = accountDao.insert(
             AccountEntity(

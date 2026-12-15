@@ -98,6 +98,24 @@ class CaptureOrchestratorJsRulesTest {
     }
 
     @Test
+    fun partialRefundUsesSettledAmountEvenWithJsEnabled() = runTest {
+        val orchestrator = buildOrchestrator()
+        val input = CaptureInput(
+            channel = CaptureChannel.SMS, sourcePackage = "95555", title = "短信 (95555)",
+            content = "【招商银行】您账户1234于03月15日12:30在星巴克支付100.00元，退款到账20.00元",
+            timestamp = 1_773_550_000_000L
+        )
+        val refund = orchestrator.handleIncomingCapture(input, showFloatingPrompt = false)
+        assertEquals(ParseStatus.MATCHED_LOCAL, refund.status)
+        assertEquals(TransactionType.INCOME, refund.draft?.type)
+        assertEquals(200_000L, refund.draft?.origAmountMicros)
+        assertEquals("购物退款", refund.draft?.categoryName)
+        val waiting = input.copy(content = "微信支付：退款成功 88.00元，预计3个工作日到账")
+        assertEquals(ParseStatus.IGNORED, orchestrator.handleIncomingCapture(waiting, false).status)
+        assertEquals(1, transactionDao.getAll().size)
+    }
+
+    @Test
     fun enforcesFourTierPriorityCustomRegexOverJsOverBuiltInRegexOverHeuristic() = runTest {
         val orchestrator = buildOrchestrator()
         val now = 1_773_550_000_000L
@@ -478,7 +496,7 @@ class CaptureOrchestratorJsRulesTest {
             origCurrency = "人民币",
             accountNameOrHint = "招行尾号1234储蓄卡",
             toAccountNameOrHint = "招商银行信用卡(6688)",
-            categoryName = null,
+            categoryName = "购物",
             merchant = "信用卡还款",
             note = "还本月账单",
             timestamp = now + 120_000L,
@@ -488,6 +506,8 @@ class CaptureOrchestratorJsRulesTest {
         assertEquals(ParseStatus.MATCHED_LOCAL, transferRes.status)
         val transferTx = transactionDao.getById(transferRes.transactionId!!)!!
         assertEquals(TransactionType.TRANSFER, transferTx.type)
+        assertNull(transferTx.categoryId)
+        assertEquals("", transferRes.draft?.categoryName)
         assertEquals(cmbDebit.id, transferTx.accountId)
         assertEquals(cmbCredit.id, transferTx.toAccountId)
         assertEquals("CNY", transferTx.origCurrency)
@@ -511,6 +531,66 @@ class CaptureOrchestratorJsRulesTest {
         assertEquals("CNY", badCurTx.origCurrency)
         assertEquals("地铁公交", categoryDao.getById(badCurTx.categoryId!!)!!.name)
         assertEquals("Note must not mechanically duplicate merchant", "", badCurTx.note)
+    }
+
+    @Test
+    fun externalBroadHintsUseItemDetailsAndKeepExplicitChoices() = runTest {
+        val orchestrator = buildOrchestrator()
+        var now = 1_773_600_000_000L
+        suspend fun capture(category: String, merchant: String, item: String): String? {
+            now += 180_000L
+            val result = orchestrator.handleExternalBillRecord(
+                type = TransactionType.EXPENSE, origAmountMicros = 100_000L, origCurrency = "CNY",
+                accountNameOrHint = "微信零钱", categoryName = category, merchant = merchant,
+                shopItem = item, note = "", timestamp = now
+            )
+            assertEquals(ParseStatus.MATCHED_LOCAL, result.status)
+            return result.draft?.categoryName
+        }
+        assertEquals("宠物口粮", capture("购物", "淘宝", "幼猫粮"))
+        assertEquals("药品保健", capture("医疗", "康健药房", "维生素"))
+        assertEquals("数码家电", capture("电器数码", "优选店", ""))
+        assertEquals("日用购物", capture("购物", "惠选门店", ""))
+        assertEquals("网购百货", capture("日用购物/网购百货", "淘宝", "幼猫粮"))
+        assertEquals("打车", capture("交通出行/网约打车", "淘宝", "网购"))
+        categoryDao.clearAll()
+        assertEquals("", capture("购物", "超市", ""))
+    }
+
+    @Test
+    fun externalTransferRequiresTwoResolvedDistinctAccounts() = runTest {
+        val orchestrator = buildOrchestrator()
+        for ((source, target) in listOf(null to "支付宝", "未知账户" to "支付宝", "微信零钱" to "微信零钱", "支付宝" to null)) {
+            val result = orchestrator.handleExternalBillRecord(
+                type = TransactionType.TRANSFER, origAmountMicros = 200_000L, origCurrency = "CNY",
+                accountNameOrHint = source, toAccountNameOrHint = target, categoryName = null,
+                merchant = "", note = "", timestamp = 1_773_600_000_000L
+            )
+            assertEquals(ParseStatus.FAILED, result.status)
+        }
+        assertTrue(transactionDao.getAll().isEmpty())
+    }
+
+    @Test
+    fun orderIdsAreComparedAsWholeTokensAndRefundsStaySeparateFromPayments() = runTest {
+        val orchestrator = buildOrchestrator()
+        var now = 1_773_600_000_000L
+        suspend fun capture(order: String, type: String) = orchestrator.handleExternalBillRecord(
+            type = type, origAmountMicros = 230_000L, origCurrency = "CNY", accountNameOrHint = "微信零钱",
+            categoryName = if (type == TransactionType.EXPENSE) "三餐外食" else "购物退款",
+            merchant = "私房小馆", note = "", timestamp = now, externalOrderNo = order
+        )
+        val order = "BUY202603159987"
+        val split = capture("$order-1", TransactionType.EXPENSE)
+        now += 180_000L
+        val payment = capture(order, TransactionType.EXPENSE)
+        val refund = capture(order, TransactionType.INCOME)
+        assertEquals(ParseStatus.MATCHED_LOCAL, split.status)
+        assertEquals(ParseStatus.MATCHED_LOCAL, payment.status)
+        assertEquals(ParseStatus.MATCHED_LOCAL, refund.status)
+        assertEquals(payment.transactionId, capture(order, TransactionType.EXPENSE).transactionId)
+        assertEquals(refund.transactionId, capture(order, TransactionType.INCOME).transactionId)
+        assertEquals(3, transactionDao.getAll().size)
     }
 
     @Test

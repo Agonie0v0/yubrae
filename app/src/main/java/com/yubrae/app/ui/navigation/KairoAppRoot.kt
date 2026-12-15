@@ -1106,6 +1106,7 @@ fun KairoAppRoot(
             }
 
             if (showSmartInput) {
+                val sheetScope = rememberCoroutineScope()
                 val activeAccounts by viewModel.activeAccounts.collectAsStateWithLifecycle()
                 val categories by viewModel.categories.collectAsStateWithLifecycle()
                 val ledgers by viewModel.ledgers.collectAsStateWithLifecycle()
@@ -1124,8 +1125,11 @@ fun KairoAppRoot(
                     onParseImage = { path -> viewModel.parseReceiptImage(path) },
                     onSaveDrafts = { drafts, ledgerId, attachmentPath ->
                         viewModel.saveSmartDrafts(drafts, ledgerId, attachmentPath) {
-                            showSmartInput = false
-                            smartInputImagePath = null
+                            // 只关闭发起本次保存的面板，保留用户随后新开的草稿。
+                            sheetScope.launch {
+                                showSmartInput = false
+                                smartInputImagePath = null
+                            }
                         }
                     },
                     onDismiss = {

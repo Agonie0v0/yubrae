@@ -715,7 +715,7 @@ public struct ShortcutsAutomationGuideView: View {
     @State private var testAmount = "28.50"
     @State private var testType = TransactionType.EXPENSE
     @State private var testMerchant = "瑞幸咖啡"
-    @State private var testCategory = "咖啡茶饮"
+    @State private var testCategory = ""
     @State private var testAccount = "支付宝"
     @State private var testCurrency = "CNY"
     @State private var testRemark = "快捷指令测试入账"
@@ -736,12 +736,33 @@ public struct ShortcutsAutomationGuideView: View {
             amount: testAmount,
             type: testType,
             currency: testCurrency,
-            category: testCategory,
+            category: testCategory.trimmingCharacters(in: .whitespacesAndNewlines),
             account: testAccount,
             merchant: testMerchant,
             remark: testRemark,
             tags: testTags
         )
+    }
+
+    private var testCategoryField: some View {
+        let categories = store.categories.filter { $0.type == testType }
+        let selected = PresetCatalog.exactMatch(testCategory, in: categories)
+        return HStack {
+            Text("分类").font(.caption).foregroundColor(palette.textSecondary).frame(width: 48, alignment: .leading)
+            TextField("留空自动推断", text: $testCategory)
+                .font(.subheadline)
+                .padding(8)
+                .yubraeGlassInputStyle(palette: palette, cornerRadius: 8)
+            NavigationLink {
+                CaptureCategoryPicker(type: testType, categories: categories, selectedID: selected?.id, palette: palette) { category in
+                    testCategory = PresetCatalog.path(for: category, in: categories)
+                }
+            } label: {
+                Text("选择分类").font(.subheadline.weight(.medium)).fixedSize()
+            }
+            .foregroundColor(palette.primary)
+        }
+        .onChange(of: testType) { _ in testCategory = "" }
     }
 
     public var body: some View {
@@ -885,13 +906,7 @@ public struct ShortcutsAutomationGuideView: View {
                                     .padding(8)
                                     .yubraeGlassInputStyle(palette: palette, cornerRadius: 8)
                             }
-                            HStack {
-                                Text("分类").font(.caption).foregroundColor(palette.textSecondary).frame(width: 48, alignment: .leading)
-                                TextField("分类名（留空自动推断）", text: $testCategory)
-                                    .font(.subheadline)
-                                    .padding(8)
-                                    .yubraeGlassInputStyle(palette: palette, cornerRadius: 8)
-                            }
+                            testCategoryField
                             HStack {
                                 Text("账户").font(.caption).foregroundColor(palette.textSecondary).frame(width: 48, alignment: .leading)
                                 TextField("账户名或尾号", text: $testAccount)

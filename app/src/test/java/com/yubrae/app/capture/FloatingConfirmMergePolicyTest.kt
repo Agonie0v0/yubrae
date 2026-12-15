@@ -3,6 +3,7 @@ package com.yubrae.app.capture
 import com.yubrae.app.data.db.AccountEntity
 import com.yubrae.app.data.db.AccountGroup
 import com.yubrae.app.data.db.CaptureChannel
+import com.yubrae.app.data.db.CategoryEntity
 import com.yubrae.app.data.db.ReimburseStatus
 import com.yubrae.app.data.db.TagTextCodec
 import com.yubrae.app.data.db.TransactionEntity
@@ -16,6 +17,21 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FloatingConfirmMergePolicyTest {
+
+    @Test
+    fun pickerResolvesOldNamesWithoutGuessingTheFirstCategoryOrCrossingTypes() {
+        val expense = TransactionType.EXPENSE
+        val income = TransactionType.INCOME
+        val categories = listOf(
+            CategoryEntity(id = 1, name = "交通出行", type = expense),
+            CategoryEntity(id = 2, name = "打车", parentId = 1, type = expense),
+            CategoryEntity(id = 3, name = "其他收入", type = income)
+        )
+        assertEquals(2L, resolveOverlayCategoryId(expense, 99L, "交通出行/网约打车", categories))
+        assertEquals(3L, resolveOverlayCategoryId(income, 2L, "打车", categories))
+        assertNull(resolveOverlayCategoryId(expense, null, "未知", categories))
+        assertNull(resolveOverlayCategoryId(TransactionType.TRANSFER, 2L, "打车", categories))
+    }
 
     private val sampleAccounts = listOf(
         AccountEntity(id = 1L, name = "支付宝", groupType = AccountGroup.WALLET, currencyCode = "CNY"),
@@ -257,6 +273,18 @@ class FloatingConfirmMergePolicyTest {
         assertEquals(88L, request.rawEventId)
         assertEquals(1_500_000L, request.discountAmountMicros)
         assertEquals(200_000L, request.feeAmountMicros)
+
+        // 明确选回原分类时，即使 ID 没有变化，也应覆盖弹窗打开期间的新推断。
+        val reselected = FloatingConfirmMergePolicy.buildMergedSaveRequest(
+            txId = 500L, initialSnapshot = initialSnapshot,
+            editedSnapshot = initialSnapshot.copy(categoryPicked = true),
+            latestDbTx = latestDbTx.copy(categoryId = 12L), accounts = sampleAccounts,
+            fallbackTimestamp = latestDbTx.timestamp, fallbackSourceType = CaptureChannel.NOTIFICATION,
+            fallbackRawEventId = null, fallbackAttachmentPaths = "", fallbackRefundOfTxId = null,
+            fallbackReimbursedTxId = null, initialAccountAmountMicros = 72_000_000L, initialRateToAccountMicros = null
+        )
+        assertEquals(99L, reselected?.categoryId)
+        assertEquals("Apple Store", reselected?.merchant)
     }
 
     @Test
