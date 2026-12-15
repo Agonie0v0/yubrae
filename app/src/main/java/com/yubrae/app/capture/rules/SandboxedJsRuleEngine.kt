@@ -368,20 +368,21 @@ class SandboxedJsRuleEngine(
             .filter { it.isNotBlank() }
             .joinToString(" ")
         val defaultRedPacketCat = if (mappedType == TransactionType.INCOME) "收到红包" else "红包礼金"
-        var resolvedCategory = localRuleParser.resolveCategory(
+        val typedCategories = categories.filter { it.type.equals(mappedType, ignoreCase = true) }
+        var resolvedCategory = if (mappedType == TransactionType.TRANSFER) null else localRuleParser.resolveCategory(
             type = mappedType,
             merchant = if (isWeChatRedPacketRule) "微信红包" else merchant,
             fullText = categoryHaystack,
             ruleDefaultCategoryName = if (isWeChatRedPacketRule) defaultRedPacketCat else "",
-            categories = categories
+            categories = typedCategories
         )
 
-        if (enableCategoryJs && (resolvedCategory == null || resolvedCategory.name in FALLBACK_CATEGORY_NAMES)) {
+        if (enableCategoryJs && mappedType != TransactionType.TRANSFER && typedCategories.isNotEmpty() &&
+            (resolvedCategory == null || resolvedCategory.name in FALLBACK_CATEGORY_NAMES)
+        ) {
             val jsExternalCat = evalCategory(raw, resolvedTimestamp)
             if (!jsExternalCat.isNullOrBlank()) {
                 val candidates = JsCategoryMapper.mapToYubraeCandidates(jsExternalCat, mappedType)
-                val typedCategories = categories.filter { it.type.equals(mappedType, ignoreCase = true) }
-                    .ifEmpty { categories }
                 val jsMatched = findBestCategoryMatch(candidates, typedCategories)
                 if (jsMatched != null && (resolvedCategory == null || jsMatched.name !in FALLBACK_CATEGORY_NAMES)) {
                     resolvedCategory = jsMatched
@@ -389,8 +390,7 @@ class SandboxedJsRuleEngine(
             }
         }
 
-        val defaultCatName = if (mappedType == TransactionType.INCOME) "其他收入" else "其他支出"
-        val resolvedCategoryName = resolvedCategory?.name ?: defaultCatName
+        val resolvedCategoryName = resolvedCategory?.name.orEmpty()
 
         val rawNoteSource = raw.shopItem.trim()
             .ifBlank { input.content.trim().ifBlank { input.title.trim() } }

@@ -122,6 +122,7 @@ import com.yubrae.app.data.db.LedgerEntity
 import com.yubrae.app.data.db.TransactionType
 import com.yubrae.app.ui.theme.KairoTheme
 import com.yubrae.app.ui.theme.tabular
+import com.yubrae.app.ui.viewmodel.smartInputError
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -1394,7 +1395,7 @@ fun SmartInputSheet(
                                             onClick = {
                                                 val defaultAcc = accounts.firstOrNull()
                                                 val defaultCat = categories.firstOrNull {
-                                                    it.type == TransactionType.EXPENSE && it.parentId == null
+                                                    it.type == TransactionType.EXPENSE && it.name == "其他支出"
                                                 }
                                                 imageParseGen++
                                                 imageDraft = ParsedBillDraft(
@@ -1458,12 +1459,11 @@ fun SmartInputSheet(
             }
 
             // 底部确认入账按钮
-            val validTextDrafts = textDrafts.map { it.draft }.filter { it.origAmountMicros > 0L }
-            val currentReceiptDraft = imageDraft?.takeIf { it.origAmountMicros > 0L }
-            val canSubmit = (selectedTab == 0 && validTextDrafts.isNotEmpty()) ||
-                (selectedTab == 1 && currentReceiptDraft != null)
+            val submitDrafts = if (selectedTab == 0) textDrafts.map { it.draft } else listOfNotNull(imageDraft)
+            val invalidIndex = submitDrafts.indexOfFirst { it.smartInputError(accounts) != null }
+            val isParsing = if (selectedTab == 0) isParsingText else isParsingImage
 
-            if ((selectedTab == 0 && textDrafts.isNotEmpty()) || (selectedTab == 1 && imageDraft != null)) {
+            if (submitDrafts.isNotEmpty()) {
                 CompactHairlineDivider(startIndent = 0.dp)
                 Row(
                     modifier = Modifier
@@ -1485,27 +1485,21 @@ fun SmartInputSheet(
                             val targetLedgerId = selectedLedgerId.takeIf { id ->
                                 id > 0L && ledgers.any { it.id == id }
                             } ?: fallbackLedgerId
-                            if (selectedTab == 0 && validTextDrafts.isNotEmpty()) {
-                                cleanupAllVoiceResources(true)
-                                onSaveDrafts(validTextDrafts, targetLedgerId, null)
-                                onDismiss()
-                            } else if (selectedTab == 1 && currentReceiptDraft != null) {
-                                cleanupAllVoiceResources(true)
-                                onSaveDrafts(listOf(currentReceiptDraft), targetLedgerId, currentImagePath)
-                                onDismiss()
-                            }
+                            cleanupAllVoiceResources(true)
+                            // 由保存成功回调关闭面板，失败时保留原草稿供修正。
+                            onSaveDrafts(submitDrafts, targetLedgerId, currentImagePath.takeIf { selectedTab == 1 })
                         },
-                        enabled = canSubmit,
+                        enabled = invalidIndex < 0 && !isParsing,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(Icons.Rounded.Check, null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (selectedTab == 0) {
-                                "全部入账 (${validTextDrafts.size} 笔)"
-                            } else {
-                                "确认保存入账"
+                            text = when {
+                                invalidIndex >= 0 && submitDrafts.size > 1 -> "请完善第 ${invalidIndex + 1} 笔"
+                                selectedTab == 0 -> "全部入账 (${submitDrafts.size} 笔)"
+                                else -> "确认保存入账"
                             },
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -1658,22 +1652,14 @@ private fun DraftEditorCard(
             }
         )
     }
-    var showAccountMenu by remember { mutableStateOf(false) }
-    var showCategoryMenu by remember { mutableStateOf(false) }
-
-    val selectedAccount = accounts.firstOrNull { it.id == draft.accountId } ?: accounts.firstOrNull()
-    val typedCategories = remember(categories, draft.type) {
-        val typed = categories.filter { it.type == draft.type }
-        val parents = typed.filter { it.parentId == null }.sortedWith(compareBy({ it.sortOrder }, { it.id }))
-        val childMap = typed.filter { it.parentId != null }.groupBy { it.parentId!! }
-        val parentIds = parents.map { it.id }.toSet()
-        val treeList = parents.flatMap { p ->
-            listOf(p) + childMap[p.id].orEmpty().sortedWith(compareBy({ it.sortOrder }, { it.id }))
-        }
-        val orphans = typed.filter { it.parentId != null && it.parentId !in parentIds }
-        treeList + orphans
-    }
-    val selectedCategory = categories.firstOrNull { it.id == draft.categoryId }
+    var showCategoryMenu by remember(draftKey, draft.type) { mutableStateOf(false) }
+    val categoryByType = remember(draftKey) { mutableMapOf<String, Long?>() }
+    val transfer = draft.type == TransactionType.TRANSFER
+    val selectedAccount = if (!transfer && draft.accountId == null) accounts.firstOrNull()
+        else accounts.firstOrNull { it.id == draft.accountId }
+    val selectedCategory = categories.firstOrNull { it.id == draft.categoryId && it.type == draft.type }
+    val parent = selectedCategory?.parentId?.let { id -> categories.firstOrNull { it.id == id } }
+    val validationError = draft.smartInputError(accounts)
 
     YimuCard(
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -1735,17 +1721,18 @@ private fun DraftEditorCard(
                             accentTint = if (selected) modeAccent else null,
                             fallbackColor = pillColor,
                             onClick = {
-                                val nextCat = if (mode == TransactionType.TRANSFER) {
-                                    null
-                                } else {
-                                    categories.firstOrNull { it.id == draft.categoryId && it.type == mode }
-                                        ?: categories.firstOrNull { it.type == mode && it.parentId == null }
-                                }
+                                if (selected) return@GlassAdaptivePill
+                                categoryByType[draft.type] = draft.categoryId
+                                val defaultName = if (mode == TransactionType.INCOME) "其他收入" else "其他支出"
+                                val nextCat = categories.firstOrNull { it.type == mode && it.id == categoryByType[mode] }
+                                    ?: categories.firstOrNull { it.type == mode && it.name == defaultName }
                                 onUpdate(
                                     draft.copy(
                                         type = mode,
                                         categoryId = nextCat?.id,
-                                        categoryName = nextCat?.name ?: ""
+                                        categoryName = nextCat?.name.orEmpty(),
+                                        toAccountId = null,
+                                        toAccountHint = ""
                                     )
                                 )
                             }
@@ -1790,16 +1777,11 @@ private fun DraftEditorCard(
                     value = amountText,
                     onValueChange = { input ->
                         amountText = input
-                        if (input.isBlank()) {
-                            onUpdate(draft.copy(origAmountMicros = 0L))
-                        } else {
-                            val parsed = MoneyAmount.parseToMicros(input)
-                            if (parsed != null && parsed >= 0L) {
-                                onUpdate(draft.copy(origAmountMicros = parsed))
-                            }
-                        }
+                        val parsed = MoneyAmount.parseToMicros(input)?.takeIf { it > 0L } ?: 0L
+                        onUpdate(draft.copy(origAmountMicros = parsed))
                     },
                     label = { Text("金额") },
+                    isError = draft.origAmountMicros <= 0L && amountText.isNotEmpty(),
                     singleLine = true,
                     colors = kairoOutlinedTextFieldColors(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -1813,98 +1795,62 @@ private fun DraftEditorCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (draft.type != TransactionType.TRANSFER) {
-                    Box {
-                        FilterChip(
-                            selected = selectedCategory != null,
-                            onClick = { showCategoryMenu = true },
-                            colors = kairoFilterChipColors(),
-                            border = kairoFilterChipBorder(selected = selectedCategory != null),
-                            leadingIcon = {
-                                CartoonCategoryIcon(
-                                    iconKey = selectedCategory?.icon ?: "category",
-                                    size = 18.dp,
-                                    fallbackColorHex = selectedCategory?.colorHex ?: 0xFF2AA876L
-                                )
-                            },
-                            trailingIcon = {
-                                Icon(Icons.Rounded.ArrowDropDown, null, modifier = Modifier.size(16.dp))
-                            },
-                            label = {
-                                Text(
-                                    text = selectedCategory?.name ?: draft.categoryName.ifBlank { "选择分类" },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        )
-                        DropdownMenu(
-                            expanded = showCategoryMenu,
-                            onDismissRequest = { showCategoryMenu = false }
-                        ) {
-                            typedCategories.forEach { cat ->
-                                val isChild = cat.parentId != null
-                                DropdownMenuItem(
-                                    contentPadding = PaddingValues(start = if (isChild) 36.dp else 12.dp, end = 12.dp),
-                                    leadingIcon = {
-                                        CartoonCategoryIcon(
-                                            iconKey = cat.icon,
-                                            size = if (isChild) 20.dp else 24.dp,
-                                            fallbackColorHex = cat.colorHex
-                                        )
-                                    },
-                                    text = {
-                                        Text(
-                                            text = cat.name,
-                                            fontWeight = if (isChild) FontWeight.Normal else FontWeight.SemiBold
-                                        )
-                                    },
-                                    onClick = {
-                                        onUpdate(draft.copy(categoryId = cat.id, categoryName = cat.name))
-                                        showCategoryMenu = false
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Box {
+                if (!transfer) {
                     FilterChip(
-                        selected = selectedAccount != null,
-                        onClick = { showAccountMenu = true },
+                        selected = selectedCategory != null,
+                        onClick = { showCategoryMenu = true },
                         colors = kairoFilterChipColors(),
-                        border = kairoFilterChipBorder(selected = selectedAccount != null),
+                        border = kairoFilterChipBorder(selected = selectedCategory != null),
                         leadingIcon = {
-                            Icon(Icons.Rounded.AccountBalanceWallet, null, modifier = Modifier.size(16.dp))
+                            CartoonCategoryIcon(
+                                iconKey = selectedCategory?.icon ?: "category",
+                                size = 18.dp,
+                                fallbackColorHex = selectedCategory?.colorHex ?: 0xFF2AA876L
+                            )
                         },
-                        trailingIcon = {
-                            Icon(Icons.Rounded.ArrowDropDown, null, modifier = Modifier.size(16.dp))
-                        },
+                        trailingIcon = { Icon(Icons.Rounded.ArrowDropDown, null, modifier = Modifier.size(16.dp)) },
                         label = {
                             Text(
-                                selectedAccount?.let { "${it.name} (${it.currencyCode})" }
-                                    ?: draft.accountHint.ifBlank { "选择账户" },
+                                text = if (selectedCategory == null) "选择分类" else {
+                                    listOfNotNull(parent?.name, selectedCategory.name).joinToString(" · ")
+                                },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                     )
-                    DropdownMenu(
-                        expanded = showAccountMenu,
-                        onDismissRequest = { showAccountMenu = false }
-                    ) {
-                        accounts.forEach { acc ->
-                            DropdownMenuItem(
-                                text = { Text("${acc.name} (${acc.currencyCode})") },
-                                onClick = {
-                                    onUpdate(draft.copy(accountId = acc.id, accountHint = acc.name))
-                                    showAccountMenu = false
-                                }
-                            )
-                        }
+                    if (showCategoryMenu) {
+                        CaptureCategoryPickerDialog(
+                            txType = draft.type,
+                            categories = categories,
+                            selectedCategoryId = draft.categoryId,
+                            onSelect = { cat ->
+                                onUpdate(draft.copy(categoryId = cat.id, categoryName = cat.name))
+                                showCategoryMenu = false
+                            },
+                            onDismiss = { showCategoryMenu = false }
+                        )
                     }
                 }
+                DraftAccountChip(accounts, selectedAccount, if (transfer) "转出" else "") { account ->
+                    val sameTarget = account.id == draft.toAccountId
+                    onUpdate(draft.copy(
+                        accountId = account.id,
+                        accountHint = account.name,
+                        toAccountId = if (sameTarget) null else draft.toAccountId,
+                        toAccountHint = if (sameTarget) "" else draft.toAccountHint
+                    ))
+                }
+                if (transfer) {
+                    val targets = accounts.filter { it.id != selectedAccount?.id }
+                    val selectedTarget = targets.firstOrNull { it.id == draft.toAccountId }
+                    DraftAccountChip(targets, selectedTarget, "转入") { account ->
+                        onUpdate(draft.copy(toAccountId = account.id, toAccountHint = account.name))
+                    }
+                }
+            }
+            if (validationError != null) {
+                Text(validationError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
 
             // 商户 & 备注
@@ -1935,6 +1881,50 @@ private fun DraftEditorCard(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+    }
+}
+
+@Composable
+private fun DraftAccountChip(
+    accounts: List<AccountEntity>,
+    selected: AccountEntity?,
+    direction: String,
+    onSelect: (AccountEntity) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        FilterChip(
+            selected = selected != null,
+            onClick = { expanded = true },
+            enabled = accounts.isNotEmpty(),
+            colors = kairoFilterChipColors(),
+            border = kairoFilterChipBorder(selected = selected != null),
+            leadingIcon = { Icon(Icons.Rounded.AccountBalanceWallet, null, modifier = Modifier.size(16.dp)) },
+            trailingIcon = { Icon(Icons.Rounded.ArrowDropDown, null, modifier = Modifier.size(16.dp)) },
+            label = {
+                val label = selected?.let { "${it.name} (${it.currencyCode})" }
+                Text(
+                    text = when {
+                        label == null -> "选择${direction}账户"
+                        direction.isEmpty() -> label
+                        else -> "$direction · $label"
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        )
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            accounts.forEach { account ->
+                DropdownMenuItem(
+                    text = { Text("${account.name} (${account.currencyCode})") },
+                    onClick = {
+                        onSelect(account)
+                        expanded = false
+                    }
+                )
+            }
         }
     }
 }

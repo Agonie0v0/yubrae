@@ -475,6 +475,135 @@ class LocalRuleParserTest {
     }
 
     @Test
+    fun categoryPathsResolveCurrentAndLegacyNamesWithoutLeakingAcrossParents() = runTest {
+        val dao = FakeCategoryDao()
+        DefaultSeedData.ensurePresetCategories(dao)
+        val presets = dao.getAll()
+        val parent = presets.single { it.name == "数字服务" }
+        val child = presets.single { it.name == "AI云服务" }
+        val duplicate = child.copy(id = 1001, parentId = presets.single { it.name == "数码家电" }.id, isSystem = false)
+        val literal = child.copy(id = 1002, name = "数字服务/AI云服务", isSystem = false)
+        val pool = listOf(duplicate) + presets
+        assertNull(findExactCategoryMatch("AI云服务", pool))
+        val customParent = parent.copy(name = "工作-订阅", isSystem = false)
+        assertEquals(child, findExactCategoryMatch("工作-订阅 / AI云服务", listOf(customParent, child)))
+        assertEquals(child, findExactCategoryMatch("数字服务/AI云服务", pool))
+        assertEquals(child, findExactCategoryMatch(" 数字订阅 > ai与云服务 ", pool))
+        assertEquals(duplicate, findExactCategoryMatch("数码家电／AI云服务", pool))
+        assertEquals(literal, findExactCategoryMatch(literal.name, pool + literal))
+        assertEquals("机票船票", findExactCategoryMatch("差旅住宿/机票船票", pool)?.name)
+        assertNull(findBestCategoryMatch(listOf("餐饮美食/AI云服务"), pool))
+        assertNull(findBestCategoryMatch(listOf("会员"), pool))
+        assertNull(findBestCategoryMatch(listOf(" ", "数"), pool))
+        assertNull(parser.resolveCategory(TransactionType.INCOME, "", "支付宝到账", "", listOf(parent)))
+        assertNull(parser.resolveCategory(TransactionType.EXPENSE, "", "无分类线索", "", listOf(parent)))
+        assertNull(parser.resolveCategory(TransactionType.TRANSFER, "星巴克", "付款", "", pool))
+        assertEquals("其他支出", parser.resolveCategory(TransactionType.EXPENSE, "", "无分类线索", "", pool)?.name)
+    }
+
+    @Test
+    fun customRuleCategoryTakesPriorityAndGenericDefaultsStillUseTheMerchant() = runTest {
+        val dao = FakeCategoryDao()
+        DefaultSeedData.ensurePresetCategories(dao)
+        val presets = dao.getAll()
+        val input = CaptureInput(CaptureChannel.NOTIFICATION, "com.tencent.mm", "微信支付", "向星巴克付款20元")
+        val custom = ParseRuleEntity(
+            name = "客户茶歇", regexPattern = "向(星巴克)付款([0-9]+)元", amountGroup = 2, merchantGroup = 1,
+            defaultCategoryName = "餐饮美食 / 聚餐请客", priority = 200
+        )
+        fun parse(default: String) = parser.parseExplicitRules(
+            input, listOf(custom.copy(defaultCategoryName = default)), aliases, accounts, presets
+        )
+        assertEquals(presets.single { it.name == "聚餐宴请" }.id, parse(custom.defaultCategoryName)?.categoryId)
+        assertEquals("咖啡茶饮", parse("其他支出")?.categoryName)
+        assertEquals("咖啡茶饮", parse("基本工资")?.categoryName)
+        assertEquals("咖啡茶饮", parse("已经删除的分类")?.categoryName)
+    }
+
+    @Test
+    fun productPurposeBeatsOverlappingWordsPlatformsAndDeliveryAddresses() = runTest {
+        val dao = FakeCategoryDao()
+        DefaultSeedData.ensurePresetCategories(dao)
+        val presets = dao.getAll()
+        val samples = listOf(
+            Triple("京东", "购买笔记本电脑", "手机电脑"),
+            Triple("淘宝", "iPhone 手机壳", "数码配件"),
+            Triple("支付宝", "手机充值", "话费宽带"),
+            Triple("手机银行", "国家电网缴费", "水电燃气"),
+            Triple("山姆会员商店", "会员专属 抽纸", "家居日用"),
+            Triple("拼多多", "五星酒店同款浴巾 收货地址：人民医院地铁站", "家居日用"),
+            Triple("淘宝", "儿童地铁玩具", "童装玩具"),
+            Triple("停车费", "停车场服务费", "停车路费"),
+            Triple("滴滴打车费", "车费", "打车"),
+            Triple("携程旅行", "高铁火车票", "高铁火车"),
+            Triple("飞猪", "预订飞机票", "机票船票"),
+            Triple("同程旅行", "景区门票", "景点门票"),
+            Triple("医保缴费", "城乡医疗保险", "医疗保险"),
+            Triple("Lawson", "消费", "超市购物"),
+            Triple("Uber Eats", "消费", "外卖"),
+            Triple("AWS", "消费", "AI云服务")
+        )
+        for ((merchant, details, expected) in samples) {
+            val category = parser.resolveCategory(TransactionType.EXPENSE, merchant, details, "", presets)
+            assertEquals("$merchant $details", expected, category?.name)
+        }
+        assertFalse(parser.inferAutoTags("", "停车费", "停车场服务费", "停车路费").contains("通勤"))
+    }
+
+    @Test
+    fun ignoresUnsettledPreviewsAndReadsWalletRefundsAsIncome() = runTest {
+        val dao = FakeCategoryDao()
+        DefaultSeedData.ensurePresetCategories(dao)
+        val presets = dao.getAll()
+        for (title in listOf("微信支付", "支付宝")) {
+            fun parse(body: String) = parser.parse(
+                CaptureInput(CaptureChannel.NOTIFICATION, "wallet", title, body), rules, aliases, accounts, presets
+            )
+            for (status in listOf("待付款", "支付失败", "扣款失败", "退款处理中", "已提交退款申请")) {
+                assertNull(status, parse("$status 88.00元"))
+            }
+            val refund = parse("订单已取消，退款到账88.00元")
+            assertEquals(TransactionType.INCOME, refund?.type)
+            assertEquals("购物退款", refund?.categoryName)
+            assertEquals(MoneyAmount.parseToMicros("88.00"), refund?.origAmountMicros)
+            val transfer = parse("收到好友转账，收款到账88.00元")
+            assertEquals(TransactionType.INCOME, transfer?.type)
+            assertEquals("其他收入", transfer?.categoryName)
+        }
+        val partial = parser.parse(
+            CaptureInput(CaptureChannel.SMS, "95555", "短信", "您尾号6688原消费100元，商户：闲鱼，退款到账20元"),
+            rules, aliases, accounts, presets
+        )
+        assertEquals(TransactionType.INCOME, partial?.type)
+        assertEquals("购物退款", partial?.categoryName)
+        assertEquals(MoneyAmount.parseToMicros("20"), partial?.origAmountMicros)
+    }
+
+    @Test
+    fun incompleteBodyWinsOverSuccessTitleAndRefundPreviewsWaitForSettlement() {
+        val samples = listOf(
+            "支付成功" to "付款失败，未支付88.00元",
+            "微信支付成功" to "你向星巴克付款20元，交易已取消",
+            "退款成功" to "退款处理中，原支付金额100元",
+            "微信支付" to "退款成功 88.00元，预计3个工作日到账",
+            "支付宝" to "原路退回 88.00元，预计3天到账"
+        )
+        for ((title, content) in samples) {
+            val input = CaptureInput(CaptureChannel.NOTIFICATION, "com.tencent.mm", title, content)
+            assertNull(content, parser.parse(input, rules, aliases, accounts, categories))
+            assertFalse(content, parser.hasSettledRefundAmount("$title $content"))
+        }
+        for (text in listOf("原消费100元，退款到账20", "原消费100元，退款已入账金额：20", "已退款20")) {
+            val input = CaptureInput(CaptureChannel.NOTIFICATION, "com.tencent.mm", "微信支付", text)
+            assertTrue(text, parser.hasSettledRefundAmount(text))
+            val refund = parser.parse(input, rules, aliases, accounts, categories)
+            assertEquals(text, TransactionType.INCOME, refund?.type)
+            assertEquals(text, MoneyAmount.parseToMicros("20"), refund?.origAmountMicros)
+            assertEquals(text, "CNY", refund?.origCurrency)
+        }
+    }
+
+    @Test
     fun classifiesMealsAndGiftsSeparately() = runTest {
         val dao = FakeCategoryDao()
         DefaultSeedData.ensurePresetCategories(dao)
@@ -681,6 +810,9 @@ class LocalRuleParserTest {
         assertEquals("", parser.extractAccountHint("信用卡1277.50"))
         assertEquals("", parser.extractAccountHint("信用卡12778"))
         assertEquals("", parser.extractAccountHint("信用卡1277美元"))
+        assertEquals("", parser.extractAccountHint("信用卡1277 元"))
+        assertEquals("", parser.extractAccountHint("信用卡1277 USD"))
+        assertEquals("1277", parser.extractAccountHint("尾号1277 人民币消费50元"))
 
         val accDao = FakeAccountDao()
         val aliasDao = FakeAccountAliasDao()
@@ -730,6 +862,16 @@ class LocalRuleParserTest {
             assertEquals(MoneyAmount.parseToMicros("50.00"), mixedDraft!!.origAmountMicros)
             assertEquals("", mixedDraft.accountHint)
             assertEquals(generalCreditId, mixedDraft.accountId)
+            val spaced = parser.parse(
+                mixedInput.copy(content = "【浦发银行】信用卡1277 元消费50元"), ruleSet, testAliases, testAccounts, testCategories
+            )
+            assertEquals("", spaced?.accountHint)
+            assertEquals(generalCreditId, spaced?.accountId)
+            val amountOnly = parser.parse(
+                input.copy(content = "【浦发银行】消费信用卡1277 元"), ruleSet, testAliases, testAccounts, testCategories
+            )
+            assertEquals(MoneyAmount.parseToMicros("1277"), amountOnly?.origAmountMicros)
+            assertEquals(generalCreditId, amountOnly?.accountId)
         }
     }
 

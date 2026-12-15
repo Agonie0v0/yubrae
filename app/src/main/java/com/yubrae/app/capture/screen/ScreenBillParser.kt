@@ -4488,6 +4488,16 @@ class ScreenBillParser(
     }
 
     private fun detectIgnoredStatus(lines: List<String>, fields: List<ExtractedField>): String? {
+        // 退款进度可能拆成多个无障碍节点。仅判断状态及到账提示，避开售后入口和帮助文案。
+        if (lines.any { it.contains("退款") || it.contains("退回") }) {
+            val refundStatus = lines.filterNot { line ->
+                '?' in line || '？' in line || IGNORED_HELP_EXCLUSIONS.any { line.contains(it) }
+            }.joinToString("\n") { REFUND_BUTTON_EXCLUSION_REGEX.replace(it, " ") }
+            UNSETTLED_REFUND_STATUS.find(refundStatus)?.let { return it.value.trim() }
+            if (REFUND_RECEIPT_STATUS.containsMatchIn(refundStatus) &&
+                EXPECTED_REFUND_SETTLEMENT.containsMatchIn(refundStatus)
+            ) return "退款尚未到账"
+        }
         for (field in fields) {
             if (field.key == FieldKey.STATUS) {
                 val lowerVal = field.value.lowercase(Locale.ROOT)
@@ -4554,6 +4564,20 @@ class ScreenBillParser(
                 allowBareInteger = allowBareInteger,
                 heightPx = heightPx
             )
+        }
+
+        // 退款成功页面可能同时显示大字原价和较小的实际退款。仅在退款金额唯一、方向明确时优先采用该字段。
+        val refundField = fields.singleOrNull {
+            it.key == FieldKey.AMOUNT && it.rawLabel.trimEnd('：', ':') in REFUND_AMOUNT_LABELS
+        }
+        if (refundField != null && pageKind in setOf(ScreenPageKind.BILL_DETAIL, ScreenPageKind.PAY_SUCCESS) &&
+            (fields.any { it.key == FieldKey.STATUS && REFUND_RECEIPT_STATUS.matches(it.value) } ||
+                lines.take(8).any { REFUND_RECEIPT_STATUS.matches(it) })
+        ) {
+            val refund = candidates.singleOrNull { it.lineIndex == refundField.lineIndex }
+            if (refund != null && refund.signHint != "-" && candidates.all { it.currency == refund.currency }) {
+                return ResolvedAmountResult(refund.amountMicros, refund.currency, cnySettlementMicros = null, dominantSign = "+")
+            }
         }
 
         val hasPositiveActualPaid = candidates.any {
@@ -7662,6 +7686,12 @@ class ScreenBillParser(
         )
 
         private val REFUND_BUTTON_EXCLUSION_REGEX = Regex("(?:申请退款|我要退款|申请售后|退款记录|退款详情|部分已退|极速退款|7天无理由|退换无忧|退换货|坏果包赔)")
+        private val UNSETTLED_REFUND_STATUS = Regex(
+            "退款(?:状态)?[\\s:：]*(?:处理中|失败|审核中|待审核|受理中|待到账|未到账|尚未到账)"
+        )
+        private val REFUND_RECEIPT_STATUS = Regex("退款(?:已)?(?:成功|到账|入账)|已退款|已全额退款|已退回|原路退回")
+        private val EXPECTED_REFUND_SETTLEMENT = Regex("(?:预计|预估|等待|尚未|稍后|将于)[^，,。；;]{0,20}(?:到账|入账|退回)")
+        private val REFUND_AMOUNT_LABELS = setOf("退款金额", "退回金额")
 
         private val COUNTERPARTY_RECEIVED_KEYWORDS = listOf(
             "对方已收款", "对方已收钱", "对方已领取", "朋友已确认收钱", "朋友已确认收款",

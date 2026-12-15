@@ -623,7 +623,7 @@ class LlmBillParser(
         val origCurrency = localRuleParser.normalizeStrictCurrencyCode(rawCurrency)
             ?: if (rawCurrency.isNotBlank()) CurrencyCatalog.find(rawCurrency).code else CurrencyCatalog.DEFAULT_BASE_CURRENCY
 
-        val activeAccounts = accounts.filter { !it.archived }.ifEmpty { accounts }
+        val activeAccounts = accounts.filterNot { it.archived }
         val accountHint = primitiveString(obj, "accountHint").orEmpty().trim()
         val requestedAccountId = primitiveString(obj, "accountId")?.toLongOrNull()
         val resolvedAccountId = resolveAccountId(
@@ -631,25 +631,40 @@ class LlmBillParser(
             requestedName = primitiveString(obj, "accountName").orEmpty(),
             accountHint = accountHint,
             currency = origCurrency,
-            accounts = activeAccounts
+            accounts = activeAccounts,
+            allowFallback = type != TransactionType.TRANSFER
         )
+        val toAccountName = primitiveString(obj, "toAccountName").orEmpty().trim()
+        val toAccountHint = primitiveString(obj, "toAccountHint").orEmpty().trim().ifBlank { toAccountName }
+        val targetId = if (type == TransactionType.TRANSFER) {
+            resolveAccountId(
+                requestedId = primitiveString(obj, "toAccountId")?.toLongOrNull(),
+                requestedName = toAccountName,
+                accountHint = toAccountHint,
+                currency = origCurrency,
+                accounts = activeAccounts,
+                allowFallback = false
+            )?.takeIf { it != resolvedAccountId }
+        } else null
 
+        val merchant = primitiveString(obj, "merchant").orEmpty().trim()
+        val note = primitiveString(obj, "note").orEmpty().trim()
         val typedCategories = categories.filter { it.type.equals(type, ignoreCase = true) }
-            .ifEmpty { categories }
         val requestedCategoryId = primitiveString(obj, "categoryId")?.toLongOrNull()
         val requestedCategoryName = primitiveString(obj, "categoryName").orEmpty().trim()
-        val resolvedCategory = if (type == TransactionType.TRANSFER && requestedCategoryId == null && requestedCategoryName.isBlank()) {
+        val resolvedCategory = if (type == TransactionType.TRANSFER) {
             null
         } else {
             resolveCategory(
                 requestedId = requestedCategoryId,
                 requestedName = requestedCategoryName,
-                categories = typedCategories
+                categories = typedCategories,
+                type = type,
+                merchant = merchant,
+                context = "$note $sourceContextText"
             )
         }
 
-        val merchant = primitiveString(obj, "merchant").orEmpty().trim()
-        val note = primitiveString(obj, "note").orEmpty().trim()
         val confidence = primitiveString(obj, "confidence")
             ?.toFloatOrNull()
             ?.coerceIn(0f, 1f)
@@ -662,7 +677,7 @@ class LlmBillParser(
             defaultTimestamp
         }
 
-        val resolvedCategoryName = resolvedCategory?.name ?: requestedCategoryName
+        val resolvedCategoryName = resolvedCategory?.name.orEmpty()
         val explicitLlmTags = extractTagsString(obj)
         val inferredAutoTags = localRuleParser.inferAutoTags(
             sourcePackage = sourcePackage,
@@ -681,6 +696,8 @@ class LlmBillParser(
             origCurrency = origCurrency,
             accountId = resolvedAccountId,
             accountHint = accountHint,
+            toAccountId = targetId,
+            toAccountHint = if (type == TransactionType.TRANSFER) toAccountHint else "",
             categoryId = resolvedCategory?.id,
             categoryName = resolvedCategoryName,
             merchant = merchant,
@@ -779,13 +796,18 @@ class LlmBillParser(
         accounts: List<AccountEntity>,
         categories: List<CategoryEntity>
     ): Pair<String, String> {
-        val activeAccounts = accounts.filter { !it.archived }.ifEmpty { accounts }
+        val activeAccounts = accounts.filterNot { it.archived }
         val accountsDesc = activeAccounts.joinToString("\n") { acc ->
             "- id=${acc.id}, name=\"${acc.name}\", currency=${acc.currencyCode}, group=${acc.groupType}"
         }.ifBlank { "(暂无账户)" }
+        val categoriesById = categories.associateBy { it.id }
         val categoriesDesc = categories.joinToString("\n") { cat ->
-            "- id=${cat.id}, name=\"${cat.name}\", type=${cat.type}"
-        }.ifBlank { "(暂无分类)" }
+            val parent = cat.parentId?.let(categoriesById::get)
+            val name = if (parent == null) cat.name else "${parent.name} / ${cat.name}"
+            "- id=${cat.id}, name=\"$name\", type=${cat.type}"
+        }.ifBlank { "(暂无分类)" } +
+            "\n按收支方向从列表选择，信息充分时优先具体子类。转账请填写转出和转入账户，分类留空。无法确定的字段填 null。" +
+            "\n跳过待支付、失败和预计到账的消息。退款到账只记实际退回的收入，原单金额不再计入。"
         return accountsDesc to categoriesDesc
     }
 
@@ -813,7 +835,8 @@ $categoriesDesc
      "type": "EXPENSE 或 INCOME 或 TRANSFER",
      "amount": "纯数字金额字符串如 15.00",
      "currency": "ISO 4217 币种代码如 CNY, USD, EUR, GBP",
-     "accountId": 匹配的账户id或null,
+     "accountId": 付款或收款账户id或null,
+     "toAccountId": 仅转账时填写转入账户id或null,
      "accountHint": "银行卡尾号4位数字如6688，无则空字符串",
      "categoryId": 匹配的分类id或null,
      "categoryName": "匹配的分类名称",
@@ -841,7 +864,8 @@ $categoriesDesc
     "currency": "ISO 4217 币种代码如 CNY, USD, EUR, GBP, JPY, HKD",
     "merchant": "商户或交易对象名称",
     "categoryName": "最匹配的分类名称",
-    "accountName": "最匹配的账户名称",
+    "accountName": "最匹配的账户名称，转账时为转出账户",
+    "toAccountName": "仅转账时填写转入账户名称",
     "note": "简短中文备注",
     "tags": "可选标签，英文逗号分隔，无则空字符串",
     "timestampOffsetDays": 0
@@ -881,7 +905,8 @@ $categoriesDesc
      "type": "EXPENSE 或 INCOME 或 TRANSFER",
      "amount": "实付总金额纯数字字符串如 45.50",
      "currency": "ISO 4217 币种代码如 CNY, USD, EUR, GBP, JPY, HKD",
-     "accountId": 匹配的账户id或null,
+     "accountId": 付款或收款账户id或null,
+     "toAccountId": 仅转账时填写转入账户id或null,
      "accountName": "匹配的账户名称",
      "accountHint": "图片中银行卡尾号4位数字如6688，无则空字符串",
      "categoryId": 匹配的分类id或null,
@@ -900,7 +925,8 @@ $categoriesDesc
         requestedName: String,
         accountHint: String,
         currency: String,
-        accounts: List<AccountEntity>
+        accounts: List<AccountEntity>,
+        allowFallback: Boolean
     ): Long? {
         if (accounts.isEmpty()) return null
         if (requestedId != null && accounts.any { it.id == requestedId }) {
@@ -908,12 +934,13 @@ $categoriesDesc
         }
         if (requestedName.isNotBlank()) {
             accounts.firstOrNull { it.name.equals(requestedName, ignoreCase = true) }?.let { return it.id }
-            accounts.firstOrNull { it.name.contains(requestedName, ignoreCase = true) }?.let { return it.id }
-            accounts.firstOrNull { it.name.length >= 2 && requestedName.contains(it.name, ignoreCase = true) }?.let { return it.id }
+            accounts.singleOrNull { requestedName.length >= 2 && it.name.contains(requestedName, ignoreCase = true) }?.let { return it.id }
+            accounts.singleOrNull { it.name.length >= 2 && requestedName.contains(it.name, ignoreCase = true) }?.let { return it.id }
         }
         if (accountHint.isNotBlank()) {
-            accounts.firstOrNull { it.name.contains(accountHint) }?.let { return it.id }
+            accounts.singleOrNull { it.name.contains(accountHint, ignoreCase = true) }?.let { return it.id }
         }
+        if (!allowFallback) return null
         accounts.firstOrNull { it.currencyCode.equals(currency, ignoreCase = true) }?.let { return it.id }
         return accounts.firstOrNull()?.id
     }
@@ -921,16 +948,29 @@ $categoriesDesc
     private fun resolveCategory(
         requestedId: Long?,
         requestedName: String,
-        categories: List<CategoryEntity>
+        categories: List<CategoryEntity>,
+        type: String,
+        merchant: String,
+        context: String
     ): CategoryEntity? {
         if (categories.isEmpty()) return null
-        if (requestedId != null) {
-            categories.firstOrNull { it.id == requestedId }?.let { return it }
+        val byId = categories.firstOrNull { it.id == requestedId }
+        val byName = findExactCategoryMatch(requestedName, categories)
+        val requested = when {
+            byId == null -> byName
+            byName?.parentId == byId.id -> byName
+            else -> byId
         }
-        if (requestedName.isNotBlank()) {
-            findBestCategoryMatch(listOf(requestedName), categories)?.let { return it }
+        if (requested?.parentId != null || requested?.isSystem == false) return requested
+
+        // 仅用这一笔的商户和摘要补全缺失或过宽的分类，避免拆单时互相污染。
+        val inferred = localRuleParser.resolveCategory(type, merchant, context, "", categories)
+        val fallback = if (type == TransactionType.INCOME) "其他收入" else "其他支出"
+        if (requested != null && requested.name != fallback) {
+            return inferred?.takeIf { it.parentId == requested.id } ?: requested
         }
-        return categories.firstOrNull()
+        if (inferred != null && inferred.name != fallback) return inferred
+        return findBestCategoryMatch(listOf(requestedName), categories) ?: inferred
     }
 
     private fun primitiveString(obj: JsonObject, key: String): String? {

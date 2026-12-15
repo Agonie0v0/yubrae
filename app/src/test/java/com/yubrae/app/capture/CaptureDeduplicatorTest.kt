@@ -261,6 +261,33 @@ class CaptureDeduplicatorTest {
     }
 
     @Test
+    fun incompleteAiTransferKeepsLogAndLeavesBothBalancesAlone() = runTest {
+        val server = TestHttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { exchange ->
+            val body = """
+                {"choices":[{"message":{"role":"assistant","content":"{\"isTransaction\":true,\"type\":\"TRANSFER\",\"amount\":\"6.00\",\"toAccountName\":\"微信零钱\"}"}}]}
+            """.trimIndent().toByteArray(StandardCharsets.UTF_8)
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        server.start()
+        try {
+            currentSettings = currentSettings.copy(
+                llmEnabled = true, llmBaseUrl = "http://127.0.0.1:${server.address.port}/v1/", llmApiKey = "sk-demo"
+            )
+            val result = buildOrchestrator().handleIncomingCapture(
+                CaptureInput(CaptureChannel.SHARE, "test", "操作完成", "账户调拨 6.00"), false
+            )
+            assertEquals(ParseStatus.FAILED, result.status)
+            assertTrue(result.message.contains("转账账户"))
+            assertEquals(ParseStatus.FAILED, rawLogDao.getAll().single().parseStatus)
+            assertTrue(transactionDao.getAll().isEmpty())
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
     fun testParseTextDoesNotPersistLogsAndLlmFallbackTriggersWhenLocalMisses() = runTest {
         val server = TestHttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/") { exchange ->
@@ -490,6 +517,51 @@ class CaptureDeduplicatorTest {
         assertEquals(threeMeals.id, match.mergedRequest.categoryId)
         assertEquals("早餐", match.mergedRequest.tags)
         assertEquals("零钱", match.mergedRequest.note)
+    }
+
+    @Test
+    fun richerBillCanUpgradeAutomaticFallbackButPreservesCorrectedCategoryAndSavedDetails() = runTest {
+        DefaultSeedData.ensurePresetCategories(categoryDao)
+        val categories = categoryDao.getAll().associateBy { it.id }
+        val other = categories.values.single { it.name == "其他支出" }
+        val parent = categories.values.single { it.name == "交通出行" }
+        val subway = categories.values.single { it.name == "地铁公交" }
+        val wallet = accountDao.getByName("微信零钱")!!
+        val tx = TransactionEntity(
+            id = 21L, type = TransactionType.EXPENSE, timestamp = 1_796_000_000_000L,
+            origAmountMicros = 100_000L, origCurrency = "CNY", accountId = wallet.id,
+            accountAmountMicros = 100_000L, accountCurrency = "CNY", categoryId = other.id,
+            merchant = "地铁", rawEventId = 9L, sourceType = CaptureChannel.NOTIFICATION,
+            status = TransactionStatus.CONFIRMED, excludeFromBudget = true, excludeFromStats = true,
+            attachmentPaths = "ticket.png", ledgerId = 12L, reimbursedTxId = 88L,
+            feeAmountMicros = 2_000L, discountAmountMicros = 3_000L
+        )
+        val originalLog = RawCaptureLogEntity(
+            id = 9L, channel = CaptureChannel.NOTIFICATION, sourcePackage = "com.tencent.mm",
+            title = "支付成功", content = "地铁", parseStatus = ParseStatus.MATCHED_LOCAL,
+            extractedJson = """{"categoryId":${other.id}}""", linkedTransactionId = tx.id
+        )
+        val incoming = ParsedBillDraft(
+            type = tx.type, origAmountMicros = tx.origAmountMicros, origCurrency = tx.origCurrency,
+            accountId = wallet.id, categoryId = subway.id, categoryName = subway.name,
+            merchant = tx.merchant, timestamp = tx.timestamp + 12_000L, parserUsed = "SCREEN_BILL_DETAIL"
+        )
+        fun merge(existing: TransactionEntity) = requireNotNull(CaptureDeduplicator().findMatchAndMerge(
+            incomingDraft = incoming, incomingChannel = CaptureChannel.SCREEN,
+            incomingSourcePackage = "com.tencent.mm", incomingRawText = "地铁",
+            recentTransactions = listOf(existing), recentLogsByTxId = mapOf(tx.id to originalLog),
+            accountsById = mapOf(wallet.id to wallet), categoriesById = categories
+        )).mergedRequest
+
+        assertEquals(subway.id, merge(tx).categoryId)
+        val corrected = merge(tx.copy(categoryId = parent.id))
+        assertEquals(parent.id, corrected.categoryId)
+        assertEquals(tx.ledgerId, corrected.ledgerId)
+        assertTrue(corrected.excludeFromStats && corrected.excludeFromBudget)
+        assertEquals(tx.attachmentPaths, corrected.attachmentPaths)
+        assertEquals(tx.reimbursedTxId, corrected.reimbursedTxId)
+        assertEquals(tx.discountAmountMicros, corrected.discountAmountMicros)
+        assertEquals(tx.feeAmountMicros, corrected.feeAmountMicros)
     }
 
     @Test

@@ -38,6 +38,10 @@ class SmartInputParser(
         val cleanText = text.trim()
         if (cleanText.isEmpty()) return emptyList()
 
+        if (localRuleParser.isSingleRefundNotice(cleanText) || localRuleParser.isIncompletePayment("", cleanText)) {
+            return parseLocalBatch(cleanText, accounts, categories, aliases, nowMillis)
+        }
+
         if (settings.llmEnabled && llmBillParser != null && hasUsableLlmConfig(settings)) {
             val aiResult = llmBillParser.parseNaturalLanguageBatch(
                 text = cleanText,
@@ -71,8 +75,15 @@ class SmartInputParser(
         val cleanText = text.trim()
         if (cleanText.isEmpty()) return emptyList()
 
-        val activeAccounts = accounts.filter { !it.archived }.ifEmpty { accounts }
-        val rawSegments = splitClauses(cleanText)
+        val activeAccounts = accounts.filter { !it.archived }
+        // 粘贴多条通知时逐行检查状态，单条内的原消费和实退金额属于同一笔退款。
+        val rawSegments = cleanText.lines().flatMap { line ->
+            when {
+                localRuleParser.isIncompletePayment("", line) -> emptyList()
+                localRuleParser.isSingleRefundNotice(line) -> listOf(line)
+                else -> splitClauses(line)
+            }
+        }
         if (rawSegments.isEmpty()) return emptyList()
 
         val results = mutableListOf<ParsedBillDraft>()
@@ -131,6 +142,12 @@ class SmartInputParser(
         val normalizedClause = normalizeColloquialChineseMoney(clause)
         val clauseTimestamp = resolveClauseTimestamp(normalizedClause, effectiveDayOffset, nowMillis)
 
+        if (localRuleParser.hasSettledRefundAmount(normalizedClause)) {
+            val input = CaptureInput(CaptureChannel.SHARE, "smart_input", "", normalizedClause, clauseTimestamp)
+            return localRuleParser.parseHeuristicallyOnly(input, aliases, accounts, categories)
+                ?.copy(parserUsed = "LOCAL_SMART_INPUT")
+        }
+
         val strippedForAmount = stripNonAmountTokens(normalizedClause, accounts)
         val amountMatch = extractAmountAndCurrency(strippedForAmount, normalizedClause) ?: return null
         val (amountMicros, currency, matchedToken) = amountMatch
@@ -143,34 +160,36 @@ class SmartInputParser(
                 it.name.equals(title, true) || it.previousName.equals(title, true)
             }
         }?.type
-        val explicitCategory = presetType?.let { type ->
-            findExactCategoryMatch(title, categories.filter { it.type == type })
+        val explicitCategory = if (presetType != null) {
+            findExactCategoryMatch(title, categories.filter { it.type == presetType })
+        } else {
+            // 同名分类有歧义时仍按语义判断，唯一的自建分类可以直接指定收支方向。
+            findExactCategoryMatch(title, categories)
         }
-        val txType = presetType ?: inferTransactionType(normalizedClause)
+        val txType = explicitCategory?.type ?: presetType ?: inferTransactionType(normalizedClause)
         val transferPair = if (txType == TransactionType.TRANSFER) {
-            extractTransferAccounts(normalizedClause, accounts, aliases, currency)
+            // 金额可能正好隔开收款人和付款账户，保留分隔，避免把“张三 微信”当成一个账户。
+            extractTransferAccounts(normalizedClause.replaceFirst(matchedToken, " ").trim(), accounts, aliases, currency)
         } else {
             null
         }
 
         val accountHint = localRuleParser.extractAccountHint(normalizedClause)
-        val accountId = transferPair?.first ?: resolveSmartAccountId(
+        val accountId = if (transferPair != null) transferPair.first else resolveSmartAccountId(
             clause = normalizedClause,
             accountHint = accountHint,
             currency = currency,
             aliases = aliases,
-            accounts = accounts
+            accounts = accounts,
+            allowFallback = txType != TransactionType.TRANSFER
         )
-        val effectiveAccountHint = when {
-            transferPair?.second != null -> "->${transferPair.second!!.name}"
-            else -> accountHint
-        }
+        val transferTarget = transferPair?.second
 
         val merchant = extractCleanMerchant(
             clause = normalizedClause,
             matchedAmountToken = matchedToken,
             txType = txType,
-            transferTargetName = transferPair?.second?.name.orEmpty()
+            transferTargetName = transferTarget?.name.orEmpty()
         )
 
         val (resolvedCategoryId, resolvedCategoryName) = if (txType == TransactionType.TRANSFER) {
@@ -193,7 +212,9 @@ class SmartInputParser(
             origAmountMicros = amountMicros,
             origCurrency = currency,
             accountId = accountId,
-            accountHint = effectiveAccountHint,
+            accountHint = transferTarget?.let { "->${it.name}" } ?: accountHint,
+            toAccountId = transferTarget?.id,
+            toAccountHint = transferTarget?.name.orEmpty(),
             categoryId = resolvedCategoryId,
             categoryName = resolvedCategoryName,
             merchant = merchant,
@@ -557,22 +578,28 @@ class SmartInputParser(
         aliases: List<AccountAliasEntity>,
         currency: String
     ): Pair<Long?, AccountEntity?>? {
-        val match = TRANSFER_FROM_TO_REGEX.find(clause) ?: return null
-        val fromPart = match.groupValues[1].trim()
-        val toPart = match.groupValues[2].trim()
+        val match = TRANSFER_FROM_TO_REGEX.find(clause)
+            ?: CREDIT_REPAYMENT_REGEX.find(clause)
+            ?: TRANSFER_TO_ONLY_REGEX.find(clause)
+            ?: return null
+        // 两端独立判断。不能用“第一个同币种账户”替代未识别出的转出或转入账户。
+        fun matchSide(text: String): Long? {
+            if (text.isBlank()) return null
+            return resolveSmartAccountId(
+                clause = text,
+                accountHint = localRuleParser.extractAccountHint(text),
+                currency = currency,
+                aliases = aliases,
+                accounts = accounts,
+                allowFallback = false
+            )
+        }
 
-        val fromAccId = resolveSmartAccountId(
-            clause = fromPart,
-            accountHint = localRuleParser.extractAccountHint(fromPart),
-            currency = currency,
-            aliases = aliases,
-            accounts = accounts
-        )
-        val toAcc = findDirectAccountMatch(toPart, accounts)
-            ?: accounts.firstOrNull { acc ->
-                acc.id != fromAccId && matchesCommonAccountKeyword(toPart, acc)
-            }
-        return fromAccId to toAcc
+        val fromId = if (match.groupValues.size == 3) matchSide(match.groupValues[1]) else null
+        val toId = matchSide(match.groupValues.last())
+        // “转账给张三 200 元微信”中张三是收款人，仍可从后文提取付款账户。
+        if (toId == null && match.value.startsWith("转") && match.value.contains("给")) return null
+        return fromId to accounts.firstOrNull { it.id == toId && it.id != fromId }
     }
 
     private fun resolveSmartAccountId(
@@ -580,7 +607,8 @@ class SmartInputParser(
         accountHint: String,
         currency: String,
         aliases: List<AccountAliasEntity>,
-        accounts: List<AccountEntity>
+        accounts: List<AccountEntity>,
+        allowFallback: Boolean = true
     ): Long? {
         if (accounts.isEmpty()) return null
 
@@ -593,7 +621,8 @@ class SmartInputParser(
         }
 
         // 3. 常见口语账户词映射（如 "微信" -> "微信零钱", "信用卡" -> CREDIT 账户）
-        accounts.firstOrNull { matchesCommonAccountKeyword(clause, it) }?.let { return it.id }
+        val matches = accounts.filter { matchesCommonAccountKeyword(clause, it) }
+        if (allowFallback || matches.size == 1) matches.firstOrNull()?.let { return it.id }
 
         // 4. 复用 LocalRuleParser 完整路由（Alias + 币种兜底）
         val input = CaptureInput(
@@ -608,7 +637,8 @@ class SmartInputParser(
             accountHint = accountHint,
             currency = currency,
             aliases = aliases,
-            accounts = accounts
+            accounts = accounts,
+            allowFallback = allowFallback
         )
     }
 
@@ -743,8 +773,10 @@ class SmartInputParser(
         )
 
         private val TRANSFER_FROM_TO_REGEX = Regex(
-            "从\\s*([^\\s,，。;；]+?)\\s*转(?:到|入|给)\\s*([^\\s,，。;；0-9]+)"
+            "(?:从\\s*)?([^\\s,，。;；]+?)\\s*转(?:账)?(?:到|入|给)\\s*([^\\s,，。;；]+)"
         )
+        private val CREDIT_REPAYMENT_REGEX = Regex("(.*?)还\\s*(信用卡)")
+        private val TRANSFER_TO_ONLY_REGEX = Regex("^转(?:账)?(?:到|给)\\s*([^\\s,，。;；]+)")
         private val STRONG_TRANSFER_PHRASES = listOf(
             "转账给", "转给", "转到", "还信用卡", "还花呗", "还白条", "还款"
         )

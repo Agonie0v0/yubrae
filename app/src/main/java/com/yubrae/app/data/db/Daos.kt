@@ -72,6 +72,12 @@ interface TransactionDao {
     @Query("SELECT * FROM transactions WHERE ledger_id = :ledgerId ORDER BY timestamp DESC, id DESC")
     suspend fun getByLedgerId(ledgerId: Long): List<TransactionEntity>
 
+    @Query(
+        "SELECT * FROM transactions WHERE ledger_id = :ledgerId AND status = 'CONFIRMED' " +
+            "AND timestamp <= :through ORDER BY timestamp DESC, id DESC LIMIT :limit"
+    )
+    suspend fun getRecentConfirmed(ledgerId: Long, through: Long, limit: Int): List<TransactionEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(tx: TransactionEntity): Long
 

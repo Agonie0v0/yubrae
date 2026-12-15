@@ -39,6 +39,7 @@ public enum LedgerStoreError: LocalizedError, Equatable {
     case nonPositiveAmount
     case accountNotFound(Int64)
     case sameTransferAccount
+    case missingTransferSource
     case missingTransferTarget
     case transactionNotFound(Int64)
     case ledgerNotFound(Int64)
@@ -60,6 +61,7 @@ public enum LedgerStoreError: LocalizedError, Equatable {
         case .nonPositiveAmount: return "交易金额必须大于 0"
         case .accountNotFound(let id): return "账户不存在（id=\(id)）"
         case .sameTransferAccount: return "转出与转入账户不能相同"
+        case .missingTransferSource: return "转账交易必须指定转出账户"
         case .missingTransferTarget: return "转账交易必须指定目标账户"
         case .transactionNotFound(let id): return "交易不存在（id=\(id)）"
         case .ledgerNotFound(let id): return "账本不存在（id=\(id)）"
@@ -2433,19 +2435,20 @@ public final class LedgerStore: ObservableObject {
     @discardableResult
     public func recordExternalBill(_ params: ExternalBillParams) throws -> TransactionDto {
         let targetCurrency = CurrencyCatalog.normalizeAlias(params.currency ?? settings.baseCurrency)
-        let pool = activeAccounts.isEmpty ? accounts : activeAccounts
-        guard let matchedAccount = resolveAccount(hint: params.accountNameOrHint, currency: targetCurrency, in: pool) else {
+        let isTransfer = params.type == TransactionType.TRANSFER
+        let pool = activeAccounts
+        guard let matchedAccount = resolveAccount(
+            hint: params.accountNameOrHint, currency: targetCurrency, in: pool, allowFallback: !isTransfer
+        ) else {
+            if isTransfer { throw LedgerStoreError.missingTransferSource }
             throw LedgerStoreError.accountNotFound(0)
         }
 
         var matchedToAccountId: Int64?
-        if params.type == TransactionType.TRANSFER {
-            if let toHint = params.toAccountNameOrHint {
-                matchedToAccountId = resolveAccount(hint: toHint, currency: targetCurrency, in: pool.filter { $0.id != matchedAccount.id })?.id
-            }
-            if matchedToAccountId == nil {
-                matchedToAccountId = pool.first(where: { $0.id != matchedAccount.id })?.id
-            }
+        if isTransfer {
+            matchedToAccountId = resolveAccount(
+                hint: params.toAccountNameOrHint, currency: targetCurrency, in: pool, allowFallback: false
+            )?.id
         }
 
         let cleanNote = params.note.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2463,7 +2466,8 @@ public final class LedgerStore: ObservableObject {
                 name: params.categoryName,
                 type: params.type,
                 merchant: params.merchant,
-                hintText: "\(params.merchant) \(combinedNote)"
+                hintText: combinedNote,
+                rememberThrough: params.timestamp
             )
 
         let explicitTags = ExternalBillUrlParser.normalizeTags(params.tags)
@@ -2495,20 +2499,33 @@ public final class LedgerStore: ObservableObject {
 
     @discardableResult
     public func recordParsedDraft(_ draft: ParsedBillDraft, ledgerId: Int64? = nil) throws -> TransactionDto {
-        let pool = activeAccounts.isEmpty ? accounts : activeAccounts
+        let pool = activeAccounts
         let normalizedCurrency = CurrencyCatalog.normalizeAlias(draft.origCurrency)
-        let accountId = draft.accountId ?? resolveAccount(hint: draft.accountHint, currency: normalizedCurrency, in: pool)?.id
-        guard let resolvedAccountId = accountId else {
-            throw LedgerStoreError.accountNotFound(0)
+        if draft.type == TransactionType.TRANSFER {
+            guard let source = draft.accountId, pool.contains(where: { $0.id == source }) else {
+                throw LedgerStoreError.missingTransferSource
+            }
+            guard let target = draft.toAccountId, pool.contains(where: { $0.id == target }) else {
+                throw LedgerStoreError.missingTransferTarget
+            }
         }
-        let categoryId = draft.type == TransactionType.TRANSFER
-            ? nil
-            : (draft.categoryId ?? resolveCategory(
+        let accountId = draft.accountId ?? resolveAccount(hint: draft.accountHint, currency: normalizedCurrency, in: pool)?.id
+        guard let resolvedAccountId = accountId, pool.contains(where: { $0.id == resolvedAccountId }) else {
+            throw LedgerStoreError.accountNotFound(accountId ?? 0)
+        }
+        let categoryId: Int64?
+        if draft.type == TransactionType.TRANSFER {
+            categoryId = nil
+        } else if let selected = category(byId: draft.categoryId), selected.type == draft.type {
+            categoryId = selected.id
+        } else {
+            categoryId = resolveCategory(
                 name: draft.categoryName,
                 type: draft.type,
                 merchant: draft.merchant,
-                hintText: "\(draft.merchant) \(draft.note)"
-            )?.id)
+                hintText: draft.note
+            )?.id
+        }
         let cleanTags = ExternalBillUrlParser.normalizeTags(draft.tags)
         let req = RecordTransactionRequest(
             type: draft.type,
@@ -2940,7 +2957,9 @@ public final class LedgerStore: ObservableObject {
         }
     }
 
-    private func resolveAccount(hint: String?, currency: String, in pool: [AccountDto]) -> AccountDto? {
+    private func resolveAccount(
+        hint: String?, currency: String, in pool: [AccountDto], allowFallback: Bool = true
+    ) -> AccountDto? {
         guard !pool.isEmpty else { return nil }
         if let hint = hint?.trimmingCharacters(in: .whitespacesAndNewlines), !hint.isEmpty {
             if let exact = pool.first(where: { $0.name.caseInsensitiveCompare(hint) == .orderedSame }) {
@@ -3001,6 +3020,7 @@ public final class LedgerStore: ObservableObject {
                 }
             }
 
+            guard allowFallback else { return nil }
             let lowerHint = hint.lowercased()
             if (lowerHint.contains("信用卡") || lowerHint.contains("贷记卡")),
                let credit = pool.first(where: { $0.groupType == AccountGroup.CREDIT }) {
@@ -3011,6 +3031,7 @@ public final class LedgerStore: ObservableObject {
                 return debit
             }
         }
+        guard allowFallback else { return nil }
         let normCur = CurrencyCatalog.normalizeAlias(currency)
         if let byCur = pool.first(where: { $0.currencyCode.uppercased() == normCur }) {
             return byCur
@@ -3022,11 +3043,11 @@ public final class LedgerStore: ObservableObject {
         name: String?,
         type: String,
         merchant: String = "",
-        hintText: String = ""
+        hintText: String = "",
+        rememberThrough: Int64? = nil
     ) -> CategoryDto? {
         let pool = categories.filter { $0.type.caseInsensitiveCompare(type) == .orderedSame }
-        if let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
-           let match = PresetCatalog.bestMatch([name], in: pool) {
+        if let name, let match = PresetCatalog.exactMatch(name, in: pool) {
             return match
         }
         if !merchant.isEmpty || !hintText.isEmpty {
@@ -3039,8 +3060,36 @@ public final class LedgerStore: ObservableObject {
                 return inferred
             }
         }
+        if let name, let match = PresetCatalog.bestMatch([name], in: pool) { return match }
+        if let rememberThrough,
+           let previous = rememberedCategory(merchant: merchant, type: type, through: rememberThrough) {
+            return previous
+        }
         let fallback = type == TransactionType.INCOME ? "其他收入" : "其他支出"
-        return pool.first(where: { $0.name == fallback }) ?? pool.first
+        return PresetCatalog.exactMatch(fallback, in: pool)
+    }
+
+    private func rememberedCategory(merchant: String, type: String, through timestamp: Int64) -> CategoryDto? {
+        let key = merchant.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let generic = ["支付宝", "微信支付", "微信", "财付通", "银联", "云闪付", "apple pay", "商户", "未知商户", "其他"]
+        guard key.count >= 2, !generic.contains(key), !key.contains("银行"), !key.hasSuffix("平台商户"),
+              !key.hasSuffix("信息技术有限公司"), !key.hasSuffix("网络有限公司") else { return nil }
+        let ledgerId = resolveTargetLedgerId(requested: settings.activeLedgerId, existing: nil)
+        let matches = transactions.filter {
+            $0.ledgerId == ledgerId && $0.status == TransactionStatus.CONFIRMED && $0.type == type &&
+                $0.timestamp <= timestamp && $0.merchant.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == key
+        }.sorted { lhs, rhs in
+            lhs.timestamp == rhs.timestamp ? lhs.id > rhs.id : lhs.timestamp > rhs.timestamp
+        }
+        var choices: [Int64] = []
+        for tx in matches {
+            guard let category = category(byId: tx.categoryId), category.type == type,
+                  category.name != "其他收入", category.name != "其他支出" else { continue }
+            choices.append(category.id)
+            if choices.count == 5 { break }
+        }
+        let winner = Dictionary(grouping: choices, by: { $0 }).first { $0.value.count > choices.count / 2 }
+        return category(byId: winner?.key)
     }
 
     private func resolveTargetLedgerId(requested: Int64, existing: Int64?) -> Int64 {

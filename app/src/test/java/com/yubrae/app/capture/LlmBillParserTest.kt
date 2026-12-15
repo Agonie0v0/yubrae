@@ -117,6 +117,38 @@ class LlmBillParserTest {
     }.toString()
 
     @Test
+    fun batchUsesEachItemsDetailsAndRespectsExplicitChildrenAndAccountDirections() {
+        val choices = categories + listOf(
+            CategoryEntity(id = 11, parentId = 10, name = "咖啡茶饮", type = TransactionType.EXPENSE),
+            CategoryEntity(id = 12, parentId = 10, name = "外卖", type = TransactionType.EXPENSE),
+            CategoryEntity(id = 13, name = "其他支出", type = TransactionType.EXPENSE)
+        )
+        val drafts = parser.extractBatchDraftsFromContent(
+            rawContent = """[
+                {"amount":"20","merchant":"瑞幸咖啡","categoryId":10},
+                {"amount":"40","categoryId":30,"categoryName":"不存在的分类"},
+                {"amount":"10","categoryId":10,"categoryName":"餐饮美食 / 外卖"},
+                {"amount":"5","type":"TRANSFER","accountId":1,"toAccountId":2,"categoryId":10},
+                {"amount":"6","type":"TRANSFER","toAccountName":"微信零钱","categoryName":"餐饮美食"}
+            ]""",
+            nowMillis = 1_798_500_000_000L, accounts = accounts, categories = choices,
+            sourceContextText = "瑞幸咖啡 20，其他 40，外卖 10，转账 5，转账 6"
+        )
+        assertEquals(listOf(11L, 13L, 12L, null, null), drafts.map { it.categoryId })
+        assertEquals(2L, drafts[3].toAccountId)
+        assertEquals("", drafts[3].categoryName)
+        assertNull(drafts[4].accountId)
+        assertEquals(1L, drafts[4].toAccountId)
+        val noIncome = parser.extractBillDraftFromContent(
+            """{"type":"INCOME","amount":"1","categoryId":10,"categoryName":"餐饮美食"}""",
+            1_798_500_000_000L, accounts, choices.filter { it.type == TransactionType.EXPENSE }
+        )
+        assertNotNull(noIncome)
+        assertNull(noIncome?.categoryId)
+        assertEquals("", noIncome?.categoryName)
+    }
+
+    @Test
     fun buildChatCompletionsUrl_handlesTrailingSlashAndDirectEndpoint() {
         assertEquals(
             "https://api.openai.com/v1/chat/completions",

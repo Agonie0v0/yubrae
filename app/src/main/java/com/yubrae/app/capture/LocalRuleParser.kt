@@ -25,6 +25,9 @@ class LocalRuleParser {
         if (combined.isBlank()) return true
         val lower = combined.lowercase(Locale.ROOT)
 
+        // “退款成功，预计 3 个工作日到账”是进度通知。正文的失败状态也优先于通用成功标题。
+        if (isIncompletePayment(title, content)) return true
+
         // 1. 验证码 / 取件码 / 安全码等绝对噪声
         if (STRONG_NOISE_KEYWORDS.any { lower.contains(it) }) {
             return true
@@ -150,12 +153,15 @@ class LocalRuleParser {
         categories: List<CategoryEntity>
     ): ParsedBillDraft? {
         val combinedText = buildCombinedText(input.title, input.content)
+        val hasSettledRefund = hasSettledRefundAmount(combinedText)
         val candidates = buildList {
             if (input.content.isNotBlank()) add(input.content)
             if (combinedText.isNotBlank() && combinedText != input.content) add(combinedText)
         }
 
         for (rule in rules) {
+            // “原消费100元，退款到账20元”中的消费金额属于原单，交给退款金额解析。
+            if (rule.isBuiltIn && hasSettledRefund) continue
             if (!matchesSourcePackage(rule.sourcePackage, input.sourcePackage)) continue
             if (!matchesChannel(rule.channelType, input.channel)) continue
 
@@ -172,8 +178,12 @@ class LocalRuleParser {
                     targetText = targetText,
                     amountGroup = rule.amountGroup
                 )
-                val rawHint = groupValueOrNull(match, rule.accountHintGroup).orEmpty().trim()
-                val accountHint = rawHint.ifBlank { extractAccountHint(combinedText) }
+                // 旧内置规则的尾号分组会吞掉带空格的四位金额，统一走带币种校验的提取器。
+                val accountHint = if (rule.isBuiltIn) {
+                    extractAccountHint(combinedText)
+                } else {
+                    groupValueOrNull(match, rule.accountHintGroup).orEmpty().trim().ifBlank { extractAccountHint(combinedText) }
+                }
 
                 val rawMerchant = groupValueOrNull(match, rule.merchantGroup).orEmpty()
                 val cleanedMerchant = cleanMerchant(rawMerchant).ifBlank {
@@ -189,14 +199,20 @@ class LocalRuleParser {
                     accounts = accounts
                 )
 
-                val category = resolveCategory(
+                // 自建规则里明确指定的分类优先。内置规则的默认值和通用“其他”仍作为兜底。
+                val requested = rule.defaultCategoryName.trim()
+                val specified = if (!rule.isBuiltIn && requested.isNotEmpty() && requested !in FALLBACK_CATEGORIES) {
+                    findExactCategoryMatch(requested, categories.filter { it.type.equals(rule.transactionType, true) })
+                } else null
+                val category = specified ?: resolveCategory(
                     type = rule.transactionType,
                     merchant = cleanedMerchant,
                     fullText = combinedText,
-                    ruleDefaultCategoryName = rule.defaultCategoryName,
+                    // 微信、支付宝通用付款模板的“日用购物”只表示支付成功，无法确定商品类别。
+                    ruleDefaultCategoryName = if (rule.isBuiltIn && requested != "日用购物") requested else "",
                     categories = categories
                 )
-                val resolvedCategoryName = category?.name ?: rule.defaultCategoryName
+                val resolvedCategoryName = category?.name ?: fallbackCategoryName(rule.transactionType)
                 val autoTags = inferAutoTags(
                     sourcePackage = input.sourcePackage,
                     merchant = cleanedMerchant,
@@ -240,20 +256,22 @@ class LocalRuleParser {
     ): ParsedBillDraft? {
         val combinedText = buildCombinedText(input.title, input.content)
         val cleanedText = stripBalanceClauses(combinedText)
-        val lower = cleanedText.lowercase(Locale.ROOT)
+        val lower = cleanedText.lowercase(Locale.ROOT).replace(PAYMENT_CHANNEL_LABEL, " ")
+        val refund = SETTLED_REFUND_AMOUNT.find(cleanedText)
 
         val hasExpenseCue = EXPENSE_VERBS.any { lower.contains(it) }
         val hasIncomeCue = INCOME_VERBS.any { lower.contains(it) }
         if (!hasExpenseCue && !hasIncomeCue) return null
 
         val type = when {
+            refund != null -> TransactionType.INCOME
             hasIncomeCue && !hasExpenseCue -> TransactionType.INCOME
             hasExpenseCue && !hasIncomeCue -> TransactionType.EXPENSE
             else -> inferDominantType(lower)
         }
 
-        val extracted = extractAmountAndCurrency(cleanedText) ?: return null
-        val (amountMicros, currency) = extracted
+        val extracted = if (refund != null) amountFromMatch(refund, refund.value) else extractAmountAndCurrency(cleanedText)
+        val (amountMicros, currency) = extracted ?: return null
         if (amountMicros <= 0L) return null
 
         val accountHint = extractAccountHint(combinedText)
@@ -266,7 +284,7 @@ class LocalRuleParser {
             aliases = aliases,
             accounts = accounts
         )
-        val defaultCat = if (type == TransactionType.INCOME) "其他收入" else "其他支出"
+        val defaultCat = fallbackCategoryName(type)
         val category = resolveCategory(
             type = type,
             merchant = merchant,
@@ -338,7 +356,8 @@ class LocalRuleParser {
         accountHint: String,
         currency: String,
         aliases: List<AccountAliasEntity>,
-        accounts: List<AccountEntity>
+        accounts: List<AccountEntity>,
+        allowFallback: Boolean = true
     ): Long? {
         if (accounts.isEmpty()) return null
         val activeIds = accounts.map { it.id }.toSet()
@@ -358,7 +377,7 @@ class LocalRuleParser {
         // 2. 按 priority 降序匹配 REGEX / KEYWORD / PACKAGE
         for (alias in enabledAliases) {
             val matched = when (alias.matchType.uppercase(Locale.ROOT)) {
-                AliasMatchType.REGEX -> compileRegex(alias.pattern)?.containsMatchIn(fullText) == true
+                AliasMatchType.REGEX -> alias.pattern.isNotBlank() && compileRegex(alias.pattern)?.containsMatchIn(fullText) == true
                 AliasMatchType.KEYWORD -> alias.pattern.isNotBlank() &&
                     fullText.contains(alias.pattern.trim(), ignoreCase = true)
                 AliasMatchType.PACKAGE -> alias.pattern.isNotBlank() &&
@@ -367,6 +386,7 @@ class LocalRuleParser {
             }
             if (matched) return alias.accountId
         }
+        if (!allowFallback) return null
 
         // 3. 若消费币种为外币，尝试匹配同币种账户（优先 FOREIGN 组）；银行短信/银行卡兜底优先储蓄卡或信用卡
         val upperCurrency = currency.uppercase(Locale.ROOT)
@@ -433,22 +453,27 @@ class LocalRuleParser {
         ruleDefaultCategoryName: String,
         categories: List<CategoryEntity>
     ): CategoryEntity? {
-        if (categories.isEmpty()) return null
+        val isIncome = type.equals(TransactionType.INCOME, ignoreCase = true)
+        if (!isIncome && !type.equals(TransactionType.EXPENSE, ignoreCase = true)) return null
         val typedCategories = categories.filter { it.type.equals(type, ignoreCase = true) }
-            .ifEmpty { categories }
+        if (typedCategories.isEmpty()) return null
 
-        val mappingRules = if (type == TransactionType.INCOME) INCOME_CATEGORY_KEYWORDS else EXPENSE_CATEGORY_KEYWORDS
-        val trimmedMerchant = merchant.trim()
-        val fullHaystack = "$merchant $fullText".lowercase(Locale.ROOT)
+        val mappingRules = if (isIncome) INCOME_CATEGORY_KEYWORDS else EXPENSE_CATEGORY_KEYWORDS
+        val trimmedMerchant = classificationText(merchant)
+        val fullHaystack = "$trimmedMerchant " + classificationText(fullText)
+
+        // 退款单中的商户属于原交易，例如闲鱼退款与闲置转卖需要区分。
+        if (isIncome && hasSettledRefundAmount(fullHaystack)) {
+            findBestCategoryMatch(REFUND_CANDIDATE_CATEGORIES, typedCategories)?.let { return it }
+        }
 
         // 商户优先匹配：若商户明确且不属于泛平台/泛渠道壳商户，优先仅基于商户名归类，防止底部广告/杂项词抢占分类
         if (trimmedMerchant.isNotEmpty() && !isGenericPlatformShellMerchant(trimmedMerchant)) {
-            val merchantLower = trimmedMerchant.lowercase(Locale.ROOT)
             for ((keywords, candidateCategoryNames) in mappingRules) {
-                if (keywords.any { merchantLower.contains(it) }) {
+                if (keywords.any { matchesKeyword(trimmedMerchant, it) }) {
                     val matched = findBestCategoryMatch(candidateCategoryNames, typedCategories)
                     if (matched != null) {
-                        if (type == TransactionType.EXPENSE &&
+                        if (!isIncome &&
                             shouldPreferTakeoutOverMerchantDining(candidateCategoryNames, fullHaystack)
                         ) {
                             findBestCategoryMatch(TAKEOUT_CANDIDATE_CATEGORIES, typedCategories)?.let { return it }
@@ -460,18 +485,32 @@ class LocalRuleParser {
         }
 
         for ((keywords, candidateCategoryNames) in mappingRules) {
-            if (keywords.any { fullHaystack.contains(it) }) {
+            if (keywords.any { matchesKeyword(fullHaystack, it) }) {
                 findBestCategoryMatch(candidateCategoryNames, typedCategories)?.let { return it }
             }
         }
 
-        if (ruleDefaultCategoryName.isNotBlank()) {
+        if (ruleDefaultCategoryName.isNotBlank() && ruleDefaultCategoryName.trim() !in FALLBACK_CATEGORIES) {
             findBestCategoryMatch(listOf(ruleDefaultCategoryName), typedCategories)?.let { return it }
         }
 
-        val fallbackName = if (type == TransactionType.INCOME) "其他收入" else "其他支出"
-        return findBestCategoryMatch(listOf(fallbackName), typedCategories) ?: typedCategories.firstOrNull()
+        return findExactCategoryMatch(fallbackCategoryName(type), typedCategories)
     }
+
+    private fun fallbackCategoryName(type: String): String = when {
+        type.equals(TransactionType.INCOME, true) -> "其他收入"
+        type.equals(TransactionType.EXPENSE, true) -> "其他支出"
+        else -> ""
+    }
+
+    // 移除配送地址、站点地标和商品修饰语，保留“酒店同款浴巾”“地铁玩具”等商品本身。
+    private fun classificationText(raw: String): String = raw.lowercase(Locale.ROOT)
+        .replace(CLASSIFICATION_NOISE, " ")
+        .trim()
+
+    // 短英文缩写只接受完整词。Lawson 中的 aws、Business 中的 bus 都不是分类线索。
+    private fun matchesKeyword(text: String, keyword: String): Boolean =
+        SHORT_KEYWORD_PATTERNS[keyword]?.containsMatchIn(text) ?: text.contains(keyword)
 
     private fun isGenericPlatformShellMerchant(merchant: String): Boolean {
         val trimmed = merchant.trim()
@@ -492,30 +531,35 @@ class LocalRuleParser {
         return TAKEOUT_OVERRIDE_KEYWORDS.any { fullHaystack.contains(it) }
     }
 
+    internal fun hasSettledRefundAmount(text: String): Boolean =
+        SETTLED_REFUND_AMOUNT.containsMatchIn(text) && !EXPECTED_SETTLEMENT.containsMatchIn(text)
+
+    internal fun isIncompletePayment(title: String, content: String): Boolean =
+        EXPECTED_SETTLEMENT.containsMatchIn(content) || EXPECTED_SETTLEMENT.containsMatchIn(title) ||
+            (INCOMPLETE_PAYMENT.containsMatchIn(content) && !COMPLETED_PAYMENT.containsMatchIn(content)) ||
+            (INCOMPLETE_PAYMENT.containsMatchIn(title) && !COMPLETED_PAYMENT.containsMatchIn(content) &&
+                !COMPLETED_PAYMENT.containsMatchIn(title))
+
+    internal fun isSingleRefundNotice(text: String): Boolean =
+        ORIGINAL_ORDER.containsMatchIn(text) && SETTLED_REFUND_AMOUNT.findAll(text).take(2).count() == 1
+
+    private fun amountFromMatch(match: MatchResult, text: String): Pair<Long, String>? {
+        val (_, prefix, number, suffix) = match.groupValues
+        val amount = MoneyAmount.parseToMicros(number) ?: return null
+        if (amount <= 0L) return null
+        return amount to resolveCurrencyFromTokens(prefix, suffix, text)
+    }
+
     private fun extractAmountAndCurrency(cleanedText: String): Pair<Long, String>? {
         // 优先 1：动账动词紧跟币种与金额
         VERB_AMOUNT_REGEX.find(cleanedText)?.let { match ->
-            val prefixCur = match.groupValues.getOrNull(1).orEmpty()
-            val numStr = match.groupValues.getOrNull(2).orEmpty()
-            val suffixCur = match.groupValues.getOrNull(3).orEmpty()
-            val micros = MoneyAmount.parseToMicros(numStr)
-            if (micros != null && micros > 0L) {
-                val cur = resolveCurrencyFromTokens(prefixCur, suffixCur, cleanedText)
-                return micros to cur
-            }
+            amountFromMatch(match, cleanedText)?.let { return it }
         }
 
         // 优先 2：明确带币种符号或货币单位的金额（使用 findAll 跳过日期/编号等无币种纯数字）
         for (match in CURRENCY_AMOUNT_REGEX.findAll(cleanedText)) {
-            val prefixCur = match.groupValues.getOrNull(1).orEmpty()
-            val numStr = match.groupValues.getOrNull(2).orEmpty()
-            val suffixCur = match.groupValues.getOrNull(3).orEmpty()
-            if (prefixCur.isNotBlank() || suffixCur.isNotBlank()) {
-                val micros = MoneyAmount.parseToMicros(numStr)
-                if (micros != null && micros > 0L) {
-                    val cur = resolveCurrencyFromTokens(prefixCur, suffixCur, cleanedText)
-                    return micros to cur
-                }
+            if (match.groupValues[1].isNotBlank() || match.groupValues[3].isNotBlank()) {
+                amountFromMatch(match, cleanedText)?.let { return it }
             }
         }
 
@@ -579,7 +623,7 @@ class LocalRuleParser {
     internal fun extractSettledCnyMicros(text: String, origCurrency: String): Long? {
         if (origCurrency.equals(CurrencyCatalog.DEFAULT_BASE_CURRENCY, ignoreCase = true)) return null
         if (text.isBlank()) return null
-        val cleaned = stripBalanceClauses(text)
+        val cleaned = classificationText(stripBalanceClauses(text))
         val match = SETTLED_CNY_AMOUNT_REGEX.find(cleaned) ?: return null
         val numStr = match.groupValues.getOrNull(1)?.takeIf { it.isNotBlank() }
             ?: match.groupValues.getOrNull(2)?.takeIf { it.isNotBlank() }
@@ -927,6 +971,28 @@ class LocalRuleParser {
     }
 
     companion object {
+        private val FALLBACK_CATEGORIES = setOf("其他支出", "其他收入")
+        private val SHORT_KEYWORD_PATTERNS = listOf("aws", "bus", "spa", "etc", "psn", "wps", "ssd", "ktv", "kfc")
+            .associateWith { Regex("(?<![a-z])$it(?![a-z])") }
+        private val EXPECTED_SETTLEMENT = Regex("(?:预计|预估|等待|尚未|稍后|将于)[^，,。；;\\n]{0,20}(?:到账|入账|退回)")
+        private val INCOMPLETE_PAYMENT = Regex(
+            "(?:支付|付款|扣款|交易|转账|退款|还款)(?:已)?(?:失败|取消|关闭|未完成|处理中)" +
+                "|等待(?:买家)?付款|待支付|待付款|未支付|订单已取消|退款申请|申请退款|退款审核中"
+        )
+        private val COMPLETED_PAYMENT = Regex(
+            "(?:支付|付款|扣款|收款|转账|退款|还款)成功|退款(?:已)?(?:到账|入账)|(?:已|原路)退回|已全额退款"
+        )
+        private val PAYMENT_CHANNEL_LABEL = Regex("支付宝|微信支付(?!成功|完成|[：:\\s]*[¥￥0-9])|微信收款助手|收款方|付款方")
+        private val CLASSIFICATION_NOISE = Regex(
+            "(?:收货|配送|收件|寄送|送货|联系|送达)地址[:：]?\\s*[^\\n;；。·]*" +
+                "|(?:公交卡|交通卡|地铁卡|一卡通)(?=(?:保护)?(?:套|壳|贴|挂件|挂绳|夹|袋))" +
+                "|(?:地铁|公交车?|高铁|动车|火车|轻轨|铁路)(?=玩具|模型|积木|拼图|绘本|贴纸|摆件|手办|挂件|周边|同款)" +
+                "|(?:地铁|公交|高铁|火车)站?(?=旁|边|附近|对面|门口|路口|出口|入口)" +
+                "|(?:酒店|宾馆|民宿|客栈|旅馆)(?=同款|风|专用|用品|布草|香薰|拖鞋|洗漱|毛巾|浴巾|枕头|床单|四件套|一次性|模型|玩具)" +
+                "|航空(?=铝|级|杯|水杯|箱|包|材质|材料|模型|玩具)|机票(?=盲盒)" +
+                "|手机(?:银行|钱包)|会员(?:商店|超市|专属|折扣|优惠|积分|价)"
+        )
+
         private val STRONG_NOISE_KEYWORDS = listOf(
             "验证码", "校验码", "动态码", "动态口令", "一次性密码", "安全码", "取件码", "提货码",
             "verification code", "security code", "one-time password", "passcode", " otp"
@@ -1058,7 +1124,7 @@ class LocalRuleParser {
         private val COMMUTE_EXPLICIT_PHRASES = listOf(
             "乘车码", "扫码乘车", "刷码乘车", "出站扣费", "进站扣费", "乘车扣费", "地铁闸机", "地铁扣费",
             "地铁车费", "地铁票", "地铁乘车", "地铁刷卡", "地铁出行", "公交扣费", "公交车费", "公交票",
-            "公交乘车", "公交刷卡", "公共交通", "公交出行", "轨道交通", "刷卡乘车", "车费",
+            "公交乘车", "公交刷卡", "公共交通", "公交出行", "轨道交通", "刷卡乘车",
             "滴滴", "高德打车", "曹操出行", "t3出行", "花小猪", "享道出行", "如祺出行",
             "首汽约车", "神州专车", "网约车", "出租车", "打车",
             "共享单车", "哈啰单车", "青桔单车", "美团单车", "哈啰出行"
@@ -1142,17 +1208,24 @@ class LocalRuleParser {
         private const val CARD_LAST4_PREFIX_PATTERN =
             "(?:尾号|末四位|卡号[*xX]*|卡[（(]|ending\\s+in|card\\s*[*xX]*|\\([*]{2,}|(?:信用|储蓄|借记|贷记|银行)卡(?:尾号)?|(?:账户|账号)(?:尾号)?)"
 
-        private const val CARD_LAST4_LOOKAHEAD_PATTERN =
-            "(?!\\d|\\.|元|块|人民币|美元|美金|欧元|英镑|港币|港元|日元|新加坡元|新元|澳元|加元|瑞士法郎|瑞郎|新台币|韩元|USD|EUR|GBP|HKD|JPY|SGD|AUD|CAD|CHF|TWD|KRW|CNY|RMB)"
-
         private const val PREFIX_CURRENCY_PATTERN =
             "USD|EUR|GBP|HKD|JPY|SGD|AUD|CAD|CHF|TWD|KRW|CNY|RMB|US\\$|HK\\$|NT\\$|S\\$|A\\$|C\\$|JP¥|人民币|美元|美金|欧元|英镑|港币|港元|日元|新加坡元|新元|澳元|加元|瑞士法郎|瑞郎|新台币|韩元|\\$|€|£|¥|￥"
 
         private const val SUFFIX_CURRENCY_PATTERN =
             "元|美元|美金|欧元|英镑|港币|港元|日元|新加坡元|新元|澳元|加元|瑞士法郎|瑞郎|新台币|韩元|USD|EUR|GBP|HKD|JPY|SGD|AUD|CAD|CHF|TWD|KRW|CNY|RMB"
 
+        private const val CARD_LAST4_LOOKAHEAD_PATTERN =
+            "(?!\\d|\\.|\\s*(?:元|块|(?:人民币|$SUFFIX_CURRENCY_PATTERN)(?!\\s*(?:消费|支出|扣款|入账|[0-9]))))"
+
         private const val AMOUNT_NUMBER_PATTERN =
             "([0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?)(?![0-9.])(?!\\s*(?:年|月|日|号|时|分|秒|路|线|号线|次|站|-|/|:\\d))"
+
+        private val ORIGINAL_ORDER = Regex("原(?:订单|交易|支付|消费|付款|价|单)|订单金额|实付金额|【[^】]+银行】")
+        private val SETTLED_REFUND_AMOUNT = Regex(
+            "(?:退款(?:已)?(?:成功|到账|入账)|已退款|已退回|消费退款)\\s*(?:金额)?\\s*[:：]?\\s*[+＋]?" +
+                "($PREFIX_CURRENCY_PATTERN)?\\s*$AMOUNT_NUMBER_PATTERN\\s*($SUFFIX_CURRENCY_PATTERN)?",
+            RegexOption.IGNORE_CASE
+        )
 
         private val CARD_LAST4_REGEX = Regex(
             "$CARD_LAST4_PREFIX_PATTERN\\s*(\\d{4})$CARD_LAST4_LOOKAHEAD_PATTERN",
@@ -1300,7 +1373,8 @@ class LocalRuleParser {
         )
 
         private val GENERIC_PLATFORM_SHELL_SUBSTRINGS = listOf(
-            "平台商户", "信息技术", "技术有限公司", "淘宝闪购", "京东自营"
+            "平台商户", "信息技术", "技术有限公司", "淘宝闪购", "京东自营",
+            "携程", "飞猪", "去哪儿", "同程旅行", "马蜂窝"
         )
 
         private val PLATFORM_STORE_SUFFIX_REGEX = Regex(
@@ -1340,18 +1414,25 @@ class LocalRuleParser {
             listOf(
                 "考试", "报名费", "考证", "四六级", "雅思", "托福", "考研", "软考", "公考"
             ) to listOf("考试考证", "学习成长", "其他支出"),
+            // 先匹配用途，避免“手机壳”“手机充值”“笔记本电脑”命中更短的词。
             listOf(
-                "文具", "笔记本", "中性笔", "钢笔", "晨光", "得力", "a4纸", "打印", "复印", "办公用品"
-            ) to listOf("文具办公", "学习成长", "日用购物"),
-
+                "话费", "手机充值", "流量包", "中国移动", "中国联通", "中国电信", "宽带", "网费"
+            ) to listOf("话费宽带", "居家缴费", "数字服务"),
+            listOf(
+                "耳机", "airpods", "充电器", "充电宝", "数据线", "键盘", "鼠标",
+                "手机壳", "手机支架", "保护壳", "钢化膜", "路由器", "u盘", "移动硬盘"
+            ) to listOf("数码配件", "数码家电", "日用购物"),
             listOf(
                 "iphone", "ipad", "macbook", "手机", "电脑", "笔记本电脑", "平板",
                 "小米手机", "红米", "redmi", "华为手机", "thinkpad", "显卡", "内存条", "固态硬盘", "ssd", "显示器"
             ) to listOf("手机电脑", "数码家电", "日用购物"),
+            listOf("数码") to listOf("数码配件", "数码家电", "日用购物"),
             listOf(
-                "耳机", "airpods", "充电器", "充电宝", "数据线", "键盘", "鼠标",
-                "手机壳", "钢化膜", "路由器", "u盘", "移动硬盘", "数码"
-            ) to listOf("数码配件", "数码家电", "日用购物"),
+                "文具", "笔记本", "中性笔", "钢笔", "晨光", "得力", "a4纸", "打印", "复印", "办公用品"
+            ) to listOf("文具办公", "学习办公", "日用购物"),
+            listOf(
+                "水费", "电费", "燃气费", "燃气", "天然气", "煤气", "水电费", "国网", "国家电网", "南方电网", "自来水"
+            ) to listOf("水电燃气", "居家缴费", "其他支出"),
             listOf(
                 "空调", "冰箱", "洗衣机", "电视", "微波炉", "电饭煲", "吹风机",
                 "扫地机器人", "吸尘器", "空气净化器", "加湿器", "家电", "美的电器", "海尔", "格力", "戴森"
@@ -1389,24 +1470,18 @@ class LocalRuleParser {
                 "保健品", "维生素", "益生菌", "感冒", "消炎药", "创可贴", "口罩"
             ) to listOf("买药保健", "医疗健康", "日用购物"),
             listOf(
-                "医院", "门诊", "挂号", "诊所", "急诊", "住院", "就医", "医疗"
-            ) to listOf("看病挂号", "医疗健康", "其他支出"),
-            listOf(
                 "体检", "牙科", "口腔", "洗牙", "拔牙", "补牙", "眼科", "配镜"
             ) to listOf("体检牙科", "医疗健康", "其他支出"),
             listOf(
-                "医保", "医疗险", "百万医疗", "惠民保"
+                "医保", "医疗险", "医疗保险", "百万医疗", "惠民保"
             ) to listOf("医疗保险", "医疗健康", "金融保险"),
+            listOf(
+                "医院", "门诊", "挂号", "诊所", "急诊", "住院", "就医", "医疗"
+            ) to listOf("门诊住院", "医疗健康", "其他支出"),
 
             listOf(
                 "房租", "月租", "租房", "房贷", "按揭", "住房贷款"
             ) to listOf("房租房贷", "居家物业", "其他支出"),
-            listOf(
-                "水费", "电费", "燃气费", "燃气", "天然气", "煤气", "水电费", "国网", "国家电网", "南方电网", "自来水"
-            ) to listOf("水电燃气", "居家物业", "其他支出"),
-            listOf(
-                "话费", "手机充值", "流量包", "中国移动", "中国联通", "中国电信", "宽带", "网费"
-            ) to listOf("话费宽带", "居家物业", "数字订阅"),
             listOf(
                 "物业费", "物业", "维修费", "修水管", "开锁", "五金", "家装", "装修"
             ) to listOf("物业维修", "居家物业", "日用购物"),
@@ -1415,7 +1490,7 @@ class LocalRuleParser {
             ) to listOf("家政服务", "居家物业", "日用购物"),
 
             listOf(
-                "手续费", "汇损", "货币转换费", "服务费", "转账费"
+                "手续费", "汇损", "货币转换费", "转账费"
             ) to listOf("汇损手续费", "金融保险", "其他支出"),
             listOf(
                 "商业保险", "车险", "意外险", "重疾险", "寿险", "平安保险", "中国人寿", "保险"
@@ -1446,8 +1521,9 @@ class LocalRuleParser {
                 "万豪", "希尔顿", "洲际", "airbnb", "booking", "agoda", "hotel"
             ) to listOf("酒店民宿", "差旅住宿", "其他支出"),
             listOf(
-                "携程", "去哪儿", "飞猪", "同程", "马蜂窝", "景区", "门票", "迪士尼", "环球影城", "乐园", "博物馆"
+                "景区", "门票", "迪士尼", "环球影城", "乐园", "博物馆"
             ) to listOf("旅游门票", "差旅住宿", "休闲娱乐"),
+            listOf("纪念品", "旅行特产", "伴手礼") to listOf("纪念品", "旅行住宿"),
 
             listOf(
                 "openai", "chatgpt", "anthropic", "claude", "gemini", "copilot", "cursor", "midjourney", "云服务",
@@ -1464,7 +1540,7 @@ class LocalRuleParser {
             ) to listOf("游戏充值", "数字订阅", "休闲娱乐"),
             listOf(
                 "apple", "app store", "google play", "github", "adobe", "microsoft",
-                "office", "wps", "notion", "1password", "会员", "订阅", "subscription"
+                "office", "wps", "notion", "1password", "软件会员", "订阅", "subscription"
             ) to listOf("软件会员", "数字订阅", "订阅"),
 
             listOf(
@@ -1481,10 +1557,11 @@ class LocalRuleParser {
             ) to listOf("聚会玩乐", "休闲娱乐", "娱乐"),
 
             // 交通出行二级
+            listOf("uber eats") to TAKEOUT_CANDIDATE_CATEGORIES,
             listOf(
                 "重庆畅通卡", "畅通卡", "羊城通", "岭南通", "深圳通", "上海交通卡", "京津冀",
                 "长安通", "天府通", "金陵通", "一卡通", "交通卡", "公交卡", "地铁卡",
-                "地铁", "公交", "乘车码", "轨道交通", "轻轨", "metro", "transit", "subway", "bus", "车费"
+                "地铁", "公交", "乘车码", "轨道交通", "轻轨", "metro", "transit", "subway", "bus"
             ) to listOf("地铁公交", "交通出行", "交通"),
             listOf(
                 "滴滴", "didi", "高德打车", "曹操出行", "t3出行", "享道", "花小猪",
@@ -1505,10 +1582,12 @@ class LocalRuleParser {
             listOf(
                 "洗车", "保养", "汽修", "4s店", "换胎", "途虎", "养车", "车辆养护"
             ) to listOf("养车维修", "交通出行", "交通"),
+            listOf("车费") to listOf("交通出行", "交通"),
+            listOf("携程", "去哪儿", "飞猪", "同程旅行", "马蜂窝") to listOf("旅行住宿"),
 
             // 餐饮美食二级（外卖优先于普通餐饮）
             listOf(
-                "美团外卖", "饿了么", "外卖", "点餐", "uber eats", "doordash"
+                "美团外卖", "饿了么", "外卖", "点餐", "doordash"
             ) to listOf("外卖", "餐饮美食", "餐饮"),
             listOf(
                 "星巴克", "starbucks", "瑞幸", "luckin", "库迪", "cotti", "manner", "m stand",
@@ -1521,7 +1600,6 @@ class LocalRuleParser {
                 "三只松鼠", "良品铺子", "来伊份", "绝味", "周黑鸭"
             ) to listOf("零食甜品", "餐饮美食", "餐饮"),
             listOf(
-                "盒马", "叮咚买菜", "山姆", "costco", "朴朴", "小象超市",
                 "水果", "车厘子", "草莓", "西瓜", "芒果", "榴莲", "海鲜", "生鲜"
             ) to listOf("水果生鲜", "餐饮美食", "餐饮"),
             listOf(
@@ -1555,9 +1633,6 @@ class LocalRuleParser {
             listOf(
                 "买菜", "菜市场", "蔬菜", "猪肉", "牛肉", "鸡肉", "鸡蛋", "大米", "食用油", "调味品"
             ) to listOf("买菜做饭", "餐饮美食", "餐饮"),
-            listOf(
-                "美团", "大众点评"
-            ) to listOf("三餐外食", "餐饮美食", "餐饮"),
 
             // 日用购物二级（家居/超市/快递优先，泛电商平台兜底）
             listOf(
@@ -1568,11 +1643,13 @@ class LocalRuleParser {
                 "毛巾", "浴巾", "纸巾", "抽纸", "卷纸", "卫生纸", "洗洁精", "洗衣液", "沐浴露", "洗发水",
                 "牙膏", "牙刷", "垃圾袋", "收纳", "衣架", "宜家", "ikea", "家居", "日用品", "日用百货"
             ) to listOf("家居日用", "日用购物", "购物"),
+            listOf("盒马", "山姆", "costco", "朴朴", "小象超市") to listOf("水果生鲜", "餐饮美食", "餐饮"),
             listOf(
                 "便利店", "便利蜂", "7-11", "711", "7-eleven", "全家", "罗森", "lawson",
                 "美宜佳", "屈臣氏", "名创优品", "miniso", "永辉", "大润发", "沃尔玛", "walmart",
                 "家乐福", "物美", "超市"
             ) to listOf("超市便利", "日用购物", "购物"),
+            listOf("美团", "大众点评") to listOf("三餐外食", "餐饮美食", "餐饮"),
             listOf(
                 "淘宝", "天猫", "京东", "拼多多", "amazon", "亚马逊", "唯品会", "得物",
                 "小红书", "抖音商城", "百货", "网购", "购物"
@@ -1580,11 +1657,14 @@ class LocalRuleParser {
 
             listOf(
                 "公益", "捐款", "捐赠", "水滴筹", "腾讯公益", "蚂蚁森林"
-            ) to listOf("公益捐赠", "其他支出")
+            ) to listOf("公益捐赠", "其他支出"),
+            listOf("会员") to listOf("软件会员", "数字服务"),
+            listOf("服务费") to listOf("手续费", "金融保险", "其他支出")
         )
 
+        private val REFUND_CANDIDATE_CATEGORIES = listOf("购物退款", "报销退款", "退款")
         private val INCOME_CATEGORY_KEYWORDS: List<Pair<List<String>, List<String>>> = listOf(
-            listOf("购物退款", "退货", "退款", "退回", "refund") to listOf("购物退款", "报销退款", "退款"),
+            listOf("购物退款", "退货", "退款", "退回", "refund") to REFUND_CANDIDATE_CATEGORIES,
             listOf("报销", "reimburse") to listOf("公司报销", "报销退款", "退款"),
             listOf("理赔", "赔付") to listOf("保险理赔", "报销退款", "退款"),
             listOf("微信红包", "支付宝红包", "口令红包", "qq红包", "收到红包") to listOf("收到红包", "人情礼金", "奖金福利"),
@@ -1594,10 +1674,10 @@ class LocalRuleParser {
             listOf("年终奖", "十三薪", "13薪") to listOf("年终奖", "奖金福利", "工作薪酬", "工资"),
             listOf("加班费", "加班津贴", "夜班费") to listOf("加班津贴", "工资薪金", "工资"),
             listOf("基本工资", "底薪") to listOf("基本工资", "工资薪金", "工资"),
-            listOf("工资", "薪资", "发薪", "代发", "salary", "payroll") to listOf("工资薪金", "基本工资", "工资"),
             listOf("工作补贴", "餐补", "饭补", "交通补", "话补", "房补", "高温补贴") to listOf("工作补贴", "奖金福利", "奖金"),
             listOf("节日福利", "过节费", "福利") to listOf("节日福利", "奖金补贴", "奖金"),
             listOf("绩效", "奖金", "bonus") to listOf("绩效奖金", "奖金补贴", "奖金"),
+            listOf("工资", "薪资", "发薪", "代发工资", "salary", "payroll") to listOf("工资薪金", "基本工资", "工资"),
             listOf("补贴", "津贴") to listOf("奖金补贴", "绩效奖金", "奖金"),
             listOf("利息", "结息", "interest") to listOf("银行利息", "投资理财", "理财"),
             listOf("分红", "股息", "派息", "dividend") to listOf("分红收益", "投资理财", "理财"),
@@ -1609,7 +1689,7 @@ class LocalRuleParser {
             listOf("红包") to listOf("收到红包", "人情礼金", "收到礼金", "奖金福利"),
             listOf("礼金", "压岁钱", "随礼") to listOf("礼金往来", "人情礼金", "其他收入"),
             listOf("收租", "房租收入", "租金收入") to listOf("租金收入", "经营所得", "其他收入"),
-            listOf("收款", "扫码收款", "收钱码", "营收", "营业额") to listOf("门店营收", "经营所得", "其他收入")
+            listOf("扫码收款", "收钱码", "收款码", "商户收款", "营收", "营业额") to listOf("门店营收", "经营所得", "其他收入")
         )
     }
 }

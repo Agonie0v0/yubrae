@@ -7,6 +7,19 @@ private struct EditableDraftItem: Identifiable {
     var selected: Bool
     var draft: ParsedBillDraft
     var amountText: String
+    private var categoriesByType: [String: (id: Int64?, name: String)] = [:]
+
+    var type: String {
+        get { draft.type }
+        set {
+            guard newValue != draft.type else { return }
+            categoriesByType[draft.type] = (draft.categoryId, draft.categoryName)
+            draft.type = newValue
+            let remembered = categoriesByType[newValue]
+            draft.categoryId = remembered?.id
+            draft.categoryName = remembered?.name ?? ""
+        }
+    }
 
     init(draft: ParsedBillDraft) {
         self.id = draft.id
@@ -166,6 +179,7 @@ public struct SmartInputSheet: View {
                             commitSelectedDrafts()
                         }
                         .fontWeight(.semibold)
+                        .disabled(isParsing)
                     }
                 }
                 ToolbarItemGroup(placement: .keyboard) {
@@ -444,7 +458,7 @@ public struct SmartInputSheet: View {
                             }
                             .buttonStyle(.plain)
 
-                            Picker("类型", selection: $item.draft.type) {
+                            Picker("类型", selection: $item.type) {
                                 Text("支出").tag(TransactionType.EXPENSE)
                                 Text("收入").tag(TransactionType.INCOME)
                                 Text("转账").tag(TransactionType.TRANSFER)
@@ -485,57 +499,20 @@ public struct SmartInputSheet: View {
                                 .padding(8)
                                 .modifier(SmartInputFieldStyleModifier(palette: palette, cornerRadius: 8))
 
-                            Menu {
-                                ForEach(store.activeAccounts) { acc in
-                                    Button(acc.name) {
-                                        item.draft.accountId = acc.id
-                                    }
-                                }
-                            } label: {
-                                let accName = item.draft.accountId.flatMap { store.account(byId: $0)?.name } ?? "自动匹配账户"
-                                HStack(spacing: 4) {
-                                    Text(accName)
-                                        .font(.caption.weight(.medium))
-                                        .lineLimit(1)
-                                        .truncationMode(.tail)
-                                    Image(systemName: "chevron.down")
-                                        .font(.caption2)
-                                }
-                                .foregroundColor(palette.textPrimary)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 8)
-                                .modifier(SmartInputFieldStyleModifier(palette: palette, cornerRadius: 8))
+                            if item.type != TransactionType.TRANSFER {
+                                accountMenu(selection: $item.draft.accountId, placeholder: "自动匹配账户")
                             }
                         }
 
-                        if item.draft.type != TransactionType.TRANSFER {
+                        if item.type == TransactionType.TRANSFER {
                             HStack(spacing: 8) {
-                                NavigationLink {
-                                    DraftCategoryPicker(
-                                        categories: store.categories.filter { $0.type == item.draft.type },
-                                        draft: $item.draft,
-                                        palette: palette
-                                    )
-                                } label: {
-                                    let category = item.draft.categoryId.flatMap { store.category(byId: $0) }
-                                    let catName = category?.name ?? (item.draft.categoryName.isEmpty ? "选择分类" : item.draft.categoryName)
-                                    HStack(spacing: 4) {
-                                        YubraeGlyph(iconKey: category?.icon ?? "category", size: 18)
-                                        Text(catName)
-                                    }
-                                    .font(.caption.weight(.medium))
-                                    .lineLimit(1)
-                                    .foregroundColor(palette.primary)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(Capsule().fill(palette.accentSoftFill))
-                                    .overlay(
-                                        Capsule().strokeBorder(
-                                            palette.isLiquidGlass ? palette.primary.opacity(0.26) : Color.clear,
-                                            lineWidth: 0.7
-                                        )
-                                    )
-                                }
+                                accountMenu(selection: $item.draft.accountId, placeholder: "转出账户")
+                                Image(systemName: "arrow.right").foregroundColor(palette.textSecondary)
+                                accountMenu(selection: $item.draft.toAccountId, placeholder: "转入账户", excluding: item.draft.accountId)
+                            }
+                        } else {
+                            HStack(spacing: 8) {
+                                categoryLink(draft: $item.draft)
 
                                 Spacer(minLength: 6)
                                 Text(YubraeTheme.formatDate(item.draft.timestamp, pattern: "MM-dd HH:mm"))
@@ -606,7 +583,56 @@ public struct SmartInputSheet: View {
                     .padding(.vertical, 14)
                     .modifier(SmartPrimaryButtonStyleModifier(palette: palette, cornerRadius: 14))
             }
-            .disabled(selectedCount == 0)
+            .disabled(selectedCount == 0 || isParsing)
+        }
+    }
+
+    private func accountMenu(selection: Binding<Int64?>, placeholder: String, excluding: Int64? = nil) -> some View {
+        let accounts = store.activeAccounts.filter { $0.id != excluding }
+        let name = accounts.first { $0.id == selection.wrappedValue }?.name ?? placeholder
+        return Menu {
+            ForEach(accounts) { account in
+                Button(account.name) { selection.wrappedValue = account.id }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(name).font(.caption.weight(.medium)).lineLimit(1)
+                Image(systemName: "chevron.down").font(.caption2)
+            }
+            .foregroundColor(palette.textPrimary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .modifier(SmartInputFieldStyleModifier(palette: palette, cornerRadius: 8))
+        }
+        .accessibilityLabel(placeholder)
+        .accessibilityValue(name)
+    }
+
+    private func categoryLink(draft: Binding<ParsedBillDraft>) -> some View {
+        let item = draft.wrappedValue
+        let category = store.category(byId: item.categoryId)
+        let path = category.map { PresetCatalog.path(for: $0, in: store.categories) } ?? item.categoryName
+        return NavigationLink {
+            CaptureCategoryPicker(type: item.type, categories: store.categories, selectedID: item.categoryId, palette: palette) { selected in
+                draft.wrappedValue.categoryId = selected.id
+                draft.wrappedValue.categoryName = selected.name
+            }
+        } label: {
+            HStack(spacing: 4) {
+                YubraeGlyph(iconKey: category?.icon ?? "category", size: 18)
+                Text(path.isEmpty ? "选择分类" : path).lineLimit(2)
+            }
+            .font(.caption.weight(.medium))
+            .foregroundColor(palette.primary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Capsule().fill(palette.accentSoftFill))
+            .overlay(
+                Capsule().strokeBorder(
+                    palette.isLiquidGlass ? palette.primary.opacity(0.26) : Color.clear,
+                    lineWidth: 0.7
+                )
+            )
         }
     }
 
@@ -715,67 +741,53 @@ public struct SmartInputSheet: View {
     }
 
     private func commitSelectedDrafts() {
-        var savedCount = 0
-        for item in draftItems where item.selected {
+        guard !isParsing, selectedCount > 0 else { return }
+        dismissKeyboard()
+        errorBanner = nil
+        let accountIDs = Set(store.activeAccounts.map(\.id))
+        var drafts: [ParsedBillDraft] = []
+        for (index, item) in draftItems.enumerated() where item.selected {
             var draft = item.draft
-            if let parsed = MoneyAmount.parseToMicros(item.amountText), parsed > 0 {
-                draft.origAmountMicros = parsed
+            guard let amount = MoneyAmount.parseToMicros(item.amountText), amount > 0 else {
+                errorBanner = "请为第 \(index + 1) 笔草稿填写大于零的金额"
+                return
             }
+            if draft.type == TransactionType.TRANSFER {
+                guard let from = draft.accountId, let to = draft.toAccountId,
+                      from != to, accountIDs.contains(from), accountIDs.contains(to) else {
+                    errorBanner = "请为第 \(index + 1) 笔转账选择不同的转出和转入账户"
+                    return
+                }
+                draft.categoryId = nil
+                draft.categoryName = ""
+            } else {
+                draft.toAccountId = nil
+                if let accountID = draft.accountId, !accountIDs.contains(accountID) {
+                    errorBanner = "请为第 \(index + 1) 笔草稿重新选择可用账户"
+                    return
+                }
+            }
+            draft.origAmountMicros = amount
             draft.tags = ExternalBillUrlParser.normalizeTags(draft.tags)
-            guard draft.origAmountMicros > 0 else { continue }
+            drafts.append(draft)
+        }
+
+        // 每笔由账本独立落库，失败后仅保留尚未写入的草稿供重试。
+        var saved = Set<UUID>()
+        for draft in drafts {
             do {
                 _ = try store.recordParsedDraft(draft)
-                savedCount += 1
+                saved.insert(draft.id)
             } catch {
+                draftItems.removeAll { saved.contains($0.id) }
+                statusBanner = saved.isEmpty ? nil : "已入账 \(saved.count) 笔，可重试剩余草稿"
                 errorBanner = error.localizedDescription
                 return
             }
         }
-        if savedCount > 0 {
-            store.toastMessage = "已成功入账 \(savedCount) 笔智能账单"
-            dismiss()
-        }
-    }
-}
-
-private struct DraftCategoryPicker: View {
-    let categories: [CategoryDto]
-    @Binding var draft: ParsedBillDraft
-    let palette: YubraePalette
-    @Environment(\.dismiss) private var dismiss
-    @State private var query = ""
-
-    private var filteredCategories: [CategoryDto] {
-        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !term.isEmpty else { return categories }
-        return IOSRecordUsageRanker.searchCategories(query: term, type: draft.type, categories: categories).map(\.category)
-    }
-
-    var body: some View {
-        List(filteredCategories) { category in
-            Button {
-                draft.categoryId = category.id
-                draft.categoryName = category.name
-                dismiss()
-            } label: {
-                HStack {
-                    YubraeGlyph(iconKey: category.icon, size: 20)
-                    Text(category.name).foregroundColor(palette.textPrimary)
-                    Spacer()
-                    if draft.categoryId == category.id {
-                        Image(systemName: "checkmark").foregroundColor(palette.primary)
-                    }
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .yubraeGlassListRowBackground(palette: palette)
-        }
-        .scrollContentBackground(.hidden)
-        .yubraeScreenBackground(palette: palette)
-        .navigationTitle("选择分类")
-        .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $query, prompt: "搜索分类")
+        draftItems.removeAll { saved.contains($0.id) }
+        store.toastMessage = "已成功入账 \(saved.count) 笔智能账单"
+        dismiss()
     }
 }
 

@@ -182,6 +182,28 @@ internal class FloatingEditorUiState(
     var accountId by mutableLongStateOf(initialAccountId)
     var toAccountId by mutableStateOf(initialToAccountId)
     var categoryId by mutableStateOf(initialCategoryId)
+    var categoryPicked by mutableStateOf(false)
+    var categoryParentToBrowse by mutableStateOf<Long?>(null)
+    private val categoryByType = mutableMapOf<String, Long?>()
+    private val pickedTypes = mutableSetOf<String>()
+
+    fun switchType(newType: String) {
+        categoryByType[type] = categoryId
+        type = newType
+        categoryParentToBrowse = null
+        categoryId = resolveOverlayCategoryId(type, categoryByType[type], "", categories)
+        categoryPicked = type in pickedTypes
+        if (type == TransactionType.TRANSFER && (toAccountId == null || toAccountId == accountId)) {
+            toAccountId = accounts.firstOrNull { it.id != accountId }?.id
+        }
+    }
+
+    fun pickCategory(id: Long) {
+        categoryId = id
+        categoryPicked = true
+        pickedTypes.add(type)
+    }
+
     var ledgerId by mutableLongStateOf(initialLedgerId)
     var merchant by mutableStateOf(initialMerchant)
     var note by mutableStateOf(initialNote)
@@ -466,7 +488,7 @@ private fun FloatingHeaderBar(
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                 )
             }
-        } else {
+        } else if (!state.isExpanded) {
             val isGlass = semantic.isLiquidGlass
             Surface(
                 shape = CircleShape,
@@ -769,30 +791,24 @@ private fun FloatingRichEditorCard(
                                 return@FloatingMainEditorBody
                             }
                             if (state.type != newType) {
-                                state.type = newType
-                                if (newType != TransactionType.TRANSFER) {
-                                    val valid = state.categories.firstOrNull {
-                                        it.id == state.categoryId && it.type.equals(newType, ignoreCase = true)
-                                    }
-                                    if (valid == null) {
-                                        state.categoryId = state.categories
-                                            .firstOrNull { it.type.equals(newType, ignoreCase = true) && it.parentId == null }
-                                            ?.id
-                                            ?: state.categories.firstOrNull { it.type.equals(newType, ignoreCase = true) }?.id
-                                    }
-                                } else if (state.toAccountId == null || state.toAccountId == state.accountId) {
-                                    state.toAccountId = state.accounts.firstOrNull { it.id != state.accountId }?.id
-                                }
+                                state.switchType(newType)
                                 onTypeOrAmountOrAccountChanged()
                             }
                         },
                         onSelectCategoryDirect = { catId ->
                             onUserInteracted()
-                            state.categoryId = catId
+                            onReleaseImeFocus()
+                            if (state.categories.any { it.parentId == catId && it.type == state.type }) {
+                                state.categoryParentToBrowse = catId
+                                state.subPage = OverlaySubPage.CATEGORY
+                            } else {
+                                state.pickCategory(catId)
+                            }
                         },
                         onNavigate = { target ->
                             onUserInteracted()
                             onReleaseImeFocus()
+                            state.categoryParentToBrowse = null
                             if (target == OverlaySubPage.AMOUNT_KEYPAD) {
                                 val digits = CurrencyCatalog.find(state.origCurrency).minorDigits
                                 state.amountExprDraft = if (state.origAmountMicros > 0L) {
@@ -818,6 +834,7 @@ private fun FloatingRichEditorCard(
                             title = if (state.type == TransactionType.INCOME) "选择收入分类" else "选择支出分类",
                             onBack = {
                                 onReleaseImeFocus()
+                                state.categoryParentToBrowse = null
                                 state.subPage = OverlaySubPage.MAIN
                             }
                         )
@@ -825,20 +842,17 @@ private fun FloatingRichEditorCard(
                             txType = state.type,
                             categories = state.categories,
                             selectedCategoryId = state.categoryId,
+                            confirmParent = true,
+                            initialParentId = state.categoryParentToBrowse,
                             recentTransactions = state.recentTransactions,
                             onSelectCategory = { catId ->
                                 onUserInteracted()
-                                state.categoryId = catId
+                                state.pickCategory(catId)
+                                state.categoryParentToBrowse = null
                                 onReleaseImeFocus()
                                 state.subPage = OverlaySubPage.MAIN
                             },
-                            onCreateCategory = { entity ->
-                                val newId = onCreateCategory(entity)
-                                if (newId != null && newId > 0L) {
-                                    state.categoryId = newId
-                                }
-                                newId
-                            },
+                            onCreateCategory = onCreateCategory,
                             onRequestImeFocus = onRequestImeFocus,
                             onReleaseImeFocus = onReleaseImeFocus,
                             compactMode = true,
@@ -1315,7 +1329,7 @@ private fun FloatingMainEditorBody(
                                 horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 Text(
-                                    text = selectedCategory?.name ?: state.fallbackCategoryName.ifBlank { "选分类" },
+                                    text = selectedCategory?.name ?: "选分类",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,

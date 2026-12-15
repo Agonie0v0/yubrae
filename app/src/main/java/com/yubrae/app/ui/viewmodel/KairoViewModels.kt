@@ -6,6 +6,7 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import androidx.room.withTransaction
 import com.yubrae.app.AppContainer
 import com.yubrae.app.BuildConfig
 import com.yubrae.app.capture.LlmBillParser
@@ -343,6 +344,44 @@ data class CsvImportDialogState(
     val isProcessing: Boolean = false,
     val error: String? = null
 )
+
+internal fun ParsedBillDraft.smartInputError(accounts: List<AccountEntity>): String? {
+    if (origAmountMicros <= 0L) return "请输入有效金额"
+    if (type == TransactionType.TRANSFER) {
+        if (accounts.count { !it.archived } < 2) return "转账需要两个可用账户"
+        if (accounts.none { it.id == accountId && !it.archived }) return "请选择转出账户"
+        if (accounts.none { it.id == toAccountId && !it.archived }) return "请选择转入账户"
+        if (accountId == toAccountId) return "转入账户和转出账户不能相同"
+    } else if (accounts.none { !it.archived && (accountId == null || it.id == accountId) }) {
+        return "请选择可用账户"
+    }
+    return null
+}
+
+internal fun ParsedBillDraft.toSmartInputRequest(
+    accounts: List<AccountEntity>,
+    ledgerId: Long,
+    attachmentPath: String?
+): RecordTransactionRequest {
+    smartInputError(accounts)?.let { throw IllegalArgumentException(it) }
+    return RecordTransactionRequest(
+        type = type,
+        timestamp = timestamp,
+        origAmountMicros = origAmountMicros,
+        origCurrency = origCurrency,
+        accountId = accountId ?: accounts.first { !it.archived }.id,
+        manualAccountAmountMicros = manualAccountAmountMicros,
+        toAccountId = toAccountId.takeIf { type == TransactionType.TRANSFER },
+        categoryId = categoryId.takeUnless { type == TransactionType.TRANSFER },
+        merchant = merchant,
+        note = note,
+        tags = tags,
+        sourceType = if (attachmentPath != null) CaptureChannel.AI else CaptureChannel.MANUAL,
+        status = TransactionStatus.CONFIRMED,
+        ledgerId = ledgerId,
+        attachmentPaths = attachmentPath.orEmpty()
+    )
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class KairoMainViewModel(
@@ -1713,52 +1752,35 @@ class KairoMainViewModel(
         llmBillParser.transcribeAudioWav(wavBytes, curSettings)
     }
 
+    private var smartSaveJob: Job? = null
+
     fun saveSmartDrafts(
         drafts: List<ParsedBillDraft>,
         ledgerId: Long,
         attachmentPath: String?,
         onDone: () -> Unit = {}
     ) {
-        if (drafts.isEmpty()) return
-        viewModelScope.launch {
-            var savedCount = 0
-            withContext(Dispatchers.IO) {
+        if (drafts.isEmpty() || smartSaveJob?.isActive == true) return
+        smartSaveJob = viewModelScope.launch {
+            try {
                 val allLedgers = ledgerService.observeLedgers().first()
-                val resolvedLedger = ledgerId
-                    .takeIf { id -> id > 0L && (allLedgers.isEmpty() || allLedgers.any { it.id == id }) }
+                val resolvedLedger = ledgerId.takeIf { id -> allLedgers.any { it.id == id && !it.archived } }
                     ?: firstActiveLedgerId(allLedgers)
                     ?: 0L
-                val activeAccs = container.database.accountDao().getAll().filter { !it.archived }
-                val fallbackAcc = activeAccs.firstOrNull() ?: return@withContext
-                for (draft in drafts) {
-                    val accId = draft.accountId ?: fallbackAcc.id
-                    val res = ledgerService.saveTransaction(
-                        RecordTransactionRequest(
-                            type = draft.type,
-                            timestamp = draft.timestamp,
-                            origAmountMicros = draft.origAmountMicros,
-                            origCurrency = draft.origCurrency,
-                            accountId = accId,
-                            manualAccountAmountMicros = draft.manualAccountAmountMicros,
-                            categoryId = draft.categoryId,
-                            merchant = draft.merchant,
-                            note = draft.note,
-                            tags = draft.tags,
-                            sourceType = if (attachmentPath != null) CaptureChannel.AI else CaptureChannel.MANUAL,
-                            status = TransactionStatus.CONFIRMED,
-                            ledgerId = resolvedLedger,
-                            attachmentPaths = attachmentPath.orEmpty()
-                        )
-                    )
-                    if (res.isSuccess) savedCount++
+                // 整批校验后在同一个 Room 事务内入账，任一失败时可直接重试原草稿。
+                container.database.withTransaction {
+                    val accounts = container.database.accountDao().getAll()
+                    val requests = drafts.map { it.toSmartInputRequest(accounts, resolvedLedger, attachmentPath) }
+                    for (request in requests) ledgerService.saveTransaction(request).getOrThrow()
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showMessage("入账失败：${e.message ?: "请检查金额与账户设置"}")
+                return@launch
             }
-            if (savedCount > 0) {
-                showMessage("已成功记入 $savedCount 笔账单")
-                onDone()
-            } else {
-                showMessage("记账保存失败，请检查金额与账户设置")
-            }
+            showMessage("已成功记入 ${drafts.size} 笔账单")
+            onDone()
         }
     }
 

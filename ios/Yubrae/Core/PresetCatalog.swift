@@ -403,23 +403,62 @@ enum PresetCatalog {
         category.name.localizedCaseInsensitiveContains(query) || matchesAlias(category, query: query)
     }
 
-    /// 优先使用账本里的原名（包括自定义分类），再在相同收支方向内尝试历史别名。
-    static func exactMatch(_ name: String, in categories: [CategoryDto]) -> CategoryDto? {
-        if let match = categories.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
-            return match
+    static func path(for category: CategoryDto, in categories: [CategoryDto]) -> String {
+        guard let parentId = category.parentId,
+              let parent = categories.first(where: { $0.id == parentId && $0.type == category.type }) else {
+            return category.name
         }
+        return "\(parent.name) / \(category.name)"
+    }
+
+    private static let pathSeparators = CharacterSet(charactersIn: "/／>＞›→·-")
+
+    private static func titleMatch(_ name: String, in categories: [CategoryDto]) -> CategoryDto? {
+        let matches = categories.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+        if !matches.isEmpty { return matches.count == 1 ? matches.first : nil }
         guard let type = categoryType(name: name), let alias = alternateName(name, type: type) else { return nil }
-        return categories.first { $0.type == type && $0.name.caseInsensitiveCompare(alias) == .orderedSame }
+        let aliases = categories.filter {
+            $0.isSystem && $0.type == type && $0.name.caseInsensitiveCompare(alias) == .orderedSame
+        }
+        return aliases.count == 1 ? aliases.first : nil
+    }
+
+    /// 自建分类名也能包含分隔符。先匹配完整名称，重名时由父级路径限定范围。
+    static func exactMatch(_ name: String, in pool: [CategoryDto]) -> CategoryDto? {
+        let text = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        if let match = titleMatch(text, in: pool) { return match }
+        guard let separator = text.range(of: " / ") ?? text.rangeOfCharacter(from: pathSeparators) else { return nil }
+        let parentName = text[..<separator.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+        let childName = text[separator.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !parentName.isEmpty, !childName.isEmpty,
+              let parent = titleMatch(parentName, in: pool.filter { $0.parentId == nil }) else { return nil }
+        let children = pool.filter { $0.parentId == parent.id && $0.type == parent.type }
+        if let match = titleMatch(childName, in: children) { return match }
+
+        // 旧账本中的机票船票、年终奖和二手闲置迁移过父级，仅接受记录在预置表里的历史路径。
+        guard parent.isSystem else { return nil }
+        let oldGroup = canonicalName(parentName, type: parent.type)
+        let item = canonicalName(childName, type: parent.type)
+        guard let group = categories.first(where: { group in
+            group.type == parent.type && group.children.contains { $0.name == item && $0.previousParent == oldGroup }
+        }), let root = pool.first(where: {
+            $0.isSystem && $0.parentId == nil && $0.type == parent.type && $0.name == group.name
+        }) else { return nil }
+        return titleMatch(item, in: pool.filter { $0.isSystem && $0.type == parent.type && $0.parentId == root.id })
     }
 
     static func bestMatch(_ candidates: [String], in categories: [CategoryDto]) -> CategoryDto? {
         for name in candidates {
             if let match = exactMatch(name, in: categories) { return match }
         }
-        for name in candidates where !name.isEmpty {
-            if let match = categories.first(where: {
-                $0.name.localizedCaseInsensitiveContains(name) || name.localizedCaseInsensitiveContains($0.name)
-            }) { return match }
+        for candidate in candidates {
+            let name = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard name.count >= 2, name.rangeOfCharacter(from: pathSeparators) == nil else { continue }
+            let matches = categories.filter {
+                $0.name.count >= 2 && ($0.name.localizedCaseInsensitiveContains(name) || name.localizedCaseInsensitiveContains($0.name))
+            }
+            if matches.count == 1 { return matches.first }
         }
         return nil
     }
