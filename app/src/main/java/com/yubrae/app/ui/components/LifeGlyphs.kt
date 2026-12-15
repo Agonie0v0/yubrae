@@ -28,7 +28,7 @@ internal fun LedgerGlyphs.life() {
         fill("M10 6.5H14V10H17.5V14H14V17.5H10V14H6.5V10H10Z")
     }
 
-    // 差旅住宿
+    // 旅行住宿
     glyph("explore") {
         shape("M12 2C25.3 2 25.3 22 12 22C-1.3 22 -1.3 2 12 2Z")
         line("M12 2V4M12 20V22M2 12H4M20 12H22")
@@ -61,7 +61,7 @@ internal fun LedgerGlyphs.life() {
         shine("M10 18.5H14")
     }
 
-    // 学习成长
+    // 学习办公
     glyph("school") {
         shape("M6 10V17Q12 22 18 17V10Z")
         solid("M2 8L12 3L22 8L12 13Z")
@@ -95,7 +95,7 @@ internal fun LedgerGlyphs.life() {
         accent("M12 14H16V17H12Z")
     }
 
-    // 人情社交
+    // 社交人情
     glyph("groups") {
         shape("M15.5 5C20.8 5 20.8 13 15.5 13C10.2 13 10.2 5 15.5 5Z")
         shape("M9 19C9 11 22 11 22 19Q22 20 21 20H10Z")

@@ -1944,7 +1944,7 @@ fun GroupedIconPicker(
                                         lineHeight = 13.sp
                                     ),
                                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (isSelected) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = if (isSelected) catalogLabelColor(accentColor) else MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     softWrap = false,
                                     overflow = TextOverflow.Ellipsis,
@@ -1998,7 +1998,7 @@ private fun PickerFilterPill(
                 lineHeight = 14.sp
             ),
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (selected) catalogLabelColor(accentColor) else MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             softWrap = false,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)

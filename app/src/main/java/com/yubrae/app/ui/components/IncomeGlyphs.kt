@@ -27,7 +27,7 @@ internal fun LedgerGlyphs.income() {
         shape("M9 17.5 H15 L17 21 H7 Z")
     }
 
-    // 奖金补贴 · 星章、绩效、补贴券、节庆灯笼
+    // 奖金福利 · 星章、绩效、补贴券、节庆灯笼
     glyph("star") {
         solid("M7 11 H17 L20 21 L15 19 L12 22 L9 19 L4 21 Z")
         shape("M12 2 C21.5 2 21.5 16 12 16 C2.5 16 2.5 2 12 2 Z")

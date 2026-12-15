@@ -253,7 +253,7 @@ internal fun CategoryExplorerPanel(
                     InlineSearchInputBar(
                         query = searchQuery,
                         onQueryChange = { searchQuery = it },
-                        placeholder = "搜索分类（如 外卖 / 地铁）",
+                        placeholder = "搜索分类或旧名称",
                         onFocusGained = onRequestImeFocus,
                         onFocusLost = onReleaseImeFocus,
                         onDone = {
@@ -1286,7 +1286,7 @@ internal fun GroupedTagPickerPanel(
                     newTagIcon = ""
                 }
             },
-            placeholder = "搜索标签，或直接输入新标签名",
+            placeholder = "搜索或新建标签",
             onFocusGained = onRequestImeFocus,
             onFocusLost = onReleaseImeFocus,
             onDone = {

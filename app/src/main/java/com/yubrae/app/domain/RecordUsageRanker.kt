@@ -458,6 +458,7 @@ object RecordUsageRanker {
     private val PLATFORM_RULES = PRESET_TAG_RULES.filter { it.groupName == "渠道平台" }
 
     private val EXTRA_TAG_RULES = listOf(
+        StyleRule(listOf("外卖", "送餐"), "delivery_dining", 0xFFEA580CL),
         StyleRule(listOf("报销", "公费"), "receipt_long", 0xFF0284C7L),
         StyleRule(listOf("订阅", "会员", "续费"), "subscriptions", 0xFF7C3AEDL),
         StyleRule(listOf("攒钱", "储蓄"), "savings", 0xFF16A34AL),

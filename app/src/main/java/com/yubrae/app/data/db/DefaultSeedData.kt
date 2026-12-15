@@ -915,7 +915,10 @@ object DefaultSeedData {
                     ?: suggested.ifEmpty { "sell" }
             }
             usedTagIcons.add(resolvedIcon)
-            tagDao.update(tag.copy(icon = resolvedIcon))
+            val group = if (tag.groupName.isBlank() || tag.groupName == "自定义") {
+                RecordUsageRanker.suggestTagGroup(tag.name)
+            } else tag.groupName
+            tagDao.update(tag.copy(icon = resolvedIcon, groupName = group))
         }
 
         return toInsert.size
