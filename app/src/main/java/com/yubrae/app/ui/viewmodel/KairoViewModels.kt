@@ -1571,6 +1571,24 @@ class KairoMainViewModel(
         }
     }
 
+    fun seedPresetCategories() {
+        viewModelScope.launch {
+            val count = withContext(Dispatchers.IO) {
+                ledgerService.ensurePresetCategoriesSeeded()
+            }
+            showMessage(if (count > 0) "已导入 $count 个预设分类" else "当前已包含全部预设分类")
+        }
+    }
+
+    fun seedPresetTags() {
+        viewModelScope.launch {
+            val count = withContext(Dispatchers.IO) {
+                ledgerService.ensurePresetTagsSeeded()
+            }
+            showMessage(if (count > 0) "已导入 $count 个预设标签" else "当前已包含全部预设标签")
+        }
+    }
+
     fun batchUpdateCategory(txIds: List<Long>, categoryId: Long?) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) { ledgerService.batchUpdateCategory(txIds, categoryId) }

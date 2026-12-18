@@ -976,8 +976,52 @@ class CryptoAndBackupTest {
 
             store.update { it.copy(liquidGlassTransparency = 140) }
             assertEquals(100, store.getSnapshot().liquidGlassTransparency)
+
+            // dismissedPresetCategories & dismissedPresetTags DataStore 持久化
+            store.update {
+                it.copy(
+                    dismissedPresetCategories = setOf(" EXPENSE::宠物生活 ", "EXPENSE::三餐外食", ""),
+                    dismissedPresetTags = setOf("拼多多", " ")
+                )
+            }
+            val reloaded = store.getSnapshot()
+            assertEquals(setOf("EXPENSE::宠物生活", "EXPENSE::三餐外食"), reloaded.dismissedPresetCategories)
+            assertEquals(setOf("拼多多"), reloaded.dismissedPresetTags)
         } finally {
             storeScope.cancel()
         }
+    }
+
+    @Test
+    fun backupSerializer_roundTripsDismissedPresetsAndDefaultsLegacyToEmpty() = runTest {
+        val db = InMemorySyncDatabase()
+        db.settings = AppSettings(
+            dismissedPresetCategories = setOf("EXPENSE::三餐外食", "EXPENSE::宠物生活"),
+            dismissedPresetTags = setOf("拼多多", "淘宝")
+        )
+        val serializer = db.createSerializer()
+        val json = serializer.exportToJson()
+        val decoded = serializer.decodeFromJson(json)
+        assertEquals(listOf("EXPENSE::三餐外食", "EXPENSE::宠物生活"), decoded.settings.dismissedPresetCategories)
+        assertEquals(listOf("拼多多", "淘宝"), decoded.settings.dismissedPresetTags)
+
+        db.settings = AppSettings()
+        serializer.restoreFromJson(json)
+        assertEquals(setOf("EXPENSE::三餐外食", "EXPENSE::宠物生活"), db.settings.dismissedPresetCategories)
+        assertEquals(setOf("拼多多", "淘宝"), db.settings.dismissedPresetTags)
+
+        val legacyV3Json = """
+            {
+              "formatVersion": 3,
+              "exportedAtMillis": 1795320000000,
+              "appName": "Yubrae",
+              "settings": {
+                "baseCurrency": "CNY"
+              }
+            }
+        """.trimIndent()
+        serializer.restoreFromJson(legacyV3Json)
+        assertTrue(db.settings.dismissedPresetCategories.isEmpty())
+        assertTrue(db.settings.dismissedPresetTags.isEmpty())
     }
 }

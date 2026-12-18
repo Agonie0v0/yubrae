@@ -1129,6 +1129,13 @@ public final class LedgerStore: ObservableObject {
     }
 
     public func deleteCategory(id: Int64) {
+        let toDelete = categories.filter { $0.id == id || $0.parentId == id }
+        let deletedKeys = toDelete.compactMap { PresetCatalog.presetCategoryKey(name: $0.name, type: $0.type) }
+        if !deletedKeys.isEmpty {
+            var merged = Set(settings.dismissedPresetCategories)
+            merged.formUnion(deletedKeys)
+            settings.dismissedPresetCategories = merged.sorted()
+        }
         categories.removeAll { $0.id == id || $0.parentId == id }
         persist()
     }
@@ -1161,28 +1168,71 @@ public final class LedgerStore: ObservableObject {
     }
 
     public func deleteTag(id: Int64) {
+        let toDelete = tags.filter { $0.id == id }
+        let deletedNames = toDelete.compactMap { PresetCatalog.presetTagKey(name: $0.name) }
+        if !deletedNames.isEmpty {
+            var merged = Set(settings.dismissedPresetTags)
+            merged.formUnion(deletedNames)
+            settings.dismissedPresetTags = merged.sorted()
+        }
         tags.removeAll { $0.id == id }
         persist()
     }
 
-    private func syncPresetCatalog() -> (changed: Bool, addedCategories: Int, addedTags: Int) {
+    private func syncPresetCatalog(
+        dismissedCategoryKeys: Set<String>? = nil,
+        dismissedTagNames: Set<String>? = nil
+    ) -> (changed: Bool, addedCategories: Int, addedTags: Int) {
         DefaultSeedData.syncPresetCatalog(
             categories: &categories,
             tags: &tags,
             transactions: &transactions,
             budgets: &budgets,
             recurringRules: &recurringRules,
-            installments: &installments
+            installments: &installments,
+            dismissedCategoryKeys: dismissedCategoryKeys ?? Set(settings.dismissedPresetCategories),
+            dismissedTagNames: dismissedTagNames ?? Set(settings.dismissedPresetTags)
         )
     }
 
     @discardableResult
     public func ensurePresetCatalogSeeded() -> (addedCategories: Int, addedTags: Int) {
-        let res = syncPresetCatalog()
-        if res.changed {
+        let hadDismissed = !settings.dismissedPresetCategories.isEmpty || !settings.dismissedPresetTags.isEmpty
+        settings.dismissedPresetCategories = []
+        settings.dismissedPresetTags = []
+        let res = syncPresetCatalog(dismissedCategoryKeys: [], dismissedTagNames: [])
+        if res.changed || hadDismissed {
             persist()
         }
         return (res.addedCategories, res.addedTags)
+    }
+
+    @discardableResult
+    public func restorePresetCategories() -> Int {
+        let hadDismissed = !settings.dismissedPresetCategories.isEmpty
+        settings.dismissedPresetCategories = []
+        let res = syncPresetCatalog(
+            dismissedCategoryKeys: [],
+            dismissedTagNames: Set(settings.dismissedPresetTags)
+        )
+        if res.changed || hadDismissed {
+            persist()
+        }
+        return res.addedCategories
+    }
+
+    @discardableResult
+    public func restorePresetTags() -> Int {
+        let hadDismissed = !settings.dismissedPresetTags.isEmpty
+        settings.dismissedPresetTags = []
+        let res = syncPresetCatalog(
+            dismissedCategoryKeys: Set(settings.dismissedPresetCategories),
+            dismissedTagNames: []
+        )
+        if res.changed || hadDismissed {
+            persist()
+        }
+        return res.addedTags
     }
 
     @discardableResult
@@ -2349,9 +2399,9 @@ public final class LedgerStore: ObservableObject {
             tags = snapshot.tags
         }
 
-        // 还原时立即升级分类和标签，导入摘要按备份里的原始条数统计。
-        _ = syncPresetCatalog()
+        // 还原时先合并快照设置（包含已删除预置键），再升级与补齐分类和标签，导入摘要按备份里的原始条数统计。
         settings = settings.applying(snapshot.settings)
+        _ = syncPresetCatalog()
         ensureActiveLedgerValid()
         sortAccountsInPlace()
         persist()

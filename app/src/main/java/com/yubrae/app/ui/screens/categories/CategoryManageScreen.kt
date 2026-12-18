@@ -343,7 +343,7 @@ fun CategoryManageScreen(
     deleteCandidate?.let { cat ->
         val childCount = childrenByParent[cat.id]?.size ?: 0
         val message = if (childCount > 0) {
-            "含 $childCount 个子分类，删除后历史流水不受影响。"
+            "将同时删除其下 $childCount 个子分类，历史流水不受影响。"
         } else {
             "删除后历史流水不受影响。"
         }
@@ -437,15 +437,13 @@ private fun CategoryTreeGroupCard(
                         modifier = Modifier.size(18.dp)
                     )
                 }
-                if (!parent.isSystem) {
-                    IconButton(onClick = { onDeleteCategory(parent) }, modifier = Modifier.size(34.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.Delete,
-                            contentDescription = "删除分类",
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                IconButton(onClick = { onDeleteCategory(parent) }, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.Delete,
+                        contentDescription = "删除分类",
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
 
@@ -552,15 +550,13 @@ private fun CategoryRow(
                 modifier = Modifier.size(16.dp)
             )
         }
-        if (!category.isSystem) {
-            IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
-                Icon(
-                    imageVector = Icons.Rounded.Delete,
-                    contentDescription = "删除",
-                    tint = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
+        IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
+            Icon(
+                imageVector = Icons.Rounded.Delete,
+                contentDescription = "删除",
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(16.dp)
+            )
         }
     }
 }

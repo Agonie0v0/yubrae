@@ -562,8 +562,30 @@ public enum DefaultSeedData {
         return categories
     }
 
+    private static func normalizeDismissedCategoryKeys(_ keys: Set<String>) -> Set<String> {
+        var result: Set<String> = []
+        for raw in keys {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if let range = trimmed.range(of: "::") {
+                let typePart = trimmed[..<range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                let namePart = trimmed[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+                if !typePart.isEmpty && !namePart.isEmpty {
+                    result.insert("\(typePart)::\(namePart)")
+                }
+            } else {
+                result.insert(trimmed)
+            }
+        }
+        return result
+    }
+
     /// 按升级前的名称判断换组。这让下次同步能够保留用户手动调回的父级和排序。
-    private static func seedCategories(into categories: inout [CategoryDto]) -> Int {
+    private static func seedCategories(
+        into categories: inout [CategoryDto],
+        dismissedCategoryKeys: Set<String> = []
+    ) -> Int {
+        let normalizedDismissed = normalizeDismissedCategoryKeys(dismissedCategoryKeys)
         let original = categories
         let roots = original.filter { $0.parentId == nil }
         let rootsById = Dictionary(roots.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -596,6 +618,8 @@ public enum DefaultSeedData {
                 ?? candidates.first(where: { $0.isSystem && $0.name == group.previousName })
                 ?? candidates.first(where: { $0.name == group.name }) {
                 parent = existing
+            } else if normalizedDismissed.contains("\(group.type.uppercased())::\(group.name)") {
+                continue
             } else {
                 parent = CategoryDto(id: nextId, name: group.name, type: group.type, icon: group.icon,
                                      colorHex: group.colorHex, sortOrder: group.sortOrder)
@@ -606,10 +630,12 @@ public enum DefaultSeedData {
             for (offset, child) in group.children.enumerated() {
                 let sortOrder = group.sortOrder + offset + 1
                 guard let index = indexByKey["\(group.type)::\(child.name)"] else {
-                    categories.append(CategoryDto(id: nextId, parentId: parent.id, name: child.name,
-                                                  type: group.type, icon: child.icon, colorHex: group.colorHex,
-                                                  sortOrder: sortOrder))
-                    nextId += 1
+                    if !normalizedDismissed.contains("\(group.type.uppercased())::\(child.name)") {
+                        categories.append(CategoryDto(id: nextId, parentId: parent.id, name: child.name,
+                                                      type: group.type, icon: child.icon, colorHex: group.colorHex,
+                                                      sortOrder: sortOrder))
+                        nextId += 1
+                    }
                     continue
                 }
                 let row = original[index]
@@ -687,7 +713,9 @@ public enum DefaultSeedData {
     public static func syncPresetCatalog(
         categories: inout [CategoryDto],
         tags: inout [TagDto],
-        transactions: inout [TransactionDto]
+        transactions: inout [TransactionDto],
+        dismissedCategoryKeys: Set<String> = [],
+        dismissedTagNames: Set<String> = []
     ) -> (changed: Bool, addedCategories: Int, addedTags: Int) {
         var emptyBudgets: [BudgetDto] = []
         var emptyRules: [RecurringRuleDto] = []
@@ -698,7 +726,9 @@ public enum DefaultSeedData {
             transactions: &transactions,
             budgets: &emptyBudgets,
             recurringRules: &emptyRules,
-            installments: &emptyInstallments
+            installments: &emptyInstallments,
+            dismissedCategoryKeys: dismissedCategoryKeys,
+            dismissedTagNames: dismissedTagNames
         )
     }
 
@@ -710,10 +740,12 @@ public enum DefaultSeedData {
         transactions: inout [TransactionDto],
         budgets: inout [BudgetDto],
         recurringRules: inout [RecurringRuleDto],
-        installments: inout [InstallmentPlanDto]
+        installments: inout [InstallmentPlanDto],
+        dismissedCategoryKeys: Set<String> = [],
+        dismissedTagNames: Set<String> = []
     ) -> (changed: Bool, addedCategories: Int, addedTags: Int) {
         let beforeCategories = categories
-        let addedCategories = seedCategories(into: &categories)
+        let addedCategories = seedCategories(into: &categories, dismissedCategoryKeys: dismissedCategoryKeys)
         var didMutate = beforeCategories != categories
 
         // a) 无损移除历史冗余系统子分类（如 “其他支出/其他杂项”），并将对应引用归并至父级
@@ -919,13 +951,16 @@ public enum DefaultSeedData {
         }
 
         let beforeTags = tags
-        let addedTags = mergeMissingPresetTags(into: &tags)
+        let addedTags = mergeMissingPresetTags(into: &tags, dismissedTagNames: dismissedTagNames)
         return (didMutate || tags != beforeTags, addedCategories, addedTags)
     }
 
     /// 幂等补齐缺失的预置分类，返回新增数量。
-    public static func mergeMissingPresetCategories(into categories: inout [CategoryDto]) -> Int {
-        let added = seedCategories(into: &categories)
+    public static func mergeMissingPresetCategories(
+        into categories: inout [CategoryDto],
+        dismissedCategoryKeys: Set<String> = []
+    ) -> Int {
+        let added = seedCategories(into: &categories, dismissedCategoryKeys: dismissedCategoryKeys)
         categories.removeAll { $0.isSystem && removedDuplicateSystemCategories.contains("\($0.type)::\($0.name)") }
         return added
     }
@@ -952,13 +987,24 @@ public enum DefaultSeedData {
     }
 
     /// 保留 ID、标签原名及用户自定的分组、图标、颜色和排序。
-    public static func mergeMissingPresetTags(into tags: inout [TagDto]) -> Int {
+    public static func mergeMissingPresetTags(
+        into tags: inout [TagDto],
+        dismissedTagNames: Set<String> = []
+    ) -> Int {
+        let normalizedDismissed = Set(
+            dismissedTagNames
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                .filter { !$0.isEmpty }
+        )
         var nextId = (tags.map(\.id).max() ?? 0) + 1
         tags.removeAll { $0.isSystem && removedDuplicateSystemTags.contains($0.name) }
         let originalCount = tags.count
         let existing = Set(tags.map(\.name))
         for spec in PresetCatalog.tags {
             if !existing.contains(spec.name) {
+                if normalizedDismissed.contains(spec.name.lowercased()) {
+                    continue
+                }
                 tags.append(TagDto(id: nextId, name: spec.name, groupName: spec.groupName,
                                    colorHex: spec.colorHex, sortOrder: spec.sortOrder, icon: spec.icon))
                 nextId += 1

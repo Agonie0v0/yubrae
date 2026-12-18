@@ -3,6 +3,7 @@ package com.yubrae.app.domain
 import com.yubrae.app.data.db.CategoryEntity
 import com.yubrae.app.data.db.TransactionType.EXPENSE
 import com.yubrae.app.data.db.TransactionType.INCOME
+import java.util.Locale
 
 /** 分类按用途组织，标签记录一笔交易可以同时具有的属性。历史标题用于升级、导入和识别。 */
 internal object PresetCatalog {
@@ -234,6 +235,26 @@ internal object PresetCatalog {
             }
         }
     }
+
+    private val categoryKeyByLower = buildMap<Pair<String, String>, String> {
+        for (group in categories) {
+            val upperType = group.type.uppercase(Locale.ROOT)
+            val groupCanonicalKey = "$upperType::${group.name}"
+            put(group.name.lowercase(Locale.ROOT) to upperType, groupCanonicalKey)
+            group.previousName?.let { put(it.lowercase(Locale.ROOT) to upperType, groupCanonicalKey) }
+            for (child in group.children) {
+                val childCanonicalKey = "$upperType::${child.name}"
+                put(child.name.lowercase(Locale.ROOT) to upperType, childCanonicalKey)
+                child.previousName?.let { put(it.lowercase(Locale.ROOT) to upperType, childCanonicalKey) }
+            }
+        }
+    }
+
+    fun presetCategoryKey(name: String, type: String): String? =
+        categoryKeyByLower[name.trim().lowercase(Locale.ROOT) to type.trim().uppercase(Locale.ROOT)]
+
+    fun presetTagKey(name: String): String? =
+        tagByName[name.trim().lowercase(Locale.ROOT)]?.name
 
     fun categoryStyle(name: String): Pair<String, Long>? = styles[name.trim().lowercase()]
 

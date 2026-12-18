@@ -369,6 +369,47 @@ enum PresetCatalog {
         return index
     }()
 
+    private static let categoryKeysByTypeAndLower: [String: String] = {
+        var map: [String: String] = [:]
+        for group in categories {
+            let upperType = group.type.uppercased()
+            let groupCanonicalKey = "\(upperType)::\(group.name)"
+            map["\(upperType)::\(group.name.lowercased())"] = groupCanonicalKey
+            if let prev = group.previousName {
+                map["\(upperType)::\(prev.lowercased())"] = groupCanonicalKey
+            }
+            for child in group.children {
+                let childCanonicalKey = "\(upperType)::\(child.name)"
+                map["\(upperType)::\(child.name.lowercased())"] = childCanonicalKey
+                if let prev = child.previousName {
+                    map["\(upperType)::\(prev.lowercased())"] = childCanonicalKey
+                }
+            }
+        }
+        return map
+    }()
+
+    private static let tagNameByLower: [String: String] = {
+        var map: [String: String] = [:]
+        for tag in tags {
+            map[tag.name.lowercased()] = tag.name
+        }
+        return map
+    }()
+
+    static func presetCategoryKey(name: String, type: String) -> String? {
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let cleanType = type.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !cleanName.isEmpty, !cleanType.isEmpty else { return nil }
+        return categoryKeysByTypeAndLower["\(cleanType)::\(cleanName)"]
+    }
+
+    static func presetTagKey(name: String) -> String? {
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !cleanName.isEmpty else { return nil }
+        return tagNameByLower[cleanName]
+    }
+
     private static func lookup(for name: String) -> Entry? {
         entries[name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
     }

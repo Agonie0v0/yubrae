@@ -448,6 +448,8 @@ object DefaultSeedData {
     ) {
         val settings = settingsStore?.getSnapshot()
         val shouldSeedInitialAccounts = !(settings?.initialAccountsSeeded ?: false)
+        val dismissedCategoryKeys = settings?.dismissedPresetCategories.orEmpty()
+        val dismissedTagNames = settings?.dismissedPresetTags.orEmpty()
         db.withTransaction {
             ensureSeeded(
                 ledgerDao = db.ledgerDao(),
@@ -462,7 +464,9 @@ object DefaultSeedData {
                 transactionDao = db.transactionDao(),
                 budgetDao = db.budgetDao(),
                 recurringRuleDao = db.recurringRuleDao(),
-                installmentPlanDao = db.installmentPlanDao()
+                installmentPlanDao = db.installmentPlanDao(),
+                dismissedCategoryKeys = dismissedCategoryKeys,
+                dismissedTagNames = dismissedTagNames
             )
         }
         if (shouldSeedInitialAccounts) {
@@ -483,7 +487,9 @@ object DefaultSeedData {
         transactionDao: TransactionDao? = null,
         budgetDao: BudgetDao? = null,
         recurringRuleDao: RecurringRuleDao? = null,
-        installmentPlanDao: InstallmentPlanDao? = null
+        installmentPlanDao: InstallmentPlanDao? = null,
+        dismissedCategoryKeys: Set<String> = emptySet(),
+        dismissedTagNames: Set<String> = emptySet()
     ) {
         ensureDefaultLedger(ledgerDao)
         ensurePresetCategories(
@@ -491,9 +497,10 @@ object DefaultSeedData {
             transactionDao = transactionDao,
             budgetDao = budgetDao,
             recurringRuleDao = recurringRuleDao,
-            installmentPlanDao = installmentPlanDao
+            installmentPlanDao = installmentPlanDao,
+            dismissedKeys = dismissedCategoryKeys
         )
-        ensurePresetTags(tagDao)
+        ensurePresetTags(tagDao, dismissedNames = dismissedTagNames)
         ensureAccountsAndTransitCard(
             accountDao = accountDao,
             aliasDao = accountAliasDao,
@@ -526,13 +533,17 @@ object DefaultSeedData {
         return existing.firstOrNull { !it.archived }?.id ?: existing.first().id
     }
 
-    suspend fun ensurePresetCategories(db: KairoDatabase): Int =
+    suspend fun ensurePresetCategories(
+        db: KairoDatabase,
+        dismissedKeys: Set<String> = emptySet()
+    ): Int =
         ensurePresetCategories(
             categoryDao = db.categoryDao(),
             transactionDao = db.transactionDao(),
             budgetDao = db.budgetDao(),
             recurringRuleDao = db.recurringRuleDao(),
-            installmentPlanDao = db.installmentPlanDao()
+            installmentPlanDao = db.installmentPlanDao(),
+            dismissedKeys = dismissedKeys
         )
 
     /** 仅替换已知系统默认值。沿用原 ID，流水、预算、分期和周期账单无需重写。 */
@@ -628,31 +639,53 @@ object DefaultSeedData {
         transactionDao: TransactionDao? = null,
         budgetDao: BudgetDao? = null,
         recurringRuleDao: RecurringRuleDao? = null,
-        installmentPlanDao: InstallmentPlanDao? = null
+        installmentPlanDao: InstallmentPlanDao? = null,
+        dismissedKeys: Set<String> = emptySet()
     ): Int {
+        val normalizedDismissed = dismissedKeys.asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .map { entry ->
+                val sep = entry.indexOf("::")
+                if (sep > 0) {
+                    entry.substring(0, sep).uppercase(Locale.ROOT) + "::" + entry.substring(sep + 2).trim()
+                } else {
+                    entry
+                }
+            }
+            .toSet()
         val before = categoryDao.getAll().toMutableList()
         val roots = before.filter { it.parentId == null }
         var addedCount = 0
 
-        // 先补全一级分类，避免将同名的自定义二级分类用作父级。
-        val parentIds = PresetCatalog.categories.associate { group ->
-            val key = group.name to group.type
-            val existing = roots.firstOrNull { it.isSystem && it.type == group.type && it.name == group.name }
-                ?: roots.firstOrNull { it.isSystem && it.type == group.type && it.name == group.previousName }
-                ?: roots.firstOrNull { it.type == group.type && it.name == group.name }
-            if (existing != null) return@associate key to existing.id
-            val parent = CategoryEntity(
-                name = group.name,
-                type = group.type,
-                icon = group.icon,
-                colorHex = group.colorHex,
-                sortOrder = group.sortOrder,
-                isSystem = true
-            )
-            val id = categoryDao.insert(parent)
-            before.add(parent.copy(id = id))
-            addedCount++
-            key to id
+        // 先补全一级分类，避免将同名的自定义二级分类用作父级；已主动删除的一级系统分类不再复活。
+        val parentIds = buildMap<Pair<String, String>, Long> {
+            for (group in PresetCatalog.categories) {
+                val key = group.name to group.type
+                val existing = roots.firstOrNull { it.isSystem && it.type == group.type && it.name == group.name }
+                    ?: roots.firstOrNull { it.isSystem && it.type == group.type && it.name == group.previousName }
+                    ?: roots.firstOrNull { it.type == group.type && it.name == group.name }
+                if (existing != null) {
+                    put(key, existing.id)
+                    continue
+                }
+                val dismissedKey = "${group.type.uppercase(Locale.ROOT)}::${group.name}"
+                if (dismissedKey in normalizedDismissed) {
+                    continue
+                }
+                val parent = CategoryEntity(
+                    name = group.name,
+                    type = group.type,
+                    icon = group.icon,
+                    colorHex = group.colorHex,
+                    sortOrder = group.sortOrder,
+                    isSystem = true
+                )
+                val id = categoryDao.insert(parent)
+                before.add(parent.copy(id = id))
+                addedCount++
+                put(key, id)
+            }
         }
 
         val existingByKey = LinkedHashMap<Pair<String, String>, CategoryEntity>(before.size)
@@ -662,10 +695,12 @@ object DefaultSeedData {
             if (key !in existingByKey || cat.isSystem) existingByKey[key] = cat
         }
         for (group in PresetCatalog.categories) {
-            val parentId = parentIds.getValue(group.name to group.type)
+            val parentId = parentIds[group.name to group.type] ?: continue
             group.children.forEachIndexed { index, child ->
                 val key = child.name to group.type
                 if (key in existingByKey) return@forEachIndexed
+                val dismissedChildKey = "${group.type.uppercase(Locale.ROOT)}::${child.name}"
+                if (dismissedChildKey in normalizedDismissed) return@forEachIndexed
                 val entity = CategoryEntity(
                     parentId = parentId,
                     name = child.name,
@@ -862,10 +897,20 @@ object DefaultSeedData {
         return addedCount
     }
 
-    suspend fun ensurePresetTags(db: KairoDatabase): Int =
-        ensurePresetTags(db.tagDao())
+    suspend fun ensurePresetTags(
+        db: KairoDatabase,
+        dismissedNames: Set<String> = emptySet()
+    ): Int =
+        ensurePresetTags(db.tagDao(), dismissedNames = dismissedNames)
 
-    suspend fun ensurePresetTags(tagDao: TagDao): Int {
+    suspend fun ensurePresetTags(
+        tagDao: TagDao,
+        dismissedNames: Set<String> = emptySet()
+    ): Int {
+        val normalizedDismissed = dismissedNames.asSequence()
+            .map { it.trim().lowercase(Locale.ROOT) }
+            .filter { it.isNotEmpty() }
+            .toSet()
         val allExisting = tagDao.getAll()
         val existingByName = HashMap<String, TagEntity>(allExisting.size)
         for (tag in allExisting) {
@@ -880,6 +925,9 @@ object DefaultSeedData {
         for (spec in PresetCatalog.tags) {
             val existing = existingByName[spec.name]
             if (existing == null) {
+                if (spec.name.lowercase(Locale.ROOT) in normalizedDismissed) {
+                    continue
+                }
                 val entity = TagEntity(
                     name = spec.name,
                     groupName = spec.groupName,

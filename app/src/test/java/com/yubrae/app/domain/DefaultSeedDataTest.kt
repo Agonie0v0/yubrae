@@ -22,6 +22,7 @@ import com.yubrae.app.data.db.TagEntity
 import com.yubrae.app.data.db.TagTextCodec
 import com.yubrae.app.data.db.TransactionEntity
 import com.yubrae.app.data.db.TransactionType
+import com.yubrae.app.data.prefs.AppSettings
 import com.yubrae.app.data.network.ExchangeRateApi
 import com.yubrae.app.data.repository.ExchangeRateRepositoryImpl
 import com.yubrae.app.data.repository.LedgerRepositoryImpl
@@ -916,5 +917,114 @@ class DefaultSeedDataTest {
             seedTransitCardIfMissing = false
         )
         assertTrue(accountDao.getAll().isEmpty())
+    }
+
+    @Test
+    fun deleteSystemCategoriesAndTags_persistDismissedStateAcrossSeededRestartAndSelectiveRestore() = runTest {
+        val ledgerDao = FakeLedgerDao()
+        val categoryDao = FakeCategoryDao()
+        val tagDao = FakeTagDao()
+        val accountDao = FakeAccountDao()
+        val accountAliasDao = FakeAccountAliasDao()
+        val exchangeRateDao = FakeExchangeRateDao()
+        val parseRuleDao = FakeParseRuleDao()
+        val transactionDao = FakeTransactionDao()
+        val budgetDao = FakeBudgetDao()
+        val recurringRuleDao = FakeRecurringRuleDao()
+        val rateProvider = ExchangeRateRepositoryImpl(
+            exchangeRateDao = exchangeRateDao,
+            exchangeRateApi = ExchangeRateApi(OkHttpClient()),
+            currentDateProvider = { LocalDate.of(2026, 12, 18) }
+        )
+
+        var settings = AppSettings()
+        val repo = LedgerRepositoryImpl(
+            accountDao = accountDao,
+            transactionDao = transactionDao,
+            categoryDao = categoryDao,
+            budgetDao = budgetDao,
+            recurringRuleDao = recurringRuleDao,
+            exchangeRateProvider = rateProvider,
+            ledgerDao = ledgerDao,
+            getSettings = { settings },
+            tagDao = tagDao,
+            updateSettings = { transform -> settings = transform(settings) },
+            accountAliasDao = accountAliasDao
+        )
+
+        // 首次冷启动全量初始化
+        DefaultSeedData.ensureSeeded(
+            ledgerDao = ledgerDao,
+            categoryDao = categoryDao,
+            tagDao = tagDao,
+            accountDao = accountDao,
+            accountAliasDao = accountAliasDao,
+            exchangeRateDao = exchangeRateDao,
+            parseRuleDao = parseRuleDao,
+            dismissedCategoryKeys = settings.dismissedPresetCategories,
+            dismissedTagNames = settings.dismissedPresetTags
+        )
+        val initialCategoriesCount = categoryDao.getAll().size
+        assertEquals(115, initialCategoriesCount)
+        assertEquals(28, tagDao.getAll().size)
+
+        // 1. 删除系统一级分类（宠物生活），应级联删除其全部子分类并记录所有预置键
+        val petParent = categoryDao.getAll().first { it.name == "宠物生活" && it.parentId == null && it.isSystem }
+        val petChildrenCount = categoryDao.getAll().count { it.parentId == petParent.id }
+        assertTrue(petChildrenCount > 0)
+        repo.deleteCategory(petParent.id)
+
+        assertFalse(categoryDao.getAll().any { it.id == petParent.id || it.parentId == petParent.id })
+        assertTrue("EXPENSE::宠物生活" in settings.dismissedPresetCategories)
+        assertTrue("EXPENSE::宠物口粮" in settings.dismissedPresetCategories)
+
+        // 2. 删除单个系统二级分类（餐饮美食 -> 三餐外食）
+        val diningOut = categoryDao.getAll().first { it.name == "三餐外食" && it.isSystem }
+        repo.deleteCategory(diningOut.id)
+        assertFalse(categoryDao.getAll().any { it.id == diningOut.id })
+        assertTrue("EXPENSE::三餐外食" in settings.dismissedPresetCategories)
+
+        // 3. 删除系统标签（拼多多）
+        val pddTag = tagDao.getAll().first { it.name == "拼多多" && it.isSystem }
+        repo.deleteTag(pddTag.id)
+        assertFalse(tagDao.getAll().any { it.id == pddTag.id })
+        assertTrue("拼多多" in settings.dismissedPresetTags)
+
+        // 4. 模拟冷启动再次运行 ensureSeeded：已删除的系统分类和标签绝不复活，也不产生孤儿分类或抛异常
+        DefaultSeedData.ensureSeeded(
+            ledgerDao = ledgerDao,
+            categoryDao = categoryDao,
+            tagDao = tagDao,
+            accountDao = accountDao,
+            accountAliasDao = accountAliasDao,
+            exchangeRateDao = exchangeRateDao,
+            parseRuleDao = parseRuleDao,
+            seedInitialAccounts = false,
+            seedTransitCardIfMissing = false,
+            dismissedCategoryKeys = settings.dismissedPresetCategories,
+            dismissedTagNames = settings.dismissedPresetTags
+        )
+        assertFalse(categoryDao.getAll().any { it.name == "宠物生活" || it.name == "宠物口粮" || it.name == "三餐外食" })
+        assertEquals(initialCategoriesCount - 1 - petChildrenCount - 1, categoryDao.getAll().size)
+        assertFalse(tagDao.getAll().any { it.name == "拼多多" })
+        assertEquals(27, tagDao.getAll().size)
+
+        // 5. 在分类管理点击导入预设：只恢复分类且清空 dismissedPresetCategories，绝不复活已删除的系统标签
+        val restoredCatCount = repo.ensurePresetCategoriesSeeded()
+        assertEquals(1 + petChildrenCount + 1, restoredCatCount)
+        assertEquals(initialCategoriesCount, categoryDao.getAll().size)
+        assertTrue(settings.dismissedPresetCategories.isEmpty())
+        assertFalse(tagDao.getAll().any { it.name == "拼多多" })
+        assertTrue("拼多多" in settings.dismissedPresetTags)
+
+        // 6. 再次删除三餐外食后，在标签管理点击导入预设：只恢复标签且清空 dismissedPresetTags，绝不复活已删除的三餐外食分类
+        val restoredDiningOut = categoryDao.getAll().first { it.name == "三餐外食" }
+        repo.deleteCategory(restoredDiningOut.id)
+        val restoredTagCount = repo.ensurePresetTagsSeeded()
+        assertEquals(1, restoredTagCount)
+        assertEquals(28, tagDao.getAll().size)
+        assertTrue(settings.dismissedPresetTags.isEmpty())
+        assertFalse(categoryDao.getAll().any { it.name == "三餐外食" })
+        assertTrue("EXPENSE::三餐外食" in settings.dismissedPresetCategories)
     }
 }

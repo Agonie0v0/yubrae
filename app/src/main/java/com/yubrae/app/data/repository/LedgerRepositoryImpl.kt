@@ -43,6 +43,7 @@ import com.yubrae.app.data.db.TransactionType
 import com.yubrae.app.data.prefs.AppSettings
 import com.yubrae.app.data.prefs.SettingsStore
 import com.yubrae.app.domain.LedgerAnalytics
+import com.yubrae.app.domain.PresetCatalog
 import com.yubrae.app.domain.RecordUsageRanker
 import com.yubrae.app.domain.RecurringScheduleCalculator
 import kotlinx.coroutines.CancellationException
@@ -94,11 +95,6 @@ class LedgerRepositoryImpl(
         getSettings = { settingsStore.getSnapshot() },
         inTransaction = { block -> db.withTransaction { block() } },
         tagDao = db.tagDao(),
-        presetCatalogSeeder = {
-            db.withTransaction {
-                DefaultSeedData.ensurePresetCategories(db) to DefaultSeedData.ensurePresetTags(db)
-            }
-        },
         updateSettings = { transform -> settingsStore.update(transform) },
         accountAliasDao = db.accountAliasDao()
     )
@@ -661,7 +657,21 @@ class LedgerRepositoryImpl(
     }
 
     override suspend fun deleteCategory(categoryId: Long) {
-        categoryDao.deleteById(categoryId)
+        val deletedKeys = runInTransaction {
+            val all = categoryDao.getAll()
+            val toDelete = all.filter { it.id == categoryId || it.parentId == categoryId }
+            for (cat in toDelete) {
+                categoryDao.deleteById(cat.id)
+            }
+            toDelete.mapNotNull { PresetCatalog.presetCategoryKey(it.name, it.type) }.toSet()
+        }
+        if (deletedKeys.isNotEmpty()) {
+            updateSettings { cur ->
+                val merged = cur.dismissedPresetCategories + deletedKeys
+                if (merged == cur.dismissedPresetCategories) cur
+                else cur.copy(dismissedPresetCategories = merged)
+            }
+        }
     }
 
     override suspend fun saveBudget(budget: BudgetEntity): Long {
@@ -1401,20 +1411,65 @@ class LedgerRepositoryImpl(
     }
 
     override suspend fun deleteTag(tagId: Long) {
-        tagDao?.deleteById(tagId)
+        val dao = tagDao ?: return
+        val target = dao.getById(tagId)
+        dao.deleteById(tagId)
+        val dismissedName = target?.let { PresetCatalog.presetTagKey(it.name) }
+        if (!dismissedName.isNullOrEmpty()) {
+            updateSettings { cur ->
+                val merged = cur.dismissedPresetTags + dismissedName
+                if (merged == cur.dismissedPresetTags) cur
+                else cur.copy(dismissedPresetTags = merged)
+            }
+        }
+    }
+
+    override suspend fun ensurePresetCategoriesSeeded(): Int {
+        updateSettings { cur ->
+            if (cur.dismissedPresetCategories.isEmpty()) cur
+            else cur.copy(dismissedPresetCategories = emptySet())
+        }
+        return runInTransaction {
+            DefaultSeedData.ensurePresetCategories(
+                categoryDao = categoryDao,
+                transactionDao = transactionDao,
+                budgetDao = budgetDao,
+                recurringRuleDao = recurringRuleDao,
+                installmentPlanDao = installmentPlanDao,
+                dismissedKeys = emptySet()
+            )
+        }
+    }
+
+    override suspend fun ensurePresetTagsSeeded(): Int {
+        updateSettings { cur ->
+            if (cur.dismissedPresetTags.isEmpty()) cur
+            else cur.copy(dismissedPresetTags = emptySet())
+        }
+        val dao = tagDao ?: return 0
+        return runInTransaction {
+            DefaultSeedData.ensurePresetTags(dao, dismissedNames = emptySet())
+        }
     }
 
     override suspend fun ensurePresetCatalogSeeded(): Pair<Int, Int> {
+        updateSettings { cur ->
+            if (cur.dismissedPresetCategories.isEmpty() && cur.dismissedPresetTags.isEmpty()) cur
+            else cur.copy(dismissedPresetCategories = emptySet(), dismissedPresetTags = emptySet())
+        }
         presetCatalogSeeder?.let { return it() }
-        val addedCategories = DefaultSeedData.ensurePresetCategories(
-            categoryDao = categoryDao,
-            transactionDao = transactionDao,
-            budgetDao = budgetDao,
-            recurringRuleDao = recurringRuleDao,
-            installmentPlanDao = installmentPlanDao
-        )
-        val addedTags = tagDao?.let { DefaultSeedData.ensurePresetTags(it) } ?: 0
-        return addedCategories to addedTags
+        return runInTransaction {
+            val addedCategories = DefaultSeedData.ensurePresetCategories(
+                categoryDao = categoryDao,
+                transactionDao = transactionDao,
+                budgetDao = budgetDao,
+                recurringRuleDao = recurringRuleDao,
+                installmentPlanDao = installmentPlanDao,
+                dismissedKeys = emptySet()
+            )
+            val addedTags = tagDao?.let { DefaultSeedData.ensurePresetTags(it, dismissedNames = emptySet()) } ?: 0
+            addedCategories to addedTags
+        }
     }
 
     private suspend fun resolveConversion(

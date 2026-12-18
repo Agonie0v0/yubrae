@@ -260,6 +260,8 @@ interface LedgerService {
     suspend fun saveTag(tag: TagEntity): Long
     suspend fun deleteTag(tagId: Long)
     suspend fun ensurePresetCatalogSeeded(): Pair<Int, Int>
+    suspend fun ensurePresetCategoriesSeeded(): Int = ensurePresetCatalogSeeded().first
+    suspend fun ensurePresetTagsSeeded(): Int = ensurePresetCatalogSeeded().second
 }
 
 data class CaptureInput(
