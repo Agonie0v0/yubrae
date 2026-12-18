@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -55,6 +57,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.yubrae.app.core.model.CurrencyCatalog
 import com.yubrae.app.core.model.MoneyAmount
 import com.yubrae.app.ui.theme.KairoTheme
 import com.yubrae.app.ui.theme.liquidGlassPill
@@ -907,6 +910,7 @@ fun YubraeCalendarDatePickerDialog(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MonthSummaryDetailDialog(
     yearMonth: YearMonth,
@@ -1029,34 +1033,70 @@ fun MonthSummaryDetailDialog(
                             )
                         } else {
                             foreignCurrencySummaries.forEach { (code, expMicros, incMicros) ->
+                                val info = CurrencyCatalog.find(code)
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 2.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        text = code,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        if (info.flag.isNotEmpty()) {
+                                            Text(
+                                                text = info.flag,
+                                                fontSize = 13.sp,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                        Text(
+                                            text = info.code,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
                                     Spacer(modifier = Modifier.width(12.dp))
-                                    val detailText = buildList {
-                                        if (expMicros != 0L) add("支 ${MoneyAmount.format(expMicros, code)}")
-                                        if (incMicros != 0L) add("收 ${MoneyAmount.format(incMicros, code)}")
-                                    }.ifEmpty {
-                                        listOf(MoneyAmount.format(0L, code))
-                                    }.joinToString("  ·  ")
-                                    AutoResizeAmountText(
-                                        text = detailText,
-                                        baseStyle = MaterialTheme.typography.bodyMedium.tabular(),
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        fontWeight = FontWeight.Medium,
-                                        minFontSize = 10.sp,
-                                        textAlign = TextAlign.End,
-                                        contentAlignment = Alignment.CenterEnd,
-                                        modifier = Modifier.weight(1f)
-                                    )
+                                    FlowRow(
+                                        modifier = Modifier.weight(1f),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        if (expMicros > 0L) {
+                                            Text(
+                                                text = "支 -${MoneyAmount.formatPlain(expMicros, info.minorDigits, grouping = true)}",
+                                                style = MaterialTheme.typography.bodyMedium.tabular(),
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = semantic.expense,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                        if (incMicros > 0L) {
+                                            Text(
+                                                text = "收 +${MoneyAmount.formatPlain(incMicros, info.minorDigits, grouping = true)}",
+                                                style = MaterialTheme.typography.bodyMedium.tabular(),
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = semantic.income,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                        if (expMicros <= 0L && incMicros <= 0L) {
+                                            Text(
+                                                text = MoneyAmount.formatPlain(0L, info.minorDigits, grouping = true),
+                                                style = MaterialTheme.typography.bodyMedium.tabular(),
+                                                fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

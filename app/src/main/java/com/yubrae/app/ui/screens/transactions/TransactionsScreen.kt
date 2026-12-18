@@ -43,8 +43,6 @@ import com.yubrae.app.core.model.CurrencyCatalog
 import com.yubrae.app.core.model.MoneyAmount
 import com.yubrae.app.data.db.LedgerEntity
 import com.yubrae.app.data.db.TransactionEntity
-import com.yubrae.app.data.db.TransactionStatus
-import com.yubrae.app.data.db.TransactionType
 import com.yubrae.app.ui.components.ConfirmActionDialog
 import com.yubrae.app.ui.components.EmptyStateCard
 import com.yubrae.app.ui.components.KairoFormats
@@ -155,8 +153,13 @@ fun TransactionsScreen(
         }
     }
 
-    val hasAnySubFilter = filters.query.isNotBlank() ||
-        filters.currencyFilter != "ALL" ||
+    val foreignCurrencySummaries = uiState.monthForeignCurrencySummaries
+    val currencyFilteredByHeaderPill = filters.currencyFilter != "ALL" &&
+        foreignCurrencySummaries.any { (code, _, _) ->
+            code.equals(filters.currencyFilter, ignoreCase = true)
+        }
+    val hasNonHeaderCurrencySubFilter = filters.query.isNotBlank() ||
+        (filters.currencyFilter != "ALL" && !currencyFilteredByHeaderPill) ||
         filters.accountIdFilter != null ||
         filters.channelFilter != "ALL" ||
         filters.categoryIdFilter != null ||
@@ -165,7 +168,9 @@ fun TransactionsScreen(
         filters.maxAmountMicros != null ||
         filters.tagFilter != null
 
-    val showSearchAndFilterSection = searchBarExpanded || hasAnySubFilter
+    val hasAnySubFilter = hasNonHeaderCurrencySubFilter || currencyFilteredByHeaderPill
+
+    val showSearchAndFilterSection = searchBarExpanded || hasNonHeaderCurrencySubFilter
 
     val clearAllFilters: () -> Unit = {
         viewModel.setTxQuery("")
@@ -212,35 +217,6 @@ fun TransactionsScreen(
             resolvedLedgerId == 0L -> "全部账本"
             else -> activeLedger?.name ?: "账本"
         }
-    }
-
-    val foreignCurrencySummaries = remember(uiState.groupedDays, uiState.baseCurrency) {
-        val map = linkedMapOf<String, Pair<Long, Long>>()
-        uiState.groupedDays.forEach { day ->
-            day.transactions.forEach { tx ->
-                if (tx.status == TransactionStatus.CONFIRMED &&
-                    !tx.excludeFromStats &&
-                    !tx.origCurrency.equals(uiState.baseCurrency, ignoreCase = true)
-                ) {
-                    val code = tx.origCurrency.uppercase()
-                    val (exp, inc) = map[code] ?: (0L to 0L)
-                    when {
-                        tx.type == TransactionType.EXPENSE -> {
-                            map[code] = (exp + tx.origAmountMicros) to inc
-                        }
-                        tx.type == TransactionType.INCOME && tx.refundOfTxId != null -> {
-                            map[code] = (exp - tx.origAmountMicros).coerceAtLeast(0L) to inc
-                        }
-                        tx.type == TransactionType.INCOME -> {
-                            map[code] = exp to (inc + tx.origAmountMicros)
-                        }
-                    }
-                }
-            }
-        }
-        map.entries
-            .filter { (_, pair) -> pair.first != 0L || pair.second != 0L }
-            .map { (code, pair) -> Triple(code, pair.first, pair.second) }
     }
 
     val showStatusBarScrim by remember(listState) {
@@ -300,6 +276,7 @@ fun TransactionsScreen(
                         monthDiscountBaseMicros = uiState.monthDiscountBaseMicros,
                         monthFeeBaseMicros = uiState.monthFeeBaseMicros,
                         foreignCurrencySummaries = foreignCurrencySummaries,
+                        selectedCurrencyFilter = filters.currencyFilter,
                         privacyMasked = privacyMasked,
                         viewMode = viewMode,
                         searchExpanded = showSearchAndFilterSection,
@@ -312,6 +289,14 @@ fun TransactionsScreen(
                         onNextMonth = { viewModel.shiftTxMonth(1) },
                         onOpenMonthPicker = { showMonthPickerDialog = true },
                         onOpenSummaryDetail = { showMonthSummaryDialog = true },
+                        onToggleCurrencyFilter = { code ->
+                            val next = if (filters.currencyFilter.equals(code, ignoreCase = true)) {
+                                "ALL"
+                            } else {
+                                code
+                            }
+                            viewModel.setTxCurrencyFilter(next)
+                        },
                         onToggleViewMode = {
                             viewMode = if (viewMode == TxViewMode.LIST) TxViewMode.CALENDAR else TxViewMode.LIST
                             if (viewMode == TxViewMode.LIST) {
