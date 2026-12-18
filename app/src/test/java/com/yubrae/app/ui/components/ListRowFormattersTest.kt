@@ -243,8 +243,8 @@ class ListRowFormattersTest {
     fun buildHeaderMetaFootnotePills_separatesDiscountAndFeeAndRespectsPrivacy() {
         assertEquals(
             listOf(
-                HeaderFootnotePillSpec("省", "¥\u20095.00", isDiscount = true),
-                HeaderFootnotePillSpec("费", "¥\u20091.20", isDiscount = false)
+                HeaderFootnotePillSpec("本月已省", "¥\u20095.00", isDiscount = true),
+                HeaderFootnotePillSpec("手续费", "¥\u20091.20", isDiscount = false)
             ),
             buildHeaderMetaFootnotePills(
                 monthDiscountBaseMicros = 50_000L,
@@ -254,7 +254,7 @@ class ListRowFormattersTest {
             )
         )
         assertEquals(
-            listOf(HeaderFootnotePillSpec("省", "****", isDiscount = true)),
+            listOf(HeaderFootnotePillSpec("本月已省", "****", isDiscount = true)),
             buildHeaderMetaFootnotePills(
                 monthDiscountBaseMicros = 50_000L,
                 monthFeeBaseMicros = 0L,
