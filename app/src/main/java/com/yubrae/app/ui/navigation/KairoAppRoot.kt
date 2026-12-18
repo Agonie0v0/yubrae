@@ -1301,7 +1301,7 @@ private fun CategoryManageHost(
         categories = categories,
         onSaveCategory = { cat -> viewModel.saveCategory(cat) },
         onDeleteCategory = { catId -> viewModel.deleteCategory(catId) },
-        onSeedPresets = { viewModel.seedPresetCatalog() },
+        onSeedPresets = { viewModel.seedPresetCategories() },
         onBack = onBack
     )
 }
@@ -1319,7 +1319,7 @@ private fun TagManageHost(
         transactions = transactions,
         onSaveTag = { tag -> viewModel.saveTag(tag) },
         onDeleteTag = { tagId -> viewModel.deleteTag(tagId) },
-        onSeedPresets = { viewModel.seedPresetCatalog() },
+        onSeedPresets = { viewModel.seedPresetTags() },
         onBack = onBack
     )
 }

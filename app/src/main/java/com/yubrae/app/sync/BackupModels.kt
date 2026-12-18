@@ -83,7 +83,9 @@ data class SettingsSnapshotDto(
     val hiddenAssetModules: List<String> = emptyList(),
     val assetGroupOrder: List<String> = emptyList(),
     val collapsedAssetGroups: List<String> = emptyList(),
-    val liquidGlassTransparency: Int = 50
+    val liquidGlassTransparency: Int = 50,
+    val dismissedPresetCategories: List<String> = emptyList(),
+    val dismissedPresetTags: List<String> = emptyList()
 )
 
 @Serializable
@@ -325,7 +327,9 @@ internal fun AppSettings.toSnapshotDto(): SettingsSnapshotDto = SettingsSnapshot
     hiddenAssetModules = hiddenAssetModules.sorted(),
     assetGroupOrder = assetGroupOrder.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
     collapsedAssetGroups = collapsedAssetGroups.map { it.trim() }.filter { it.isNotEmpty() }.sorted(),
-    liquidGlassTransparency = liquidGlassTransparency.coerceIn(0, 100)
+    liquidGlassTransparency = liquidGlassTransparency.coerceIn(0, 100),
+    dismissedPresetCategories = dismissedPresetCategories.map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted(),
+    dismissedPresetTags = dismissedPresetTags.map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
 )
 
 internal fun SettingsSnapshotDto.applyOnto(current: AppSettings): AppSettings = current.copy(
@@ -356,7 +360,9 @@ internal fun SettingsSnapshotDto.applyOnto(current: AppSettings): AppSettings = 
     hiddenAssetModules = hiddenAssetModules.map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
     assetGroupOrder = assetGroupOrder.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
     collapsedAssetGroups = collapsedAssetGroups.map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
-    liquidGlassTransparency = liquidGlassTransparency.coerceIn(0, 100)
+    liquidGlassTransparency = liquidGlassTransparency.coerceIn(0, 100),
+    dismissedPresetCategories = dismissedPresetCategories.map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
+    dismissedPresetTags = dismissedPresetTags.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
 )
 
 internal fun AccountEntity.toDto() = AccountDto(

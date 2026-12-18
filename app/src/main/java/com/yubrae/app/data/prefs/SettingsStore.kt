@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.yubrae.app.core.model.CurrencyCatalog
 import kotlinx.coroutines.flow.Flow
@@ -105,7 +106,9 @@ data class AppSettings(
     val assetGroupOrder: List<String> = emptyList(),
     val collapsedAssetGroups: Set<String> = emptySet(),
     val accessibilityDiagnosticCaptureEnabled: Boolean = false,
-    val liquidGlassTransparency: Int = 50
+    val liquidGlassTransparency: Int = 50,
+    val dismissedPresetCategories: Set<String> = emptySet(),
+    val dismissedPresetTags: Set<String> = emptySet()
 )
 
 class SettingsStore internal constructor(
@@ -164,6 +167,8 @@ class SettingsStore internal constructor(
         val COLLAPSED_ASSET_GROUPS = stringPreferencesKey("collapsed_asset_groups")
         val ACCESSIBILITY_DIAGNOSTIC_CAPTURE = booleanPreferencesKey("accessibility_diagnostic_capture")
         val LIQUID_GLASS_TRANSPARENCY = intPreferencesKey("liquid_glass_transparency")
+        val DISMISSED_PRESET_CATEGORIES = stringSetPreferencesKey("dismissed_preset_categories")
+        val DISMISSED_PRESET_TAGS = stringSetPreferencesKey("dismissed_preset_tags")
     }
 
     val settingsFlow: Flow<AppSettings> = dataStore.data.map { prefs ->
@@ -189,6 +194,16 @@ class SettingsStore internal constructor(
             ?: emptyList()
         val collapsedAssetGroups = prefs[Keys.COLLAPSED_ASSET_GROUPS]
             ?.split(",")
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.toSet()
+            ?: emptySet()
+        val dismissedPresetCategories = prefs[Keys.DISMISSED_PRESET_CATEGORIES]
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.toSet()
+            ?: emptySet()
+        val dismissedPresetTags = prefs[Keys.DISMISSED_PRESET_TAGS]
             ?.map { it.trim() }
             ?.filter { it.isNotEmpty() }
             ?.toSet()
@@ -244,7 +259,9 @@ class SettingsStore internal constructor(
             assetGroupOrder = assetGroupOrder,
             collapsedAssetGroups = collapsedAssetGroups,
             accessibilityDiagnosticCaptureEnabled = prefs[Keys.ACCESSIBILITY_DIAGNOSTIC_CAPTURE] ?: false,
-            liquidGlassTransparency = (prefs[Keys.LIQUID_GLASS_TRANSPARENCY] ?: 50).coerceIn(0, 100)
+            liquidGlassTransparency = (prefs[Keys.LIQUID_GLASS_TRANSPARENCY] ?: 50).coerceIn(0, 100),
+            dismissedPresetCategories = dismissedPresetCategories,
+            dismissedPresetTags = dismissedPresetTags
         )
     }
 
@@ -315,6 +332,14 @@ class SettingsStore internal constructor(
                 .joinToString(",")
             prefs[Keys.ACCESSIBILITY_DIAGNOSTIC_CAPTURE] = settings.accessibilityDiagnosticCaptureEnabled
             prefs[Keys.LIQUID_GLASS_TRANSPARENCY] = settings.liquidGlassTransparency.coerceIn(0, 100)
+            prefs[Keys.DISMISSED_PRESET_CATEGORIES] = settings.dismissedPresetCategories
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toSet()
+            prefs[Keys.DISMISSED_PRESET_TAGS] = settings.dismissedPresetTags
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toSet()
         }
     }
 

@@ -2522,4 +2522,74 @@ final class LedgerStoreTests: XCTestCase {
             }
         }
     }
+
+    @MainActor
+    func testDeleteSystemCategoriesAndTagsDoNotResurrectAcrossRestartBackupAndSelectiveRestore() throws {
+        let dir = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = LedgerStore(storageDirectory: dir, useKeychain: false)
+        let initialCategoryCount = store.categories.count
+        let initialTagCount = store.tags.count
+        XCTAssertEqual(initialCategoryCount, 115)
+        XCTAssertEqual(initialTagCount, 28)
+
+        // 1. 删除系统一级大类（宠物生活），应级联删除子分类并记录预置键
+        let petParent = try XCTUnwrap(store.categories.first { $0.name == "宠物生活" && $0.parentId == nil && $0.isSystem })
+        let petChildCount = store.childCategories(of: petParent.id).count
+        XCTAssertGreaterThan(petChildCount, 0)
+        store.deleteCategory(id: petParent.id)
+
+        XCTAssertFalse(store.categories.contains { $0.id == petParent.id || $0.parentId == petParent.id })
+        XCTAssertTrue(store.settings.dismissedPresetCategories.contains("EXPENSE::宠物生活"))
+        XCTAssertTrue(store.settings.dismissedPresetCategories.contains("EXPENSE::宠物口粮"))
+
+        // 2. 删除系统二级分类（三餐外食）与系统标签（拼多多）
+        let diningOut = try XCTUnwrap(store.categories.first { $0.name == "三餐外食" && $0.isSystem })
+        store.deleteCategory(id: diningOut.id)
+        XCTAssertFalse(store.categories.contains { $0.id == diningOut.id })
+        XCTAssertTrue(store.settings.dismissedPresetCategories.contains("EXPENSE::三餐外食"))
+
+        let pddTag = try XCTUnwrap(store.tags.first { $0.name == "拼多多" && $0.isSystem })
+        store.deleteTag(id: pddTag.id)
+        XCTAssertFalse(store.tags.contains { $0.id == pddTag.id })
+        XCTAssertTrue(store.settings.dismissedPresetTags.contains("拼多多"))
+
+        // 3. 模拟冷启动重建 LedgerStore：已删系统分类和标签绝不复活
+        let reopened = LedgerStore(storageDirectory: dir, useKeychain: false)
+        XCTAssertEqual(reopened.categories.count, initialCategoryCount - 1 - petChildCount - 1)
+        XCTAssertFalse(reopened.categories.contains { $0.name == "宠物生活" || $0.name == "宠物口粮" || $0.name == "三餐外食" })
+        XCTAssertEqual(reopened.tags.count, initialTagCount - 1)
+        XCTAssertFalse(reopened.tags.contains { $0.name == "拼多多" })
+
+        // 4. 备份导出后在全新 store 恢复：已删系统分类与标签在还原时也不复活
+        let backupJson = try reopened.exportBackupJson()
+        let dir2 = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir2) }
+        let restoredStore = LedgerStore(storageDirectory: dir2, useKeychain: false)
+        _ = try restoredStore.restoreFromBackupJson(backupJson)
+
+        XCTAssertEqual(restoredStore.categories.count, initialCategoryCount - 1 - petChildCount - 1)
+        XCTAssertFalse(restoredStore.categories.contains { $0.name == "宠物生活" || $0.name == "宠物口粮" || $0.name == "三餐外食" })
+        XCTAssertEqual(restoredStore.tags.count, initialTagCount - 1)
+        XCTAssertFalse(restoredStore.tags.contains { $0.name == "拼多多" })
+
+        // 5. 分类管理单独补齐预置分类：只恢复分类，不复活已删除的标签
+        let addedCats = restoredStore.restorePresetCategories()
+        XCTAssertEqual(addedCats, 1 + petChildCount + 1)
+        XCTAssertEqual(restoredStore.categories.count, initialCategoryCount)
+        XCTAssertTrue(restoredStore.settings.dismissedPresetCategories.isEmpty)
+        XCTAssertFalse(restoredStore.tags.contains { $0.name == "拼多多" })
+        XCTAssertTrue(restoredStore.settings.dismissedPresetTags.contains("拼多多"))
+
+        // 6. 再次删除三餐外食后，标签管理单独补齐预置标签：只恢复标签，不复活已删除的三餐外食分类
+        let restoredDiningOut = try XCTUnwrap(restoredStore.categories.first { $0.name == "三餐外食" })
+        restoredStore.deleteCategory(id: restoredDiningOut.id)
+        let addedTags = restoredStore.restorePresetTags()
+        XCTAssertEqual(addedTags, 1)
+        XCTAssertEqual(restoredStore.tags.count, initialTagCount)
+        XCTAssertTrue(restoredStore.settings.dismissedPresetTags.isEmpty)
+        XCTAssertFalse(restoredStore.categories.contains { $0.name == "三餐外食" })
+        XCTAssertTrue(restoredStore.settings.dismissedPresetCategories.contains("EXPENSE::三餐外食"))
+    }
 }

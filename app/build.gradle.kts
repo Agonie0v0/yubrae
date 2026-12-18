@@ -36,8 +36,8 @@ android {
         applicationId = "com.yubrae.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1005009
-        versionName = "1.5.9"
+        versionCode = 1006000
+        versionName = "1.6.0"
 
         buildConfigField("String", "GITHUB_OWNER", "\"Agonie0v0\"")
         buildConfigField("String", "GITHUB_REPO", "\"yubrae\"")

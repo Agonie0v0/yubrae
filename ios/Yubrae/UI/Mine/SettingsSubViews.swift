@@ -203,6 +203,7 @@ public struct CategoryManagementView: View {
     @State private var newName = ""
     @State private var parentId: Int64 = 0
     @State private var iconKey: String?
+    @State private var deleteCandidate: CategoryDto?
 
     private var suggestedStyle: (icon: String, colorHex: Int64) {
         let parent = parentId > 0 ? store.category(byId: parentId) : nil
@@ -247,18 +248,22 @@ public struct CategoryManagementView: View {
                         YubraeCategoryIconBadge(iconKey: parent.icon, colorHex: parent.colorHex, size: 32)
                         Text(parent.name)
                             .font(.subheadline.weight(.semibold))
+                        if parent.isSystem {
+                            Text("系统")
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                        }
                         Spacer()
                         if !parent.isSystem {
                             editIcon(for: parent)
-                            Button(role: .destructive) {
-                                store.deleteCategory(id: parent.id)
-                                store.toastMessage = "已删除分类「\(parent.name)」"
-                            } label: {
-                                Image(systemName: "trash")
-                                    .font(.caption)
-                            }
-                            .buttonStyle(.borderless)
                         }
+                        Button(role: .destructive) {
+                            deleteCandidate = parent
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.borderless)
                     }
 
                     let children = store.childCategories(of: parent.id)
@@ -268,17 +273,22 @@ public struct CategoryManagementView: View {
                             YubraeGlyph(iconKey: child.icon, size: 20)
                             Text(child.name)
                                 .font(.subheadline)
+                            if child.isSystem {
+                                Text("系统")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                            }
                             Spacer()
                             if !child.isSystem {
                                 editIcon(for: child)
-                                Button(role: .destructive) {
-                                    store.deleteCategory(id: child.id)
-                                } label: {
-                                    Image(systemName: "trash")
-                                        .font(.caption)
-                                }
-                                .buttonStyle(.borderless)
                             }
+                            Button(role: .destructive) {
+                                deleteCandidate = child
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.caption)
+                            }
+                            .buttonStyle(.borderless)
                         }
                     }
                 }
@@ -287,10 +297,12 @@ public struct CategoryManagementView: View {
 
             Section {
                 Button {
-                    let result = store.ensurePresetCatalogSeeded()
-                    store.toastMessage = "已补齐 \(result.addedCategories) 个预置分类与 \(result.addedTags) 个预置标签"
+                    let added = store.restorePresetCategories()
+                    store.toastMessage = added > 0
+                        ? "已补齐 \(added) 个缺失的系统预置分类"
+                        : "当前已包含全部系统预置分类"
                 } label: {
-                    Label("一键补齐缺失的官方预置分类与标签", systemImage: "arrow.triangle.2.circlepath")
+                    Label("一键补齐缺失的系统预置分类", systemImage: "arrow.triangle.2.circlepath")
                 }
             }
             .yubraeGlassListRowBackground(palette: palette)
@@ -365,6 +377,30 @@ public struct CategoryManagementView: View {
             .presentationDetents([.medium, .large])
             .yubraeSheetStyle(palette: palette)
         }
+        .alert(
+            deleteCandidate.map { "删除分类「\($0.name)」？" } ?? "删除分类",
+            isPresented: Binding(
+                get: { deleteCandidate != nil },
+                set: { if !$0 { deleteCandidate = nil } }
+            ),
+            presenting: deleteCandidate
+        ) { candidate in
+            Button("确认删除", role: .destructive) {
+                store.deleteCategory(id: candidate.id)
+                store.toastMessage = "已删除分类「\(candidate.name)」"
+                deleteCandidate = nil
+            }
+            Button("取消", role: .cancel) {
+                deleteCandidate = nil
+            }
+        } message: { candidate in
+            let childCount = candidate.parentId == nil ? store.childCategories(of: candidate.id).count : 0
+            if childCount > 0 {
+                Text("将同时删除其下 \(childCount) 个子分类，历史账单不受影响。")
+            } else {
+                Text("删除后历史账单不受影响。")
+            }
+        }
     }
 }
 
@@ -382,9 +418,16 @@ public struct TagManagementView: View {
     @State private var newTagName = ""
     @State private var newTagGroup = ""
     @State private var newTagIcon: String?
+    @State private var deleteCandidate: TagDto?
 
     private var palette: YubraePalette {
         YubraeTheme.palette(for: store.settings, colorScheme: colorScheme)
+    }
+
+    private func transactionCount(for tagName: String) -> Int {
+        store.transactions.reduce(0) { count, tx in
+            count + (TagTextCodec.parse(tx.tags).contains(tagName) ? 1 : 0)
+        }
     }
 
     private var groupedTags: [TagGroupSection] {
@@ -475,10 +518,17 @@ public struct TagManagementView: View {
                                     store.saveTag(updated)
                                 }
                             }
+                            Button(role: .destructive) {
+                                deleteCandidate = tag
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.caption)
+                            }
+                            .buttonStyle(.borderless)
                         }
                         .swipeActions(edge: .trailing) {
                             Button("删除", role: .destructive) {
-                                store.deleteTag(id: tag.id)
+                                deleteCandidate = tag
                             }
                         }
                     }
@@ -486,11 +536,47 @@ public struct TagManagementView: View {
                 .yubraeGlassListRowBackground(palette: palette)
             }
 
+            Section {
+                Button {
+                    let added = store.restorePresetTags()
+                    store.toastMessage = added > 0
+                        ? "已补齐 \(added) 个缺失的系统预置标签"
+                        : "当前已包含全部系统预置标签"
+                } label: {
+                    Label("一键补齐缺失的系统预置标签", systemImage: "arrow.triangle.2.circlepath")
+                }
+            }
+            .yubraeGlassListRowBackground(palette: palette)
+
             YubraeFloatingTabBottomSpacerSection(palette: palette)
         }
         .scrollContentBackground(.hidden)
         .yubraeScreenBackground(palette: palette)
         .navigationTitle("标签库管理")
+        .alert(
+            deleteCandidate.map { "删除标签「\($0.name)」？" } ?? "删除标签",
+            isPresented: Binding(
+                get: { deleteCandidate != nil },
+                set: { if !$0 { deleteCandidate = nil } }
+            ),
+            presenting: deleteCandidate
+        ) { candidate in
+            Button("确认删除", role: .destructive) {
+                store.deleteTag(id: candidate.id)
+                store.toastMessage = "已删除标签「\(candidate.name)」"
+                deleteCandidate = nil
+            }
+            Button("取消", role: .cancel) {
+                deleteCandidate = nil
+            }
+        } message: { candidate in
+            let usedCount = transactionCount(for: candidate.name)
+            if usedCount > 0 {
+                Text("已有 \(usedCount) 笔账单使用该标签，删除后历史账单不受影响。")
+            } else {
+                Text("删除后历史账单不受影响。")
+            }
+        }
     }
 }
 
