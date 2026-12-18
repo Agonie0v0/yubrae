@@ -2,6 +2,7 @@ package com.yubrae.app.capture
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -71,7 +72,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
@@ -289,44 +290,53 @@ internal fun FloatingConfirmOverlayRoot(
                     alpha = if (glass.isDark) 0.14f else 0.48f
                 )
                 Modifier
-                    .drawBehind {
-                        if (!glass.isOledPureBlack) {
-                            val shadowColor = if (glass.isDark) {
-                                Color.Black.copy(alpha = 0.34f)
-                            } else {
-                                Color(0xFF0B3669).copy(alpha = 0.14f)
+                    .drawWithCache {
+                        val cornerRadius = CornerRadius(24.dp.toPx())
+                        val shadowColor = if (glass.isDark) {
+                            Color.Black.copy(alpha = 0.34f)
+                        } else {
+                            Color(0xFF0B3669).copy(alpha = 0.14f)
+                        }
+                        val shadowTopLeft = Offset(0f, 4.dp.toPx())
+                        val shadowStroke = Stroke(width = 8.dp.toPx())
+                        onDrawBehind {
+                            if (!glass.isOledPureBlack) {
+                                drawRoundRect(
+                                    color = shadowColor,
+                                    topLeft = shadowTopLeft,
+                                    size = size,
+                                    cornerRadius = cornerRadius,
+                                    style = shadowStroke
+                                )
                             }
-                            drawRoundRect(
-                                color = shadowColor,
-                                topLeft = Offset(0f, 4.dp.toPx()),
-                                size = size,
-                                cornerRadius = CornerRadius(24.dp.toPx()),
-                                style = Stroke(width = 8.dp.toPx())
-                            )
                         }
                     }
                     .clip(cardShape)
                     .background(overlayFill)
-                    .drawWithContent {
-                        drawRect(
-                            brush = Brush.linearGradient(
-                                0.0f to overlaySpecular,
-                                0.45f to glass.cardSpecularBottom,
-                                1.0f to Color.Transparent,
-                                start = Offset.Zero,
-                                end = Offset(size.width * 0.85f, size.height * 0.72f)
+                    .drawWithCache {
+                        val cornerRadius = CornerRadius(24.dp.toPx())
+                        val specularBrush = Brush.linearGradient(
+                            0.0f to overlaySpecular,
+                            0.45f to glass.cardSpecularBottom,
+                            1.0f to Color.Transparent,
+                            start = Offset.Zero,
+                            end = Offset(size.width * 0.85f, size.height * 0.72f)
+                        )
+                        val rimBrush = Brush.linearGradient(
+                            0.0f to glass.rimTopStart,
+                            0.5f to glass.rimMid,
+                            1.0f to glass.rimBottomEnd
+                        )
+                        val rimStroke = Stroke(width = 1.dp.toPx() * 2f)
+                        onDrawWithContent {
+                            drawRect(brush = specularBrush)
+                            drawContent()
+                            drawRoundRect(
+                                brush = rimBrush,
+                                cornerRadius = cornerRadius,
+                                style = rimStroke
                             )
-                        )
-                        drawContent()
-                        drawRoundRect(
-                            brush = Brush.linearGradient(
-                                0.0f to glass.rimTopStart,
-                                0.5f to glass.rimMid,
-                                1.0f to glass.rimBottomEnd
-                            ),
-                            cornerRadius = CornerRadius(24.dp.toPx()),
-                            style = Stroke(width = 1.dp.toPx() * 2f)
-                        )
+                        }
                     }
             } else {
                 Modifier
@@ -348,7 +358,9 @@ internal fun FloatingConfirmOverlayRoot(
             ) {
                 AnimatedContent(
                     targetState = state.isExpanded,
-                    transitionSpec = { fadeIn() togetherWith fadeOut() },
+                    transitionSpec = {
+                        (fadeIn(tween(110)) togetherWith fadeOut(tween(70))).using(null)
+                    },
                     label = "floating_overlay_expand"
                 ) { expanded ->
                     if (!expanded) {
@@ -742,7 +754,11 @@ private fun FloatingRichEditorCard(
     val selectedTags = remember(state.tags) { TagTextCodec.parse(state.tags) }
     val imeActive = state.imeFocused || WindowInsets.isImeVisible
     val screenHeight = LocalConfiguration.current.screenHeightDp.dp
-    val subPageMaxHeight = if (imeActive) (screenHeight * 0.36f).coerceIn(200.dp, 280.dp) else 420.dp
+    val subPageMaxHeight = if (imeActive) {
+        (screenHeight * 0.36f).coerceIn(200.dp, 280.dp)
+    } else {
+        (screenHeight * 0.52f).coerceIn(340.dp, 420.dp)
+    }
     val moreMaxHeight = if (imeActive) (screenHeight * 0.36f).coerceIn(200.dp, 260.dp) else 400.dp
     val mainBodyMaxHeight = if (imeActive) {
         (screenHeight * 0.44f).coerceIn(220.dp, 340.dp)
@@ -766,12 +782,8 @@ private fun FloatingRichEditorCard(
             onExpand = {}
         )
 
-        AnimatedContent(
-            targetState = state.subPage,
-            transitionSpec = { fadeIn() togetherWith fadeOut() },
-            label = "floating_subpage"
-        ) { page ->
-            when (page) {
+        // 悬浮窗为 WRAP_CONTENT，子页直切可避免 AnimatedContent 双页叠绘与逐帧 WindowManager relayoutWindow 卡顿
+        when (state.subPage) {
                 OverlaySubPage.MAIN -> {
                     FloatingMainEditorBody(
                         state = state,
@@ -827,7 +839,7 @@ private fun FloatingRichEditorCard(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = subPageMaxHeight),
+                            .height(subPageMaxHeight),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OverlaySubPageTopBar(
@@ -856,7 +868,7 @@ private fun FloatingRichEditorCard(
                             onRequestImeFocus = onRequestImeFocus,
                             onReleaseImeFocus = onReleaseImeFocus,
                             compactMode = true,
-                            modifier = Modifier.weight(1f, fill = false)
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
@@ -865,7 +877,7 @@ private fun FloatingRichEditorCard(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = subPageMaxHeight),
+                            .height(subPageMaxHeight),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OverlaySubPageTopBar(
@@ -904,7 +916,7 @@ private fun FloatingRichEditorCard(
                             onRequestImeFocus = onRequestImeFocus,
                             onReleaseImeFocus = onReleaseImeFocus,
                             compactMode = true,
-                            modifier = Modifier.weight(1f, fill = false)
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
@@ -1112,7 +1124,6 @@ private fun FloatingRichEditorCard(
                         )
                     }
                 }
-            }
         }
     }
 }

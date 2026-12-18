@@ -239,4 +239,47 @@ class RecordUsageRankerTest {
         assertEquals("自定义", RecordUsageRanker.suggestTagGroup("手冲咖啡"))
         assertTrue(customSection!!.tags.any { it.name == "手冲咖啡" })
     }
+
+    @Test
+    fun tagCatalogIndexProducesIdenticalBrowserDataAndAvoidsOrphanMismatch() {
+        val presetTags = listOf(
+            TagEntity(id = 1L, name = "跨境", groupName = "场景行程", colorHex = 0xFF4F46E5L, sortOrder = 10, icon = "tag_crossborder"),
+            TagEntity(id = 2L, name = "淘宝", groupName = "渠道平台", colorHex = 0xFFEA580CL, sortOrder = 20, icon = "tag_taobao"),
+            TagEntity(id = 3L, name = "刚需", groupName = "消费属性", colorHex = 0xFF16A34AL, sortOrder = 30, icon = "tag_essential")
+        )
+        val txs = listOf(
+            tx(1L, tags = "跨境,淘宝", daysAgo = 1L),
+            tx(2L, tags = "跨境,历史自定义", daysAgo = 3L)
+        )
+
+        val index = RecordUsageRanker.buildTagCatalogIndex(
+            availableTags = presetTags,
+            allTransactions = txs,
+            nowMillis = now
+        )
+        assertTrue("跨境" in index.baseItemNames)
+        assertTrue("历史自定义" in index.baseItemNames)
+        assertFalse("临时孤立标签" in index.baseItemNames)
+
+        for (group in listOf(null, RecordUsageRanker.TAG_TAB_ALL, RecordUsageRanker.TAG_TAB_FREQUENT, "场景行程", "自定义")) {
+            for (query in listOf("", "跨", "临时", "不存在的新标签")) {
+                val selected = listOf("跨境", "临时孤立标签")
+                val expected = RecordUsageRanker.buildTagBrowserData(
+                    query = query,
+                    selectedGroup = group,
+                    availableTags = presetTags,
+                    selectedTagNames = selected,
+                    allTransactions = txs,
+                    nowMillis = now
+                )
+                val actual = RecordUsageRanker.buildTagBrowserDataFromIndex(
+                    index = index,
+                    query = query,
+                    selectedGroup = group,
+                    extraSelectedNames = selected
+                )
+                assertEquals("Mismatch for group=$group query=$query", expected, actual)
+            }
+        }
+    }
 }

@@ -360,43 +360,148 @@ class LocalRuleParser {
         allowFallback: Boolean = true
     ): Long? {
         if (accounts.isEmpty()) return null
-        val activeIds = accounts.map { it.id }.toSet()
+        val accountsById = accounts.associateBy { it.id }
+        val activeIds = accountsById.keys
         val enabledAliases = aliases
             .filter { it.enabled && it.accountId in activeIds }
             .sortedWith(compareByDescending<AccountAliasEntity> { it.priority }.thenBy { it.id })
 
-        // 1. 优先精确匹配银行卡尾号（物理卡指纹优先于通用渠道包名/关键字）
-        val cardMatches = enabledAliases.filter { alias ->
-            alias.matchType.equals(AliasMatchType.CARD_LAST4, ignoreCase = true) &&
-                matchesCardLast4Alias(alias.pattern, accountHint, fullText)
-        }
-        if (cardMatches.isNotEmpty()) {
-            return cardMatches.first().accountId
-        }
-
-        // 2. 按 priority 降序匹配 REGEX / KEYWORD / PACKAGE
-        for (alias in enabledAliases) {
-            val matched = when (alias.matchType.uppercase(Locale.ROOT)) {
-                AliasMatchType.REGEX -> alias.pattern.isNotBlank() && compileRegex(alias.pattern)?.containsMatchIn(fullText) == true
-                AliasMatchType.KEYWORD -> alias.pattern.isNotBlank() &&
-                    fullText.contains(alias.pattern.trim(), ignoreCase = true)
-                AliasMatchType.PACKAGE -> alias.pattern.isNotBlank() &&
-                    alias.pattern.trim().equals(input.sourcePackage.trim(), ignoreCase = true)
-                else -> false
-            }
-            if (matched) return alias.accountId
-        }
-        if (!allowFallback) return null
-
-        // 3. 若消费币种为外币，尝试匹配同币种账户（优先 FOREIGN 组）；银行短信/银行卡兜底优先储蓄卡或信用卡
-        val upperCurrency = currency.uppercase(Locale.ROOT)
+        val cleanTail = accountHint.trim().takeIf { it.length == 4 && it.all(Char::isDigit) }.orEmpty()
         val isSmsSource = input.channel.equals(CaptureChannel.SMS, ignoreCase = true) ||
             SmsNotificationFilter.isSmsNotificationPackage(input.sourcePackage)
         val hasExplicitWalletCue = WALLET_ACCOUNT_CUES.any { fullText.contains(it, ignoreCase = true) }
         val hasBankCardCue = BANK_ACCOUNT_CUES.any { fullText.contains(it, ignoreCase = true) }
         val isCreditCardCue = CREDIT_CARD_CUES.any { fullText.contains(it, ignoreCase = true) }
+        val isDebitCardCue = DEBIT_CARD_CUES.any { fullText.contains(it, ignoreCase = true) } && !isCreditCardCue
         val preferBankFallback = (isSmsSource || hasBankCardCue) && !hasExplicitWalletCue
+        val hasConsumerCreditCue = CONSUMER_CREDIT_ACCOUNT_KEYWORDS.any { fullText.contains(it, ignoreCase = true) }
+        val detectedBanks = detectBankIdentities(input.title, fullText)
 
+        // 1a. 优先精确匹配银行卡尾号别名（物理卡指纹优先于通用渠道包名/关键字）
+        val cardMatches = enabledAliases.filter { alias ->
+            alias.matchType.equals(AliasMatchType.CARD_LAST4, ignoreCase = true) &&
+                matchesCardLast4Alias(alias.pattern, accountHint, fullText)
+        }
+        if (cardMatches.isNotEmpty()) {
+            val bestAlias = cardMatches.sortedWith(
+                compareByDescending<AccountAliasEntity> { alias ->
+                    val acc = accountsById[alias.accountId]
+                    if (acc != null && detectedBanks.isNotEmpty() && accountMatchesAnyBank(acc, detectedBanks)) 1 else 0
+                }.thenByDescending { alias ->
+                    val acc = accountsById[alias.accountId]
+                    if (acc != null) cardGroupPreferenceScore(acc, isCreditCardCue, isDebitCardCue) else 0
+                }.thenByDescending { it.priority }
+                    .thenBy { it.id }
+            ).first()
+            return bestAlias.accountId
+        }
+
+        // 1b. 未配置尾号别名时，若报文含明确 4 位尾号，直接匹配账户名或备注中的卡尾号
+        if (cleanTail.isNotEmpty()) {
+            val tailMatchedAccounts = accounts.filter { acc ->
+                accountMatchesCardLast4(acc, cleanTail)
+            }
+            if (tailMatchedAccounts.isNotEmpty()) {
+                return selectBestCandidateAccount(
+                    candidates = tailMatchedAccounts,
+                    detectedBanks = detectedBanks,
+                    isCreditCardCue = isCreditCardCue,
+                    isDebitCardCue = isDebitCardCue,
+                    currency = currency
+                ).id
+            }
+        }
+
+        // 2. 按 priority 降序匹配具体非泛化 REGEX / KEYWORD 及 PACKAGE 别名
+        // （默认种子里的“信用卡/储蓄卡/Visa/Mastercard”等泛化卡种词延后至 Tier 4，避免截胡具体银行账户）
+        val deferredGenericAliases = mutableListOf<AccountAliasEntity>()
+        for (alias in enabledAliases) {
+            val matchType = alias.matchType.uppercase(Locale.ROOT)
+            val pattern = alias.pattern.trim()
+            if (pattern.isEmpty()) continue
+            if (matchType == AliasMatchType.KEYWORD && isGenericCardAliasKeyword(pattern)) {
+                deferredGenericAliases.add(alias)
+                continue
+            }
+            val matched = when (matchType) {
+                AliasMatchType.REGEX -> compileRegex(pattern)?.containsMatchIn(fullText) == true
+                AliasMatchType.KEYWORD -> fullText.contains(pattern, ignoreCase = true)
+                AliasMatchType.PACKAGE -> pattern.equals(input.sourcePackage.trim(), ignoreCase = true)
+                else -> false
+            }
+            if (matched) return alias.accountId
+        }
+
+        // 3. 零别名银行机构与账户名称匹配（解决如“浦发银行信用卡1277”在未建别名时误落白条/默认卡）
+        val tailBoundByAlias = buildMap<Long, MutableSet<String>> {
+            for (alias in enabledAliases) {
+                if (alias.matchType.equals(AliasMatchType.CARD_LAST4, ignoreCase = true)) {
+                    val p = alias.pattern.trim()
+                    if (p.length == 4 && p.all(Char::isDigit)) {
+                        getOrPut(alias.accountId) { HashSet() }.add(p)
+                    }
+                }
+            }
+        }
+
+        fun isEligibleForNameMatch(acc: AccountEntity): Boolean {
+            if (hasConflictingCardTypeName(acc.name, isCreditCardCue, isDebitCardCue)) return false
+            val boundTails = extractAccountBoundTails(acc, tailBoundByAlias[acc.id])
+            if (boundTails.isEmpty()) return true
+            // 报文无明确尾号时不误抢绑定了特定尾号的专属卡；有尾号时不允许跨尾号误匹配
+            return cleanTail.isNotEmpty() && cleanTail in boundTails
+        }
+
+        if (detectedBanks.isNotEmpty()) {
+            val bankMatchedAccounts = accounts.filter { acc ->
+                !isConsumerCreditAccount(acc) &&
+                    isEligibleForNameMatch(acc) &&
+                    accountMatchesAnyBank(acc, detectedBanks)
+            }
+            if (bankMatchedAccounts.isNotEmpty()) {
+                return selectBestCandidateAccount(
+                    candidates = bankMatchedAccounts,
+                    detectedBanks = detectedBanks,
+                    isCreditCardCue = isCreditCardCue,
+                    isDebitCardCue = isDebitCardCue,
+                    currency = currency
+                ).id
+            }
+        }
+
+        val directNameMatches = accounts.filter { acc ->
+            val cleanName = acc.name.trim()
+            val lowerName = cleanName.lowercase(Locale.ROOT)
+            cleanName.length >= 2 &&
+                lowerName !in GENERIC_ACCOUNT_NAME_EXCLUSIONS &&
+                isEligibleForNameMatch(acc) &&
+                fullText.contains(cleanName, ignoreCase = true) &&
+                !(preferBankFallback && isConsumerCreditAccount(acc) && !hasConsumerCreditCue)
+        }
+        if (directNameMatches.isNotEmpty()) {
+            return directNameMatches.sortedWith(
+                compareByDescending<AccountEntity> { cardGroupPreferenceScore(it, isCreditCardCue, isDebitCardCue) }
+                    .thenByDescending { it.name.trim().length }
+                    .thenBy { it.sortOrder }
+                    .thenBy { it.id }
+            ).first().id
+        }
+
+        // 4. 泛化卡种/卡组织别名（如默认“信用卡/储蓄卡/Mastercard”），银行卡场景下禁止落入白条/花呗等消费信贷
+        for (alias in deferredGenericAliases) {
+            val pattern = alias.pattern.trim()
+            if (!fullText.contains(pattern, ignoreCase = true)) continue
+            val targetAcc = accountsById[alias.accountId] ?: continue
+            if (preferBankFallback && !hasConsumerCreditCue && isConsumerCreditAccount(targetAcc)) {
+                continue
+            }
+            return alias.accountId
+        }
+
+        if (!allowFallback) return null
+
+        // 5. 外币同币种与银行卡安全兜底（银行信用卡优先真实银行 CREDIT 账户，绝不优先白条/花呗等消费信贷）
+        val upperCurrency = currency.uppercase(Locale.ROOT)
         val sameCurrencyAccounts = accounts.filter { it.currencyCode.equals(upperCurrency, ignoreCase = true) }
         if (sameCurrencyAccounts.isNotEmpty()) {
             val preferred = when {
@@ -404,12 +509,10 @@ class LocalRuleParser {
                     sameCurrencyAccounts.firstOrNull { it.groupType == AccountGroup.FOREIGN }
                 }
                 preferBankFallback && isCreditCardCue -> {
-                    sameCurrencyAccounts.firstOrNull { it.groupType == AccountGroup.CREDIT }
-                        ?: sameCurrencyAccounts.firstOrNull { it.groupType == AccountGroup.DEBIT }
+                    pickBankFallbackAccount(sameCurrencyAccounts, preferCredit = true)
                 }
                 preferBankFallback -> {
-                    sameCurrencyAccounts.firstOrNull { it.groupType == AccountGroup.DEBIT }
-                        ?: sameCurrencyAccounts.firstOrNull { it.groupType == AccountGroup.CREDIT }
+                    pickBankFallbackAccount(sameCurrencyAccounts, preferCredit = false)
                 }
                 else -> {
                     sameCurrencyAccounts.firstOrNull { it.groupType == AccountGroup.WALLET || it.groupType == AccountGroup.DEBIT }
@@ -419,17 +522,83 @@ class LocalRuleParser {
         }
 
         if (preferBankFallback) {
-            val bankFallback = if (isCreditCardCue) {
-                accounts.firstOrNull { it.groupType == AccountGroup.CREDIT }
-                    ?: accounts.firstOrNull { it.groupType == AccountGroup.DEBIT }
-            } else {
-                accounts.firstOrNull { it.groupType == AccountGroup.DEBIT }
-                    ?: accounts.firstOrNull { it.groupType == AccountGroup.CREDIT }
-            }
-            if (bankFallback != null) return bankFallback.id
+            pickBankFallbackAccount(accounts, preferCredit = isCreditCardCue)?.let { return it.id }
         }
 
         return accounts.firstOrNull()?.id
+    }
+
+    private fun accountMatchesCardLast4(account: AccountEntity, cleanTail: String): Boolean {
+        val escaped = Regex.escape(cleanTail)
+        val nameRegex = Regex("(?<!\\d)$escaped(?!\\d|\\s*年)")
+        if (nameRegex.containsMatchIn(account.name)) return true
+        val cleanNote = account.note.trim()
+        if (cleanNote.isEmpty()) return false
+        if (cleanNote == cleanTail) return true
+        val noteRegex = Regex(
+            "(?:$CARD_LAST4_PREFIX_PATTERN|[*]{2,}|[（(])\\s*$escaped(?!\\d|\\s*年)",
+            RegexOption.IGNORE_CASE
+        )
+        return noteRegex.containsMatchIn(cleanNote)
+    }
+
+    private fun extractAccountBoundTails(
+        account: AccountEntity,
+        aliasTails: Set<String>?
+    ): Set<String> {
+        val tails = HashSet<String>()
+        if (aliasTails != null) tails.addAll(aliasTails)
+        for (match in ACCOUNT_NAME_LAST4_REGEX.findAll(account.name)) {
+            tails.add(match.groupValues[1])
+        }
+        return tails
+    }
+
+    private fun hasConflictingCardTypeName(
+        accountName: String,
+        isCreditCardCue: Boolean,
+        isDebitCardCue: Boolean
+    ): Boolean {
+        val lower = accountName.trim().lowercase(Locale.ROOT)
+        if (isCreditCardCue && (lower.contains("储蓄卡") || lower.contains("借记卡"))) return true
+        if (isDebitCardCue && (lower.contains("信用卡") || lower.contains("贷记卡"))) return true
+        return false
+    }
+
+    private fun cardGroupPreferenceScore(
+        account: AccountEntity,
+        isCreditCardCue: Boolean,
+        isDebitCardCue: Boolean
+    ): Int = when {
+        isCreditCardCue && account.groupType == AccountGroup.CREDIT && !isConsumerCreditAccount(account) -> 3
+        isDebitCardCue && account.groupType == AccountGroup.DEBIT -> 3
+        isCreditCardCue && account.groupType == AccountGroup.DEBIT -> 1
+        isDebitCardCue && account.groupType == AccountGroup.CREDIT && !isConsumerCreditAccount(account) -> 1
+        !isCreditCardCue && !isDebitCardCue && (account.groupType == AccountGroup.DEBIT || account.groupType == AccountGroup.CREDIT) -> 2
+        else -> 0
+    }
+
+    private fun selectBestCandidateAccount(
+        candidates: List<AccountEntity>,
+        detectedBanks: List<BankIdentity>,
+        isCreditCardCue: Boolean,
+        isDebitCardCue: Boolean,
+        currency: String
+    ): AccountEntity {
+        val upperCurrency = currency.uppercase(Locale.ROOT)
+        return candidates.sortedWith(
+            compareByDescending<AccountEntity> { acc ->
+                if (detectedBanks.isNotEmpty() && accountMatchesAnyBank(acc, detectedBanks)) 1 else 0
+            }.thenByDescending { acc ->
+                cardGroupPreferenceScore(acc, isCreditCardCue, isDebitCardCue)
+            }.thenByDescending { acc ->
+                if (!isConsumerCreditAccount(acc)) 1 else 0
+            }.thenByDescending { acc ->
+                if (acc.currencyCode.equals(upperCurrency, ignoreCase = true)) 1 else 0
+            }.thenByDescending { it.name.trim().length }
+                .thenBy { it.sortOrder }
+                .thenBy { it.id }
+        ).first()
     }
 
     private fun matchesCardLast4Alias(pattern: String, accountHint: String, fullText: String): Boolean {
@@ -1247,9 +1416,161 @@ class LocalRuleParser {
             "信用卡", "贷记卡", "信用账户", "visa", "mastercard", "master", "运通", "amex", "jcb"
         )
 
+        private val DEBIT_CARD_CUES = listOf(
+            "储蓄卡", "借记卡", "工资卡", "一卡通", "活期"
+        )
+
         private val WALLET_ACCOUNT_CUES = listOf(
             "微信零钱", "零钱通", "支付宝余额", "余额宝", "支付宝", "微信支付", "花呗", "财付通"
         )
+
+        private val CONSUMER_CREDIT_ACCOUNT_KEYWORDS = listOf(
+            "白条", "花呗", "月付", "分付", "借呗", "微粒贷", "先用后付", "放心借", "任性付", "拿去花", "信用购"
+        )
+
+        private val GENERIC_CARD_ALIAS_KEYWORDS = setOf(
+            "储蓄卡", "借记卡", "信用卡", "贷记卡", "银行卡",
+            "visa", "mastercard", "master", "银联", "unionpay", "amex", "jcb"
+        )
+
+        private val GENERIC_ACCOUNT_NAME_EXCLUSIONS = setOf(
+            "储蓄卡", "借记卡", "信用卡", "贷记卡", "银行卡", "全币种信用卡", "银行储蓄卡",
+            "钱包", "现金", "账户", "账号", "默认账户", "银行", "微信", "微信支付", "支付宝", "云闪付", "银联"
+        )
+
+        private val ACCOUNT_NAME_LAST4_REGEX = Regex("(?<!\\d)(\\d{4})(?!\\d|\\s*年)")
+
+        private val GENERIC_BANK_NAME_REGEX = Regex("([\\u4e00-\\u9fa5]{2,5}银行)")
+
+        private val GENERIC_BANK_NON_ISSUER_WORDS = setOf(
+            "手机银行", "网上银行", "电子银行", "网络银行", "人民银行", "中央银行",
+            "商业银行", "农村银行", "村镇银行", "地方银行", "外资银行", "私人银行",
+            "企业银行", "个人银行", "掌上银行", "发卡银行", "收款银行", "开户银行"
+        )
+
+        private val GENERIC_CITY_BANK_STEMS = setOf(
+            "中国", "北京", "上海", "天津", "重庆", "广州", "深圳", "杭州", "南京", "宁波", "苏州",
+            "成都", "武汉", "长沙", "青岛", "江苏", "浙江", "广东", "四川", "中原", "齐鲁", "徽商", "交通"
+        )
+
+        internal data class BankIdentity(
+            val canonical: String,
+            val textTokens: List<String>,
+            val accountTokens: List<String>,
+            val asciiWordTokens: List<String> = emptyList()
+        )
+
+        private val KNOWN_BANK_IDENTITIES = listOf(
+            BankIdentity("浦发银行", listOf("浦发银行", "上海浦东发展银行", "浦发信用卡", "浦发"), listOf("浦发银行", "浦发"), listOf("spdb")),
+            BankIdentity("招商银行", listOf("招商银行", "招行信用卡", "招行"), listOf("招商银行", "招商", "招行"), listOf("cmb")),
+            BankIdentity("工商银行", listOf("工商银行", "中国工商银行", "工行信用卡", "工行"), listOf("工商银行", "工商", "工行"), listOf("icbc")),
+            BankIdentity("建设银行", listOf("建设银行", "中国建设银行", "建行信用卡", "建行"), listOf("建设银行", "建行", "建设信用", "建设储蓄", "建设卡"), listOf("ccb")),
+            BankIdentity("农业银行", listOf("农业银行", "中国农业银行", "农行信用卡", "农行"), listOf("农业银行", "农行", "农业信用", "农业储蓄", "农业卡"), listOf("abc")),
+            BankIdentity("中国银行", listOf("中国银行", "中行信用卡", "中行"), listOf("中国银行", "中行"), listOf("boc")),
+            BankIdentity("交通银行", listOf("交通银行", "交行信用卡", "交行"), listOf("交通银行", "交行"), listOf("bocom")),
+            BankIdentity("邮储银行", listOf("邮储银行", "中国邮政储蓄银行", "邮政储蓄", "邮储"), listOf("邮储银行", "邮储", "邮政"), listOf("psbc")),
+            BankIdentity("中信银行", listOf("中信银行", "中信信用卡", "中信"), listOf("中信银行", "中信"), listOf("citic")),
+            BankIdentity("光大银行", listOf("光大银行", "中国光大银行", "光大信用卡", "光大"), listOf("光大银行", "光大"), listOf("ceb")),
+            BankIdentity("华夏银行", listOf("华夏银行", "华夏信用卡", "华夏"), listOf("华夏银行", "华夏"), listOf("hxb")),
+            BankIdentity("民生银行", listOf("民生银行", "中国民生银行", "民生信用卡", "民生"), listOf("民生银行", "民生"), listOf("cmbc")),
+            BankIdentity("广发银行", listOf("广发银行", "广发信用卡", "广发"), listOf("广发银行", "广发"), listOf("cgb")),
+            BankIdentity("平安银行", listOf("平安银行", "平安信用卡", "平安借记卡", "平安储蓄卡"), listOf("平安银行", "平安信用", "平安储蓄", "平安借记", "平安卡"), listOf("pab")),
+            BankIdentity("兴业银行", listOf("兴业银行", "兴业信用卡", "兴业"), listOf("兴业银行", "兴业"), listOf("cib")),
+            BankIdentity("浙商银行", listOf("浙商银行", "浙商"), listOf("浙商银行", "浙商")),
+            BankIdentity("渤海银行", listOf("渤海银行", "渤海"), listOf("渤海银行", "渤海")),
+            BankIdentity("恒丰银行", listOf("恒丰银行", "恒丰"), listOf("恒丰银行", "恒丰")),
+            BankIdentity("重庆农商行", listOf("重庆农村商业银行", "重庆农商银行", "重庆农商", "渝农商"), listOf("重庆农商", "渝农")),
+            BankIdentity("微众银行", listOf("微众银行", "微众"), listOf("微众银行", "微众")),
+            BankIdentity("网商银行", listOf("网商银行", "网商"), listOf("网商银行", "网商")),
+            BankIdentity("汇丰银行", listOf("汇丰银行", "汇丰中国", "汇丰"), listOf("汇丰银行", "汇丰"), listOf("hsbc")),
+            BankIdentity("渣打银行", listOf("渣打银行", "渣打"), listOf("渣打银行", "渣打"), listOf("scb")),
+            BankIdentity("花旗银行", listOf("花旗银行", "花旗"), listOf("花旗银行", "花旗"), listOf("citi"))
+        )
+
+        private val ASCII_WORD_TOKEN_REGEX_CACHE: Map<String, Regex> = KNOWN_BANK_IDENTITIES
+            .flatMap { it.asciiWordTokens }
+            .distinct()
+            .associateWith { token ->
+                Regex("(?<![a-z0-9])${Regex.escape(token)}(?![a-z0-9])", RegexOption.IGNORE_CASE)
+            }
+
+        internal fun isGenericCardAliasKeyword(pattern: String): Boolean =
+            pattern.trim().lowercase(Locale.ROOT) in GENERIC_CARD_ALIAS_KEYWORDS
+
+        internal fun isConsumerCreditAccount(account: AccountEntity): Boolean {
+            val name = account.name.trim().lowercase(Locale.ROOT)
+            if (name.isEmpty()) return false
+            if (name.contains("银行") || name.contains("信用卡") || name.contains("贷记卡") ||
+                name.contains("储蓄卡") || name.contains("借记卡")
+            ) {
+                return false
+            }
+            return CONSUMER_CREDIT_ACCOUNT_KEYWORDS.any { name.contains(it) }
+        }
+
+        internal fun pickBankFallbackAccount(
+            accounts: List<AccountEntity>,
+            preferCredit: Boolean
+        ): AccountEntity? {
+            return if (preferCredit) {
+                accounts.firstOrNull { it.groupType == AccountGroup.CREDIT && !isConsumerCreditAccount(it) }
+                    ?: accounts.firstOrNull { it.groupType == AccountGroup.DEBIT }
+                    ?: accounts.firstOrNull { it.groupType == AccountGroup.CREDIT }
+            } else {
+                accounts.firstOrNull { it.groupType == AccountGroup.DEBIT }
+                    ?: accounts.firstOrNull { it.groupType == AccountGroup.CREDIT && !isConsumerCreditAccount(it) }
+                    ?: accounts.firstOrNull { it.groupType == AccountGroup.CREDIT }
+            }
+        }
+
+        internal fun detectBankIdentities(title: String, fullText: String): List<BankIdentity> {
+            val haystack = listOf(title, fullText).filter { it.isNotBlank() }.joinToString(" ")
+            if (haystack.isBlank()) return emptyList()
+            val found = LinkedHashMap<String, BankIdentity>()
+            for (bank in KNOWN_BANK_IDENTITIES) {
+                val matched = bank.textTokens.any { haystack.contains(it, ignoreCase = true) } ||
+                    bank.asciiWordTokens.any { ASCII_WORD_TOKEN_REGEX_CACHE[it]?.containsMatchIn(haystack) == true }
+                if (matched) {
+                    found[bank.canonical] = bank
+                }
+            }
+            for (match in GENERIC_BANK_NAME_REGEX.findAll(haystack)) {
+                val fullBankName = match.groupValues[1]
+                if (fullBankName in GENERIC_BANK_NON_ISSUER_WORDS || fullBankName in found) continue
+                val stem = fullBankName.removeSuffix("银行")
+                val accountTokens = buildList {
+                    add(fullBankName)
+                    if (stem.length >= 2 && stem !in GENERIC_CITY_BANK_STEMS) {
+                        add(stem)
+                    } else if (stem.length >= 2) {
+                        add("${stem}信用")
+                        add("${stem}储蓄")
+                        add("${stem}借记")
+                        add("${stem}卡")
+                    }
+                }
+                found[fullBankName] = BankIdentity(
+                    canonical = fullBankName,
+                    textTokens = listOf(fullBankName),
+                    accountTokens = accountTokens
+                )
+            }
+            return found.values.toList()
+        }
+
+        internal fun accountMatchesAnyBank(
+            account: AccountEntity,
+            banks: List<BankIdentity>
+        ): Boolean {
+            val target = listOf(account.name, account.note)
+                .filter { it.isNotBlank() }
+                .joinToString(" ")
+            if (target.isBlank()) return false
+            return banks.any { bank ->
+                bank.accountTokens.any { target.contains(it, ignoreCase = true) } ||
+                    bank.asciiWordTokens.any { ASCII_WORD_TOKEN_REGEX_CACHE[it]?.containsMatchIn(target) == true }
+            }
+        }
 
         private val SETTLED_CNY_AMOUNT_REGEX = Regex(
             "(?:(?:折合|约合|折算|折|实扣|实际扣款|入账|结算)(?:金额)?(?:为|：|:|\\s)*(?:人民币|RMB|CNY|[¥￥])\\s*([0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?)\\s*元?|" +

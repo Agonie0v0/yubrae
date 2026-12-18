@@ -600,6 +600,62 @@ class SandboxedJsRuleEngineTest {
         assertEquals(MoneyAmount.parseToMicros("108.50"), fxJsDraft.manualAccountAmountMicros)
     }
 
+    @Test
+    fun jsRuleBankHintPrefersMatchingBankCardOverGenericCreditAliasOnConsumerCredit() {
+        val spdbRule = JsRuleEntry(
+            meta = JsRuleMeta(
+                ruleName = "rule_spdb_credit_test",
+                ruleChineseName = "浦发信用卡测试",
+                ruleApp = "com.android.phone",
+                ruleType = "app",
+                path = "app/com.android.phone/短信浦发信用卡测试.js"
+            ),
+            script = """
+                var rule_spdb_credit_test = {
+                    get: function(raw) {
+                        var d = JSON.parse(raw);
+                        if (d.body.indexOf('日元720') >= 0) {
+                            return { type: 'Expend', money: 720, currency: 'JPY', shopName: '浦发银行', shopItem: '消费', accountNameFrom: '浦发银行信用卡', channel: '浦发银行[消费]' };
+                        }
+                        return null;
+                    }
+                };
+            """.trimIndent()
+        )
+        val bundle = JsRuleBundle(
+            source = JsRuleSource.BUILTIN,
+            version = "test",
+            updatedAt = "",
+            changelog = "",
+            commonJs = "",
+            categoryJs = "",
+            smsRules = listOf(spdbRule),
+            smsRulesByBank = mapOf("浦发银行" to listOf(spdbRule)),
+            unindexedSmsRules = emptyList(),
+            noticeRulesByPackage = emptyMap(),
+            ocrRulesByPackage = emptyMap(),
+            allRules = listOf(spdbRule)
+        )
+        val engine = SandboxedJsRuleEngine().apply { updateBundle(bundle) }
+        val testAccounts = listOf(
+            AccountEntity(id = 11L, name = "白条", groupType = AccountGroup.CREDIT, currencyCode = "CNY"),
+            AccountEntity(id = 15L, name = "浦发信用卡", groupType = AccountGroup.CREDIT, currencyCode = "CNY")
+        )
+        val legacyAliases = listOf(
+            AccountAliasEntity(id = 1L, accountId = 11L, matchType = AliasMatchType.KEYWORD, pattern = "信用卡", priority = 65)
+        )
+        val input = CaptureInput(
+            channel = CaptureChannel.NOTIFICATION,
+            sourcePackage = "com.android.mms",
+            title = "浦发银行",
+            content = "信用卡1277于12月18日18:57通过MASTER线路消费日元720【浦发银行】",
+            timestamp = 1_797_591_435_453L
+        )
+        val draft = engine.parseIncoming(input, legacyAliases, testAccounts, categories)
+        assertNotNull(draft)
+        assertEquals(15L, draft!!.accountId)
+    }
+
     private fun createEngineWithBuiltinBundle(): SandboxedJsRuleEngine {
         val assetZip = locateProjectFile("app/src/main/assets/rules/builtin_rules.zip")
         val bundle = JsRuleBundleLoader.loadFromZipFile(

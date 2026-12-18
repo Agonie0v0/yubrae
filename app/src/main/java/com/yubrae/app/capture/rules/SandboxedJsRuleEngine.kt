@@ -445,7 +445,8 @@ class SandboxedJsRuleEngine(
     ): Long? {
         if (accounts.isEmpty() || accountText.isBlank()) return null
         val cleanText = accountText.trim()
-        val activeIds = accounts.map { it.id }.toSet()
+        val accountsById = accounts.associateBy { it.id }
+        val activeIds = accountsById.keys
         val enabledAliases = aliases
             .filter { it.enabled && it.accountId in activeIds }
             .sortedWith(compareByDescending<AccountAliasEntity> { it.priority }.thenBy { it.id })
@@ -463,39 +464,70 @@ class SandboxedJsRuleEngine(
             accounts.firstOrNull { it.name.contains(last4, ignoreCase = true) }?.let { return it.id }
         }
 
-        // 3. REGEX / KEYWORD 别名匹配 accountText（绝不匹配 PACKAGE，避免误路由转账目标账户）
+        val isCreditHint = cleanText.contains("信用卡") || cleanText.contains("贷记卡")
+        val isDebitHint = cleanText.contains("储蓄卡") || cleanText.contains("借记卡") || cleanText.contains("一卡通")
+        val detectedBanks = LocalRuleParser.detectBankIdentities("", cleanText)
+
+        // 3. 具体非泛化 REGEX / KEYWORD 别名匹配 accountText（绝不匹配 PACKAGE，泛化卡种词延后至步骤 5）
+        val deferredGenericAliases = mutableListOf<AccountAliasEntity>()
         for (alias in enabledAliases) {
-            val matched = when (alias.matchType.uppercase(Locale.ROOT)) {
+            val matchType = alias.matchType.uppercase(Locale.ROOT)
+            val pattern = alias.pattern.trim()
+            if (pattern.isEmpty()) continue
+            if (matchType == AliasMatchType.KEYWORD && LocalRuleParser.isGenericCardAliasKeyword(pattern)) {
+                deferredGenericAliases.add(alias)
+                continue
+            }
+            val matched = when (matchType) {
                 AliasMatchType.REGEX -> runCatching {
-                    Regex(alias.pattern, RegexOption.IGNORE_CASE).containsMatchIn(cleanText)
+                    Regex(pattern, RegexOption.IGNORE_CASE).containsMatchIn(cleanText)
                 }.getOrDefault(false)
-                AliasMatchType.KEYWORD -> alias.pattern.isNotBlank() &&
-                    cleanText.contains(alias.pattern.trim(), ignoreCase = true)
+                AliasMatchType.KEYWORD -> cleanText.contains(pattern, ignoreCase = true)
                 else -> false
             }
             if (matched) return alias.accountId
         }
 
-        // 4. 账户名包含匹配（长名字优先，并结合信用卡/储蓄卡倾向）
-        val isCreditHint = cleanText.contains("信用卡") || cleanText.contains("贷记卡")
-        val isDebitHint = cleanText.contains("储蓄卡") || cleanText.contains("借记卡") || cleanText.contains("一卡通")
-        val nameMatches = accounts
-            .filter { acc ->
+        // 4. 银行机构简称/账户名包含匹配（长名字优先，并结合信用卡/储蓄卡倾向）
+        val bankMatches = if (detectedBanks.isNotEmpty()) {
+            accounts.filter { acc ->
+                !LocalRuleParser.isConsumerCreditAccount(acc) &&
+                    LocalRuleParser.accountMatchesAnyBank(acc, detectedBanks)
+            }
+        } else {
+            emptyList()
+        }
+        val nameMatches = (bankMatches.ifEmpty {
+            accounts.filter { acc ->
                 val accName = acc.name.trim()
                 accName.length >= 2 &&
                     (accName.contains(cleanText, ignoreCase = true) || cleanText.contains(accName, ignoreCase = true))
             }
-            .sortedWith(
-                compareByDescending<AccountEntity> { acc ->
-                    when {
-                        isCreditHint && acc.groupType == AccountGroup.CREDIT -> 2
-                        isDebitHint && acc.groupType == AccountGroup.DEBIT -> 2
-                        !isCreditHint && !isDebitHint && acc.groupType != AccountGroup.CREDIT -> 1
-                        else -> 0
-                    }
-                }.thenByDescending { it.name.length }
-            )
-        return nameMatches.firstOrNull()?.id
+        }).sortedWith(
+            compareByDescending<AccountEntity> { acc ->
+                when {
+                    isCreditHint && acc.groupType == AccountGroup.CREDIT && !LocalRuleParser.isConsumerCreditAccount(acc) -> 2
+                    isDebitHint && acc.groupType == AccountGroup.DEBIT -> 2
+                    !isCreditHint && !isDebitHint && acc.groupType != AccountGroup.CREDIT -> 1
+                    else -> 0
+                }
+            }.thenByDescending { it.name.length }
+        )
+        nameMatches.firstOrNull()?.let { return it.id }
+
+        // 5. 泛化卡种别名兜底（银行卡线索禁止落入白条/花呗等消费信贷）
+        for (alias in deferredGenericAliases) {
+            val pattern = alias.pattern.trim()
+            if (!cleanText.contains(pattern, ignoreCase = true)) continue
+            val targetAcc = accountsById[alias.accountId] ?: continue
+            if ((isCreditHint || isDebitHint || detectedBanks.isNotEmpty()) &&
+                LocalRuleParser.isConsumerCreditAccount(targetAcc)
+            ) {
+                continue
+            }
+            return alias.accountId
+        }
+        return null
     }
 
     private fun evaluateCandidateRules(

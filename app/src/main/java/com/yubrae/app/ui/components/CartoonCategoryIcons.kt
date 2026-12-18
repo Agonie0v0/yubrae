@@ -63,6 +63,17 @@ object CartoonCategoryIcons {
 
     internal fun vector(iconKey: String, dark: Boolean = false): ImageVector? =
         glyphs.vector(resolveVisualVariantId(iconKey), dark)
+
+    /** 后台线程安全预热矢量路径解析，消除悬浮窗首次展开分类/标签面板的主线程掉帧。 */
+    internal fun preload(iconKeys: Iterable<String>, dark: Boolean) {
+        val seen = HashSet<String>()
+        for (raw in iconKeys) {
+            val resolved = resolveVisualVariantId(raw)
+            if (resolved != "sticker" && seen.add(resolved)) {
+                glyphs.vector(resolved, dark)
+            }
+        }
+    }
 }
 
 @Composable
