@@ -1,14 +1,18 @@
 package com.yubrae.app.ui.screens.transactions
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -58,7 +62,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextFieldColors
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -120,6 +127,24 @@ private val PendingItemShape = RoundedCornerShape(10.dp)
 private val HeaderActionShape = RoundedCornerShape(8.dp)
 private val HeaderGlassCardShape = RoundedCornerShape(20.dp)
 private val SummaryClickShape = RoundedCornerShape(10.dp)
+private val HeaderMetaPillShape = RoundedCornerShape(9.dp)
+
+internal const val HEADER_FOREIGN_CURRENCY_COLLAPSE_THRESHOLD = 6
+internal const val HEADER_FOREIGN_CURRENCY_COLLAPSED_VISIBLE_COUNT = 5
+
+internal data class HeaderForeignCurrencyPillModel(
+    val code: String,
+    val flag: String,
+    val expenseText: String?,
+    val incomeText: String?,
+    val masked: Boolean
+)
+
+internal data class HeaderFootnotePillSpec(
+    val label: String,
+    val amountText: String,
+    val isDiscount: Boolean
+)
 
 private data class RowMicroBadgeSpec(
     val text: String,
@@ -131,7 +156,7 @@ private enum class CardSlicePosition {
     SINGLE, TOP, MIDDLE, BOTTOM
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun TransactionsMinimalHeader(
     activeLedgerLabel: String,
@@ -144,6 +169,7 @@ internal fun TransactionsMinimalHeader(
     monthDiscountBaseMicros: Long = 0L,
     monthFeeBaseMicros: Long = 0L,
     foreignCurrencySummaries: List<Triple<String, Long, Long>>,
+    selectedCurrencyFilter: String = "ALL",
     privacyMasked: Boolean,
     viewMode: TxViewMode,
     searchExpanded: Boolean,
@@ -156,6 +182,7 @@ internal fun TransactionsMinimalHeader(
     onNextMonth: () -> Unit,
     onOpenMonthPicker: () -> Unit,
     onOpenSummaryDetail: () -> Unit,
+    onToggleCurrencyFilter: ((String) -> Unit)? = null,
     onToggleViewMode: () -> Unit
 ) {
     val semantic = KairoTheme.semantic
@@ -188,21 +215,41 @@ internal fun TransactionsMinimalHeader(
             KairoFormats.formatPlainSignedAmount(balanceMicros, baseCurrency, baseCurrency, showSign = true)
         )
     }
-    val metaLine = remember(
-        foreignCurrencySummaries,
+    val foreignCurrencyPills = remember(foreignCurrencySummaries, privacyMasked) {
+        buildHeaderForeignCurrencyPills(
+            foreignCurrencySummaries = foreignCurrencySummaries,
+            privacyMasked = privacyMasked
+        )
+    }
+    val footnotePills = remember(
         monthDiscountBaseMicros,
         monthFeeBaseMicros,
         baseCurrency,
         privacyMasked
     ) {
-        buildHeaderMetaFootnote(
-            foreignCurrencySummaries = foreignCurrencySummaries,
+        buildHeaderMetaFootnotePills(
             monthDiscountBaseMicros = monthDiscountBaseMicros,
             monthFeeBaseMicros = monthFeeBaseMicros,
             baseCurrency = baseCurrency,
             privacyMasked = privacyMasked
         )
     }
+    var foreignPillsExpanded by remember(yearMonth) { mutableStateOf(false) }
+    val normalizedSelectedCurrency = remember(selectedCurrencyFilter) {
+        selectedCurrencyFilter.trim().uppercase().takeIf { it.isNotEmpty() && it != "ALL" }
+    }
+    val (visibleForeignPills, hiddenForeignCount) = remember(
+        foreignCurrencyPills,
+        foreignPillsExpanded,
+        normalizedSelectedCurrency
+    ) {
+        resolveVisibleForeignCurrencyPills(
+            pills = foreignCurrencyPills,
+            expanded = foreignPillsExpanded,
+            selectedCurrencyCode = normalizedSelectedCurrency
+        )
+    }
+    val canToggleForeignExpand = foreignCurrencyPills.size > HEADER_FOREIGN_CURRENCY_COLLAPSE_THRESHOLD
 
     val glass = semantic.glass
     val isGlass = semantic.isLiquidGlass && glass != null
@@ -423,19 +470,48 @@ internal fun TransactionsMinimalHeader(
                 }
             }
 
-            // 可选微信息行（外币 / 省 / 费）：全为 0 时零占位
-            if (metaLine.isNotEmpty()) {
-                Text(
-                    text = metaLine,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 11.sp,
-                        lineHeight = 14.sp
-                    ).tabular(),
-                    color = colorScheme.onSurfaceVariant.copy(alpha = 0.80f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(start = 2.dp, end = 4.dp)
-                )
+            // 可选外币原币种胶囊与省/费微标签（全为 0 时零占位）
+            if (visibleForeignPills.isNotEmpty() || footnotePills.isNotEmpty()) {
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 2.dp, end = 2.dp)
+                        .animateContentSize(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    visibleForeignPills.forEach { pill ->
+                        val isSelected = normalizedSelectedCurrency != null &&
+                            normalizedSelectedCurrency.equals(pill.code, ignoreCase = true)
+                        HeaderForeignCurrencyPill(
+                            pill = pill,
+                            selected = isSelected,
+                            isGlass = isGlass,
+                            onClick = {
+                                if (onToggleCurrencyFilter != null) {
+                                    onToggleCurrencyFilter(pill.code)
+                                } else {
+                                    onOpenSummaryDetail()
+                                }
+                            },
+                            onLongClick = onOpenSummaryDetail
+                        )
+                    }
+                    if (canToggleForeignExpand) {
+                        HeaderForeignExpandTogglePill(
+                            expanded = foreignPillsExpanded,
+                            hiddenCount = hiddenForeignCount,
+                            isGlass = isGlass,
+                            onClick = { foreignPillsExpanded = !foreignPillsExpanded }
+                        )
+                    }
+                    footnotePills.forEach { spec ->
+                        HeaderFootnoteBadgePill(
+                            spec = spec,
+                            onClick = onOpenSummaryDetail
+                        )
+                    }
+                }
             }
         }
     }
@@ -484,51 +560,317 @@ internal fun TransactionsMinimalHeader(
     }
 }
 
-internal fun buildHeaderMetaFootnote(
+internal fun buildHeaderForeignCurrencyPills(
     foreignCurrencySummaries: List<Triple<String, Long, Long>>,
+    privacyMasked: Boolean
+): List<HeaderForeignCurrencyPillModel> {
+    return foreignCurrencySummaries.mapNotNull { (rawCode, exp, inc) ->
+        if (exp <= 0L && inc <= 0L) return@mapNotNull null
+        val info = CurrencyCatalog.find(rawCode)
+        if (privacyMasked) {
+            HeaderForeignCurrencyPillModel(
+                code = info.code,
+                flag = info.flag,
+                expenseText = null,
+                incomeText = null,
+                masked = true
+            )
+        } else {
+            val digits = info.minorDigits
+            HeaderForeignCurrencyPillModel(
+                code = info.code,
+                flag = info.flag,
+                expenseText = if (exp > 0L) "-${MoneyAmount.formatPlain(exp, digits, grouping = true)}" else null,
+                incomeText = if (inc > 0L) "+${MoneyAmount.formatPlain(inc, digits, grouping = true)}" else null,
+                masked = false
+            )
+        }
+    }
+}
+
+internal fun resolveVisibleForeignCurrencyPills(
+    pills: List<HeaderForeignCurrencyPillModel>,
+    expanded: Boolean,
+    selectedCurrencyCode: String? = null
+): Pair<List<HeaderForeignCurrencyPillModel>, Int> {
+    if (expanded || pills.size <= HEADER_FOREIGN_CURRENCY_COLLAPSE_THRESHOLD) {
+        return pills to 0
+    }
+    val visibleCount = HEADER_FOREIGN_CURRENCY_COLLAPSED_VISIBLE_COUNT.coerceAtMost(pills.size)
+    val baseVisible = pills.take(visibleCount)
+    val selected = selectedCurrencyCode?.trim()?.uppercase()?.takeIf { it.isNotEmpty() && it != "ALL" }
+    val resolvedVisible = if (
+        selected != null &&
+        baseVisible.none { it.code.equals(selected, ignoreCase = true) }
+    ) {
+        val selectedPill = pills.firstOrNull { it.code.equals(selected, ignoreCase = true) }
+        if (selectedPill != null && visibleCount > 0) {
+            pills.take(visibleCount - 1) + selectedPill
+        } else {
+            baseVisible
+        }
+    } else {
+        baseVisible
+    }
+    return resolvedVisible to (pills.size - resolvedVisible.size).coerceAtLeast(0)
+}
+
+internal fun buildHeaderMetaFootnotePills(
     monthDiscountBaseMicros: Long,
     monthFeeBaseMicros: Long,
     baseCurrency: String,
     privacyMasked: Boolean
-): String {
-    val parts = buildList {
-        foreignCurrencySummaries.forEach { (code, exp, inc) ->
-            if (privacyMasked) {
-                add("$code ****")
-            } else {
-                val info = CurrencyCatalog.find(code)
-                val digits = info.minorDigits
-                val symbolPrefix = if (info.symbol.isBlank() || info.symbol.equals(info.code, ignoreCase = true)) {
-                    ""
-                } else {
-                    "${info.symbol}${MoneyAmount.SYMBOL_GAP}"
-                }
-                val signGap = MoneyAmount.SIGN_GAP
-                val text = when {
-                    exp > 0L && inc > 0L ->
-                        "$code -$signGap$symbolPrefix${MoneyAmount.formatPlain(exp, digits, true)} / +$signGap$symbolPrefix${MoneyAmount.formatPlain(inc, digits, true)}"
-                    exp > 0L -> "$code -$signGap$symbolPrefix${MoneyAmount.formatPlain(exp, digits, true)}"
-                    else -> "$code +$signGap$symbolPrefix${MoneyAmount.formatPlain(inc, digits, true)}"
-                }
-                add(text)
+): List<HeaderFootnotePillSpec> = buildList {
+    if (monthDiscountBaseMicros > 0L) {
+        val discountAmt = formatPrivacyAmount(
+            privacyMasked,
+            KairoFormats.formatPlainSignedAmount(monthDiscountBaseMicros, baseCurrency, baseCurrency, showSign = false)
+        )
+        add(HeaderFootnotePillSpec(label = "省", amountText = discountAmt, isDiscount = true))
+    }
+    if (monthFeeBaseMicros > 0L) {
+        val feeAmt = formatPrivacyAmount(
+            privacyMasked,
+            KairoFormats.formatPlainSignedAmount(monthFeeBaseMicros, baseCurrency, baseCurrency, showSign = false)
+        )
+        add(HeaderFootnotePillSpec(label = "费", amountText = feeAmt, isDiscount = false))
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun HeaderForeignCurrencyPill(
+    pill: HeaderForeignCurrencyPillModel,
+    selected: Boolean,
+    isGlass: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
+) {
+    val semantic = KairoTheme.semantic
+    val colorScheme = MaterialTheme.colorScheme
+    val surfaceModifier = when {
+        isGlass && selected -> Modifier.liquidGlassWithin(
+            shape = HeaderMetaPillShape,
+            active = true,
+            accentTint = colorScheme.primary
+        )
+        isGlass -> Modifier.liquidGlassWithin(
+            shape = HeaderMetaPillShape,
+            active = false
+        )
+        selected -> Modifier
+            .background(colorScheme.primary.copy(alpha = if (semantic.isDark) 0.22f else 0.12f))
+            .border(0.85.dp, colorScheme.primary.copy(alpha = 0.55f), HeaderMetaPillShape)
+        else -> Modifier
+            .background(colorScheme.surfaceContainerHigh.copy(alpha = if (semantic.isDark) 0.72f else 0.78f))
+            .border(0.5.dp, colorScheme.outlineVariant.copy(alpha = 0.36f), HeaderMetaPillShape)
+    }
+
+    Row(
+        modifier = Modifier
+            .liquidGlassPress(maxScale = 1.045f)
+            .clip(HeaderMetaPillShape)
+            .then(surfaceModifier)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+            .padding(horizontal = 7.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.5.dp)
+        ) {
+            if (pill.flag.isNotEmpty()) {
+                Text(
+                    text = pill.flag,
+                    fontSize = 11.5.sp,
+                    lineHeight = 14.sp,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+            Text(
+                text = pill.code,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                    letterSpacing = 0.2.sp
+                ),
+                fontWeight = FontWeight.SemiBold,
+                color = if (selected) colorScheme.primary else colorScheme.onSurface.copy(alpha = 0.86f),
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+        if (pill.masked) {
+            Text(
+                text = "****",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp
+                ).tabular(),
+                color = colorScheme.onSurfaceVariant.copy(alpha = 0.76f),
+                maxLines = 1,
+                softWrap = false
+            )
+        } else {
+            if (pill.expenseText != null) {
+                Text(
+                    text = pill.expenseText,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.5.sp,
+                        lineHeight = 14.sp
+                    ).tabular(),
+                    fontWeight = FontWeight.SemiBold,
+                    color = semantic.expense,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+            if (pill.expenseText != null && pill.incomeText != null) {
+                Text(
+                    text = "/",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.5.sp,
+                        lineHeight = 14.sp
+                    ),
+                    color = colorScheme.onSurfaceVariant.copy(alpha = 0.52f),
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+            if (pill.incomeText != null) {
+                Text(
+                    text = pill.incomeText,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.5.sp,
+                        lineHeight = 14.sp
+                    ).tabular(),
+                    fontWeight = FontWeight.SemiBold,
+                    color = semantic.income,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
         }
-        if (monthDiscountBaseMicros > 0L) {
-            val discountAmt = formatPrivacyAmount(
-                privacyMasked,
-                KairoFormats.formatPlainSignedAmount(monthDiscountBaseMicros, baseCurrency, baseCurrency, showSign = false)
+        if (selected) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "取消币种筛选",
+                tint = colorScheme.primary.copy(alpha = 0.85f),
+                modifier = Modifier.size(11.dp)
             )
-            add("省 $discountAmt")
-        }
-        if (monthFeeBaseMicros > 0L) {
-            val feeAmt = formatPrivacyAmount(
-                privacyMasked,
-                KairoFormats.formatPlainSignedAmount(monthFeeBaseMicros, baseCurrency, baseCurrency, showSign = false)
-            )
-            add("费 $feeAmt")
         }
     }
-    return parts.joinToString(" · ")
+}
+
+@Composable
+private fun HeaderForeignExpandTogglePill(
+    expanded: Boolean,
+    hiddenCount: Int,
+    isGlass: Boolean,
+    onClick: () -> Unit
+) {
+    val semantic = KairoTheme.semantic
+    val colorScheme = MaterialTheme.colorScheme
+    val surfaceModifier = if (isGlass) {
+        Modifier.liquidGlassWithin(shape = HeaderMetaPillShape, active = false)
+    } else {
+        Modifier
+            .background(colorScheme.surfaceContainerHigh.copy(alpha = if (semantic.isDark) 0.65f else 0.72f))
+            .border(0.5.dp, colorScheme.outlineVariant.copy(alpha = 0.36f), HeaderMetaPillShape)
+    }
+
+    Row(
+        modifier = Modifier
+            .liquidGlassPress(maxScale = 1.045f)
+            .clip(HeaderMetaPillShape)
+            .then(surfaceModifier)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 7.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(
+            text = if (expanded) "收起" else "+$hiddenCount",
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 11.sp,
+                lineHeight = 14.sp
+            ).tabular(),
+            fontWeight = FontWeight.Medium,
+            color = colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false
+        )
+        Icon(
+            imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+            contentDescription = if (expanded) "收起外币" else "展开更多外币",
+            tint = colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(13.dp)
+        )
+    }
+}
+
+@Composable
+private fun HeaderFootnoteBadgePill(
+    spec: HeaderFootnotePillSpec,
+    onClick: () -> Unit
+) {
+    val semantic = KairoTheme.semantic
+    val colorScheme = MaterialTheme.colorScheme
+    val containerColor = if (spec.isDiscount) {
+        semantic.income.copy(alpha = if (semantic.isDark) 0.16f else 0.10f)
+    } else {
+        colorScheme.onSurfaceVariant.copy(alpha = if (semantic.isDark) 0.16f else 0.08f)
+    }
+    val borderColor = if (spec.isDiscount) {
+        semantic.income.copy(alpha = if (semantic.isDark) 0.30f else 0.22f)
+    } else {
+        colorScheme.outlineVariant.copy(alpha = 0.40f)
+    }
+    val textColor = if (spec.isDiscount) {
+        semantic.income
+    } else {
+        colorScheme.onSurfaceVariant
+    }
+
+    Row(
+        modifier = Modifier
+            .liquidGlassPress(maxScale = 1.04f)
+            .clip(HeaderMetaPillShape)
+            .background(containerColor)
+            .border(0.5.dp, borderColor, HeaderMetaPillShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 7.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Text(
+            text = spec.label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 10.5.sp,
+                lineHeight = 14.sp
+            ),
+            fontWeight = FontWeight.Medium,
+            color = textColor.copy(alpha = 0.85f),
+            maxLines = 1,
+            softWrap = false
+        )
+        Text(
+            text = spec.amountText,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 11.sp,
+                lineHeight = 14.sp
+            ).tabular(),
+            fontWeight = FontWeight.SemiBold,
+            color = textColor,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
 }
 
 @Composable

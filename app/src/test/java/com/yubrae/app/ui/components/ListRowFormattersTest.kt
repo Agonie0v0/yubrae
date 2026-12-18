@@ -4,9 +4,14 @@ import com.yubrae.app.data.db.ExchangeRateEntity
 import com.yubrae.app.data.db.TransactionEntity
 import com.yubrae.app.data.db.TransactionStatus
 import com.yubrae.app.data.db.TransactionType
+import com.yubrae.app.ui.screens.transactions.HeaderFootnotePillSpec
+import com.yubrae.app.ui.screens.transactions.HeaderForeignCurrencyPillModel
 import com.yubrae.app.ui.screens.transactions.buildCompactRowDetail
-import com.yubrae.app.ui.screens.transactions.buildHeaderMetaFootnote
+import com.yubrae.app.ui.screens.transactions.buildHeaderForeignCurrencyPills
+import com.yubrae.app.ui.screens.transactions.buildHeaderMetaFootnotePills
 import com.yubrae.app.ui.screens.transactions.formatRefundNetExpenseAmount
+import com.yubrae.app.ui.screens.transactions.resolveVisibleForeignCurrencyPills
+import com.yubrae.app.ui.viewmodel.aggregateForeignCurrencySummaries
 import com.yubrae.app.ui.viewmodel.computeRefundedAmountByOrigTxId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -174,15 +179,74 @@ class ListRowFormattersTest {
     }
 
     @Test
-    fun buildHeaderMetaFootnote_restoresForeignCurrencySymbolsWithoutDuplicatingCode() {
+    fun buildHeaderForeignCurrencyPills_formatsFlagsAndCleanAmountsWithoutRedundantSymbols() {
+        val pills = buildHeaderForeignCurrencyPills(
+            foreignCurrencySummaries = listOf(
+                Triple("USD", 531_600L, 120_000L),
+                Triple("EUR", 148_000L, 0L),
+                Triple("JPY", 14_400_000L, 0L),
+                Triple("SGD", 0L, 3_800L),
+                Triple("THB", 0L, 500_000L),
+                Triple("GBP", 0L, 0L)
+            ),
+            privacyMasked = false
+        )
         assertEquals(
-            "USD -\u00A0$\u200953.16 · EUR -\u00A0€\u200925.00 · CHF -\u00A012.00 · 省 ¥\u20095.00 · 费 ¥\u20091.20",
-            buildHeaderMetaFootnote(
-                foreignCurrencySummaries = listOf(
-                    Triple("USD", 531_600L, 0L),
-                    Triple("EUR", 250_000L, 0L),
-                    Triple("CHF", 120_000L, 0L)
-                ),
+            listOf(
+                HeaderForeignCurrencyPillModel("USD", "🇺🇸", "-53.16", "+12.00", masked = false),
+                HeaderForeignCurrencyPillModel("EUR", "🇪🇺", "-14.80", null, masked = false),
+                HeaderForeignCurrencyPillModel("JPY", "🇯🇵", "-1,440", null, masked = false),
+                HeaderForeignCurrencyPillModel("SGD", "🇸🇬", null, "+0.38", masked = false),
+                HeaderForeignCurrencyPillModel("THB", "🌐", null, "+50.00", masked = false)
+            ),
+            pills
+        )
+
+        val maskedPills = buildHeaderForeignCurrencyPills(
+            foreignCurrencySummaries = listOf(Triple("USD", 531_600L, 0L)),
+            privacyMasked = true
+        )
+        assertEquals(
+            listOf(HeaderForeignCurrencyPillModel("USD", "🇺🇸", null, null, masked = true)),
+            maskedPills
+        )
+    }
+
+    @Test
+    fun resolveVisibleForeignCurrencyPills_collapsesOverThresholdAndPromotesSelectedCurrency() {
+        val allPills = listOf("USD", "EUR", "JPY", "SGD", "HKD", "GBP", "AUD", "CAD").map { code ->
+            HeaderForeignCurrencyPillModel(code, "🌐", "-10.00", null, masked = false)
+        }
+
+        val (sixVisible, sixHidden) = resolveVisibleForeignCurrencyPills(allPills.take(6), expanded = false)
+        assertEquals(6, sixVisible.size)
+        assertEquals(0, sixHidden)
+
+        val (collapsedVisible, collapsedHidden) = resolveVisibleForeignCurrencyPills(allPills, expanded = false)
+        assertEquals(listOf("USD", "EUR", "JPY", "SGD", "HKD"), collapsedVisible.map { it.code })
+        assertEquals(3, collapsedHidden)
+
+        val (promotedVisible, promotedHidden) = resolveVisibleForeignCurrencyPills(
+            pills = allPills,
+            expanded = false,
+            selectedCurrencyCode = "CAD"
+        )
+        assertEquals(listOf("USD", "EUR", "JPY", "SGD", "CAD"), promotedVisible.map { it.code })
+        assertEquals(3, promotedHidden)
+
+        val (expandedVisible, expandedHidden) = resolveVisibleForeignCurrencyPills(allPills, expanded = true)
+        assertEquals(8, expandedVisible.size)
+        assertEquals(0, expandedHidden)
+    }
+
+    @Test
+    fun buildHeaderMetaFootnotePills_separatesDiscountAndFeeAndRespectsPrivacy() {
+        assertEquals(
+            listOf(
+                HeaderFootnotePillSpec("省", "¥\u20095.00", isDiscount = true),
+                HeaderFootnotePillSpec("费", "¥\u20091.20", isDiscount = false)
+            ),
+            buildHeaderMetaFootnotePills(
                 monthDiscountBaseMicros = 50_000L,
                 monthFeeBaseMicros = 12_000L,
                 baseCurrency = "CNY",
@@ -190,28 +254,95 @@ class ListRowFormattersTest {
             )
         )
         assertEquals(
-            "USD -\u00A0$\u200953.16 / +\u00A0$\u200912.00 · JPY +\u00A0JP¥\u20091,200 · THB +\u00A050.00",
-            buildHeaderMetaFootnote(
-                foreignCurrencySummaries = listOf(
-                    Triple("USD", 531_600L, 120_000L),
-                    Triple("JPY", 0L, 12_000_000L),
-                    Triple("THB", 0L, 500_000L)
-                ),
-                monthDiscountBaseMicros = 0L,
-                monthFeeBaseMicros = 0L,
-                baseCurrency = "CNY",
-                privacyMasked = false
-            )
-        )
-        assertEquals(
-            "USD **** · 省 ****",
-            buildHeaderMetaFootnote(
-                foreignCurrencySummaries = listOf(Triple("USD", 531_600L, 0L)),
+            listOf(HeaderFootnotePillSpec("省", "****", isDiscount = true)),
+            buildHeaderMetaFootnotePills(
                 monthDiscountBaseMicros = 50_000L,
                 monthFeeBaseMicros = 0L,
                 baseCurrency = "CNY",
                 privacyMasked = true
             )
+        )
+        assertTrue(
+            buildHeaderMetaFootnotePills(0L, 0L, "CNY", privacyMasked = false).isEmpty()
+        )
+    }
+
+    @Test
+    fun aggregateForeignCurrencySummaries_sortsByBaseVolumeAndNetsOutOfOrderRefunds() {
+        val jpyExpense = tx(
+            id = 1L,
+            type = TransactionType.EXPENSE,
+            origAmountMicros = 14_400_000L, // 1,440 JPY
+            origCurrency = "JPY"
+        )
+        val usdRefundBeforeExpense = tx(
+            id = 2L,
+            type = TransactionType.INCOME,
+            origAmountMicros = 200_000L, // 20 USD refund appearing first
+            origCurrency = "USD",
+            refundOfTxId = 3L
+        )
+        val usdExpense = tx(
+            id = 3L,
+            type = TransactionType.EXPENSE,
+            origAmountMicros = 1_000_000L, // 100 USD
+            origCurrency = "USD"
+        )
+        val eurIncome = tx(
+            id = 4L,
+            type = TransactionType.INCOME,
+            origAmountMicros = 500_000L, // 50 EUR
+            origCurrency = "EUR"
+        )
+        val baseCnyExpense = tx(
+            id = 5L,
+            type = TransactionType.EXPENSE,
+            origAmountMicros = 9_999_000L,
+            origCurrency = "CNY"
+        )
+        val pendingGbp = tx(
+            id = 6L,
+            type = TransactionType.EXPENSE,
+            origAmountMicros = 500_000L,
+            origCurrency = "GBP",
+            status = TransactionStatus.PENDING
+        )
+        val excludedSgd = tx(
+            id = 7L,
+            type = TransactionType.EXPENSE,
+            origAmountMicros = 500_000L,
+            origCurrency = "SGD",
+            excludeFromStats = true
+        )
+
+        val baseAmountByTxId = mapOf(
+            1L to 676_800L,   // ~67.68 CNY
+            2L to 1_448_000L, // ~144.80 CNY refund
+            3L to 7_240_000L, // ~724.00 CNY (net 579.20 CNY)
+            4L to 3_810_000L  // ~381.00 CNY
+        )
+
+        val result = aggregateForeignCurrencySummaries(
+            transactions = listOf(
+                jpyExpense,
+                usdRefundBeforeExpense,
+                usdExpense,
+                eurIncome,
+                baseCnyExpense,
+                pendingGbp,
+                excludedSgd
+            ),
+            baseCurrency = "CNY",
+            baseAmountByTxId = baseAmountByTxId
+        )
+
+        assertEquals(
+            listOf(
+                Triple("USD", 800_000L, 0L),
+                Triple("EUR", 0L, 500_000L),
+                Triple("JPY", 14_400_000L, 0L)
+            ),
+            result
         )
     }
 
@@ -324,7 +455,8 @@ class ListRowFormattersTest {
         origAmountMicros: Long,
         origCurrency: String = "CNY",
         refundOfTxId: Long? = null,
-        status: String = TransactionStatus.CONFIRMED
+        status: String = TransactionStatus.CONFIRMED,
+        excludeFromStats: Boolean = false
     ) = TransactionEntity(
         id = id,
         type = type,
@@ -335,6 +467,7 @@ class ListRowFormattersTest {
         accountAmountMicros = origAmountMicros,
         accountCurrency = origCurrency,
         refundOfTxId = refundOfTxId,
-        status = status
+        status = status,
+        excludeFromStats = excludeFromStats
     )
 }

@@ -125,6 +125,7 @@ data class TransactionsUiState(
     val monthExpenseBaseMicros: Long = 0L,
     val monthIncomeBaseMicros: Long = 0L,
     val monthBalanceBaseMicros: Long = 0L,
+    val monthForeignCurrencySummaries: List<Triple<String, Long, Long>> = emptyList(),
     val groupedDays: List<DayTransactionGroup> = emptyList(),
     val pendingTransactions: List<TransactionEntity> = emptyList(),
     val pendingCount: Int = 0,
@@ -135,6 +136,64 @@ data class TransactionsUiState(
     val monthFeeCount: Int = 0,
     val refundedAmountByOrigTxId: Map<Long, Long> = emptyMap()
 )
+
+private class ForeignCurrencySummaryAcc(
+    var expOrigMicros: Long = 0L,
+    var incOrigMicros: Long = 0L,
+    var expBaseMicros: Long = 0L,
+    var incBaseMicros: Long = 0L
+)
+
+internal fun aggregateForeignCurrencySummaries(
+    transactions: List<TransactionEntity>,
+    baseCurrency: String,
+    baseAmountByTxId: Map<Long, Long> = emptyMap(),
+    rates: List<ExchangeRateEntity> = emptyList()
+): List<Triple<String, Long, Long>> {
+    val normalizedBase = LedgerAnalytics.normalizeCurrency(baseCurrency)
+    val byCode = HashMap<String, ForeignCurrencySummaryAcc>()
+    val rateCache = HashMap<String, Long>()
+    for (tx in transactions) {
+        if (tx.status != TransactionStatus.CONFIRMED || tx.excludeFromStats) continue
+        val code = LedgerAnalytics.normalizeCurrency(tx.origCurrency)
+        if (code == normalizedBase) continue
+        val baseMicros = baseAmountByTxId[tx.id] ?: run {
+            val rate = rateCache.getOrPut(code) {
+                resolveExchangeRateFromList(code, normalizedBase, rates)
+            }
+            MoneyAmount.convert(tx.origAmountMicros, rate)
+        }
+        val acc = byCode.getOrPut(code) { ForeignCurrencySummaryAcc() }
+        when {
+            tx.type == TransactionType.EXPENSE -> {
+                acc.expOrigMicros += tx.origAmountMicros
+                acc.expBaseMicros += baseMicros
+            }
+            tx.type == TransactionType.INCOME && tx.refundOfTxId != null -> {
+                acc.expOrigMicros -= tx.origAmountMicros
+                acc.expBaseMicros -= baseMicros
+            }
+            tx.type == TransactionType.INCOME -> {
+                acc.incOrigMicros += tx.origAmountMicros
+                acc.incBaseMicros += baseMicros
+            }
+        }
+    }
+    return byCode.entries
+        .mapNotNull { (code, acc) ->
+            val finalExpOrig = acc.expOrigMicros.coerceAtLeast(0L)
+            val finalIncOrig = acc.incOrigMicros.coerceAtLeast(0L)
+            if (finalExpOrig == 0L && finalIncOrig == 0L) return@mapNotNull null
+            val totalBaseVolume = acc.expBaseMicros.coerceAtLeast(0L) + acc.incBaseMicros.coerceAtLeast(0L)
+            Triple(code, finalExpOrig, finalIncOrig) to totalBaseVolume
+        }
+        .sortedWith(
+            compareByDescending<Pair<Triple<String, Long, Long>, Long>> { it.second }
+                .thenByDescending { it.first.second + it.first.third }
+                .thenBy { it.first.first }
+        )
+        .map { it.first }
+}
 
 internal fun resolveExchangeRateFromList(
     fromCurrency: String,
@@ -549,6 +608,12 @@ class KairoMainViewModel(
             }
         }
         monthExpense = monthExpense.coerceAtLeast(0L)
+        val monthForeignCurrencySummaries = aggregateForeignCurrencySummaries(
+            transactions = inMonthLedger,
+            baseCurrency = base,
+            baseAmountByTxId = baseAmountByTxId,
+            rates = rates
+        )
 
         val filtered = inMonthLedger.filter { tx ->
             val matchCurrency = filters.currencyFilter == "ALL" ||
@@ -605,6 +670,7 @@ class KairoMainViewModel(
             monthExpenseBaseMicros = monthExpense,
             monthIncomeBaseMicros = monthIncome,
             monthBalanceBaseMicros = monthIncome - monthExpense,
+            monthForeignCurrencySummaries = monthForeignCurrencySummaries,
             groupedDays = groupedDays,
             pendingTransactions = pending,
             pendingCount = pending.size,
