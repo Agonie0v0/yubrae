@@ -477,6 +477,40 @@ fun rememberReducedMotion(): Boolean {
     return reducedMotion
 }
 
+private object ReducedMotionCache {
+    @Volatile
+    private var initialized = false
+
+    @Volatile
+    private var cachedDisabled = false
+
+    fun isDisabled(context: Context): Boolean {
+        if (!initialized) {
+            synchronized(this) {
+                if (!initialized) {
+                    val appCtx = context.applicationContext ?: context
+                    cachedDisabled = readAnimatorDisabled(appCtx)
+                    val uri = runCatching {
+                        Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE)
+                    }.getOrNull()
+                    if (uri != null) {
+                        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+                            override fun onChange(selfChange: Boolean) {
+                                cachedDisabled = readAnimatorDisabled(appCtx)
+                            }
+                        }
+                        runCatching {
+                            appCtx.contentResolver.registerContentObserver(uri, false, observer)
+                        }
+                    }
+                    initialized = true
+                }
+            }
+        }
+        return cachedDisabled
+    }
+}
+
 private fun readAnimatorDisabled(context: Context): Boolean = runCatching {
     Settings.Global.getFloat(
         context.contentResolver,
@@ -1512,7 +1546,7 @@ private class LiquidGlassPressNode(
 
     private fun startPress() {
         reducedMotionCached = !isInspectionCached &&
-            (contextCached?.let { readAnimatorDisabled(it) } ?: false)
+            (contextCached?.let { ReducedMotionCache.isDisabled(it) } ?: false)
         isPressed = true
         if (!isAttached) return
         if (reducedMotionCached) {

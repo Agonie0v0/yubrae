@@ -2718,12 +2718,12 @@ class CaptureOrchestrator(
                 .firstOrNull()
                 ?.let { return it }
 
-            // 7. 若提示词明确表明卡种但未命中具体卡名，按卡种组优先选择
+            // 7. 若提示词明确表明卡种但未命中具体卡名，按卡种组优先选择（银行信用卡排除白条/花呗等消费信贷）
             if (isCreditHint) {
-                accounts.firstOrNull { it.groupType == AccountGroup.CREDIT }?.let { return it }
+                LocalRuleParser.pickBankFallbackAccount(accounts, preferCredit = true)?.let { return it }
             }
             if (isDebitHint) {
-                accounts.firstOrNull { it.groupType == AccountGroup.DEBIT }?.let { return it }
+                LocalRuleParser.pickBankFallbackAccount(accounts, preferCredit = false)?.let { return it }
             }
         }
 

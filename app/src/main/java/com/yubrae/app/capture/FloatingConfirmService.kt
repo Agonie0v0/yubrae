@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.os.Build
 import android.os.IBinder
@@ -59,6 +60,8 @@ import com.yubrae.app.data.db.TransactionEntity
 import com.yubrae.app.data.db.TransactionStatus
 import com.yubrae.app.data.db.TransactionType
 import com.yubrae.app.data.prefs.AppSettings
+import com.yubrae.app.data.prefs.ThemeMode
+import com.yubrae.app.ui.components.CartoonCategoryIcons
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -374,7 +377,29 @@ class FloatingConfirmService : Service() {
                 stopSelfCleanly()
             } else {
                 debugLog("loadAndShowPayload: compose overlay shown tx=$txId preview=$isPreview")
+                preloadOverlayIconsAsync(loaded)
             }
+        }
+    }
+
+    private fun preloadOverlayIconsAsync(loaded: LoadedContext) {
+        val isDark = when (loaded.settings.themeMode) {
+            ThemeMode.DARK -> true
+            ThemeMode.LIGHT -> false
+            ThemeMode.SYSTEM ->
+                (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        }
+        val iconKeys = buildList(loaded.categories.size + loaded.tags.size) {
+            for (cat in loaded.categories) {
+                if (cat.icon.isNotBlank()) add(cat.icon)
+            }
+            for (tag in loaded.tags) {
+                if (tag.icon.isNotBlank()) add(tag.icon)
+            }
+        }
+        if (iconKeys.isEmpty()) return
+        serviceScope.launch(Dispatchers.Default) {
+            runCatching { CartoonCategoryIcons.preload(iconKeys, isDark) }
         }
     }
 
@@ -606,8 +631,11 @@ class FloatingConfirmService : Service() {
     }
 
     private fun releaseImeFocus() {
+        val state = activeUiState
+        val hadImeFocus = windowFocusableForIme || state?.imeFocused == true
+        state?.imeFocused = false
+        if (!hadImeFocus) return
         val wrapper = overlayWrapper
-        activeUiState?.imeFocused = false
         if (wrapper != null) {
             runCatching {
                 val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
@@ -958,7 +986,8 @@ class FloatingConfirmService : Service() {
         private const val DEFAULT_WINDOW_FLAGS =
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
 
         private fun formatConvertedAccountHint(
             origCurrency: String,

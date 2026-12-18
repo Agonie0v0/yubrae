@@ -1131,4 +1131,69 @@ class LocalRuleParserTest {
         assertFalse(cleanedBank.contains("退订"))
         assertFalse(cleanedBank.contains("【浦发银行】"))
     }
+
+    @Test
+    fun spdbJpyCreditSmsRoutesToSpdbOrBankCreditCardAndNeverFallsBackToBaitiao() = runTest {
+        val catDao = FakeCategoryDao()
+        val ruleDao = FakeParseRuleDao()
+        DefaultSeedData.ensurePresetCategories(catDao)
+        DefaultSeedData.ensurePresetParseRules(ruleDao)
+        val fullCategories = catDao.getAll()
+        val fullRules = ruleDao.getEnabled()
+
+        val spdbJpyInput = CaptureInput(
+            channel = CaptureChannel.NOTIFICATION,
+            sourcePackage = "com.android.mms",
+            title = "浦发银行",
+            content = "信用卡1277于12月18日18:57通过MASTER线路消费日元720,记账金额以账单显示为准，详情 https://pf1.cn/A/DcU7Q【浦发银行】"
+        )
+
+        val wechat = AccountEntity(id = 1L, name = "微信零钱", groupType = AccountGroup.WALLET, currencyCode = "CNY", sortOrder = 10)
+        val baitiao = AccountEntity(id = 11L, name = "白条", groupType = AccountGroup.CREDIT, currencyCode = "CNY", sortOrder = 20)
+        val huabei = AccountEntity(id = 12L, name = "花呗", groupType = AccountGroup.CREDIT, currencyCode = "CNY", sortOrder = 25)
+
+        // 1. 账户名含尾号 1277（无手工别名）-> 直接命中该尾号卡，不落白条
+        val spdbTailCard = AccountEntity(id = 15L, name = "浦发信用卡1277", groupType = AccountGroup.CREDIT, currencyCode = "CNY", sortOrder = 50)
+        val draftByTailName = parser.parse(spdbJpyInput, fullRules, emptyList(), listOf(wechat, baitiao, spdbTailCard), fullCategories)
+        assertNotNull(draftByTailName)
+        assertEquals("JPY", draftByTailName!!.origCurrency)
+        assertEquals(MoneyAmount.parseToMicros("720"), draftByTailName.origAmountMicros)
+        assertEquals("1277", draftByTailName.accountHint)
+        assertEquals(spdbTailCard.id, draftByTailName.accountId)
+
+        // 2. 账户仅命名为“浦发银行”（哪怕分组在 DEBIT 且无尾号、无别名）-> 按银行机构命中浦发银行，不落白条
+        val spdbBankNeutral = AccountEntity(id = 16L, name = "浦发银行", groupType = AccountGroup.DEBIT, currencyCode = "CNY", sortOrder = 60)
+        val draftByBankName = parser.parse(spdbJpyInput, fullRules, emptyList(), listOf(wechat, baitiao, huabei, spdbBankNeutral), fullCategories)
+        assertNotNull(draftByBankName)
+        assertEquals(spdbBankNeutral.id, draftByBankName!!.accountId)
+
+        // 3. 同时有“浦发银行(DEBIT)”与“浦发信用卡(CREDIT)”-> 同银行内信用卡线索优先浦发信用卡
+        val spdbCredit = AccountEntity(id = 17L, name = "浦发信用卡", groupType = AccountGroup.CREDIT, currencyCode = "CNY", sortOrder = 70)
+        val draftPreferCredit = parser.parse(spdbJpyInput, fullRules, emptyList(), listOf(wechat, baitiao, spdbBankNeutral, spdbCredit), fullCategories)
+        assertNotNull(draftPreferCredit)
+        assertEquals(spdbCredit.id, draftPreferCredit!!.accountId)
+
+        // 4. 即便“白条”身上遗留了默认泛化别名（信用卡/Mastercard），依然命中“浦发万事达”
+        val legacyGenericAliases = listOf(
+            AccountAliasEntity(id = 1L, accountId = baitiao.id, matchType = AliasMatchType.KEYWORD, pattern = "信用卡", priority = 65),
+            AccountAliasEntity(id = 2L, accountId = baitiao.id, matchType = AliasMatchType.KEYWORD, pattern = "Mastercard", priority = 60)
+        )
+        val spdbMaster = AccountEntity(id = 18L, name = "浦发万事达", groupType = AccountGroup.CREDIT, currencyCode = "CNY", sortOrder = 80)
+        val draftBeatGenericAlias = parser.parse(spdbJpyInput, fullRules, legacyGenericAliases, listOf(wechat, baitiao, spdbMaster), fullCategories)
+        assertNotNull(draftBeatGenericAlias)
+        assertEquals(spdbMaster.id, draftBeatGenericAlias!!.accountId)
+
+        // 5. 备注写尾号 1277 -> 优先命中备注匹配尾号的卡
+        val spdbMainByNote = AccountEntity(id = 19L, name = "浦发银行主卡", groupType = AccountGroup.CREDIT, currencyCode = "CNY", note = "尾号1277", sortOrder = 90)
+        val spdbSubByNote = AccountEntity(id = 20L, name = "浦发银行副卡", groupType = AccountGroup.CREDIT, currencyCode = "CNY", note = "尾号9988", sortOrder = 85)
+        val draftByNote = parser.parse(spdbJpyInput, fullRules, emptyList(), listOf(wechat, baitiao, spdbSubByNote, spdbMainByNote), fullCategories)
+        assertNotNull(draftByNote)
+        assertEquals(spdbMainByNote.id, draftByNote!!.accountId)
+
+        // 6. 完全没有浦发账户时：即便“白条”排在前面且挂着默认“信用卡”别名，也兜底到真实银行信用卡而非白条/花呗
+        val cmbCredit = AccountEntity(id = 21L, name = "招行信用卡", groupType = AccountGroup.CREDIT, currencyCode = "CNY", sortOrder = 95)
+        val draftFallbackBankCredit = parser.parse(spdbJpyInput, fullRules, legacyGenericAliases, listOf(wechat, baitiao, huabei, cmbCredit), fullCategories)
+        assertNotNull(draftFallbackBankCredit)
+        assertEquals(cmbCredit.id, draftFallbackBankCredit!!.accountId)
+    }
 }

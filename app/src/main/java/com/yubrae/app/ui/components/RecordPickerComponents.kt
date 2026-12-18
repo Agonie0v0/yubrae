@@ -1229,13 +1229,23 @@ internal fun GroupedTagPickerPanel(
     var newTagIcon by remember { mutableStateOf("") }
     var isCreating by remember { mutableStateOf(false) }
 
-    val browserData = remember(searchQuery, activeGroup, availableTags, selectedTagNames, allTransactions) {
-        RecordUsageRanker.buildTagBrowserData(
+    val tagCatalogIndex = remember(availableTags, allTransactions) {
+        RecordUsageRanker.buildTagCatalogIndex(
+            availableTags = availableTags,
+            allTransactions = allTransactions
+        )
+    }
+    val extraSelectedTagNames = remember(selectedTagNames, tagCatalogIndex) {
+        selectedTagNames.mapNotNull { raw ->
+            raw.trim().takeIf { it.isNotEmpty() && it !in tagCatalogIndex.baseItemNames }
+        }.distinct()
+    }
+    val browserData = remember(tagCatalogIndex, searchQuery, activeGroup, extraSelectedTagNames) {
+        RecordUsageRanker.buildTagBrowserDataFromIndex(
+            index = tagCatalogIndex,
             query = searchQuery,
             selectedGroup = activeGroup,
-            availableTags = availableTags,
-            selectedTagNames = selectedTagNames,
-            allTransactions = allTransactions
+            extraSelectedNames = extraSelectedTagNames
         )
     }
 
@@ -2204,6 +2214,7 @@ internal fun InlineSearchInputBar(
     onDone: () -> Unit = {},
     height: Dp = 35.dp
 ) {
+    var hadFocus by remember { mutableStateOf(false) }
     val semantic = KairoTheme.semantic
     val isGlass = semantic.isLiquidGlass
     val glass = semantic.glass
@@ -2258,7 +2269,13 @@ internal fun InlineSearchInputBar(
                     modifier = Modifier
                         .fillMaxWidth()
                         .onFocusChanged { state ->
-                            if (state.isFocused) onFocusGained() else onFocusLost()
+                            if (state.isFocused) {
+                                hadFocus = true
+                                onFocusGained()
+                            } else if (hadFocus) {
+                                hadFocus = false
+                                onFocusLost()
+                            }
                         }
                 )
             }

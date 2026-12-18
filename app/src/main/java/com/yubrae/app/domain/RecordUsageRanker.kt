@@ -34,6 +34,18 @@ data class TagBrowserData(
 )
 
 /**
+ * 预计算的标签目录索引（仅依赖标签库与历史流水），
+ * 供标签选择器在多选/反选或切换分组时 O(1) 复用，避免每次点击重扫全部交易记录。
+ */
+data class TagCatalogIndex(
+    val baseItems: List<TagDisplayItem>,
+    val baseItemNames: Set<String>,
+    val frequentTags: List<TagDisplayItem>,
+    val baseByGroup: Map<String, List<TagDisplayItem>>,
+    val baseOrderedGroups: List<String>
+)
+
+/**
  * 记账高频智能排序、分类/标签搜索与就地新建默认样式推荐引擎。
  * 纯 Kotlin 逻辑，无 Android 框架依赖，同时服务 Android 手动记账、自动悬浮弹窗与 JVM 单测。
  */
@@ -191,17 +203,14 @@ object RecordUsageRanker {
     }
 
     /**
-     * 汇总预置标签、已选标签与历史流水孤立标签，返回分组、常用排行、搜索过滤结果及一键新建标志。
+     * 预计算预置标签与历史流水标签的使用频次、分组与样式索引。
      */
-    fun buildTagBrowserData(
-        query: String,
-        selectedGroup: String?,
+    fun buildTagCatalogIndex(
         availableTags: List<TagEntity>,
-        selectedTagNames: List<String>,
         allTransactions: List<TransactionEntity>,
         nowMillis: Long = System.currentTimeMillis(),
         frequentLimit: Int = 8
-    ): TagBrowserData {
+    ): TagCatalogIndex {
         val sortedEntities = availableTags.sortedWith(compareBy<TagEntity> { it.sortOrder }.thenBy { it.id })
         val entityByName = LinkedHashMap<String, TagEntity>(sortedEntities.size)
         for (tag in sortedEntities) {
@@ -231,50 +240,16 @@ object RecordUsageRanker {
             }
         }
 
-        val orderedNames = LinkedHashSet<String>()
+        val orderedNames = LinkedHashSet<String>(sortedEntities.size + historicalOrder.size)
         sortedEntities.forEach { orderedNames.add(it.name.trim()) }
-        selectedTagNames.forEach { clean -> if (clean.isNotBlank()) orderedNames.add(clean.trim()) }
         orderedNames.addAll(historicalOrder)
 
-        val allItems = orderedNames.mapNotNull { rawName ->
-            val clean = rawName.trim()
-            if (clean.isEmpty()) return@mapNotNull null
-            val entity = entityByName[clean]
-            val inferredGroup = suggestTagGroup(clean)
-            val resolvedGroup = when {
-                entity == null -> inferredGroup
-                entity.groupName.trim().isBlank() -> inferredGroup
-                !entity.isSystem &&
-                    entity.groupName.trim() == "自定义" &&
-                    inferredGroup != "自定义" &&
-                    entity.icon.trim().isEmpty() -> inferredGroup
-                else -> entity.groupName.trim()
-            }
-            val matchedRule = if (entity == null || entity.icon.trim().isEmpty()) {
-                findMatchedTagStyleRule(clean)
-            } else {
-                null
-            }
-            val resolvedColor = entity?.colorHex
-                ?: matchedRule?.colorHex
-                ?: stableFallbackColorHex(clean)
-            val resolvedIcon = entity?.icon?.trim()?.takeIf { it.isNotEmpty() }
-                ?: matchedRule?.icon
-                ?: if (entity != null || inferredGroup != "自定义") {
-                    suggestTagStyle(clean).first
-                } else {
-                    ""
-                }
-            TagDisplayItem(
-                name = clean,
-                groupName = resolvedGroup,
-                colorHex = resolvedColor,
-                icon = resolvedIcon,
-                usageCount = usageCounts[clean] ?: 0
-            )
+        val baseItems = orderedNames.mapNotNull { rawName ->
+            buildTagDisplayItem(rawName, entityByName[rawName.trim()], usageCounts[rawName.trim()] ?: 0)
         }
+        val baseItemNames = baseItems.mapTo(HashSet(baseItems.size)) { it.name }
 
-        val frequentTags = allItems
+        val frequentTags = baseItems
             .filter { (decayedScores[it.name] ?: 0.0) > 0.0 || it.usageCount > 0 }
             .sortedWith(
                 compareByDescending<TagDisplayItem> { decayedScores[it.name] ?: 0.0 }
@@ -283,28 +258,61 @@ object RecordUsageRanker {
             )
             .take(frequentLimit)
 
-        val byGroup = allItems.groupBy { it.groupName }
-        val orderedGroupNames = mutableListOf<String>()
-        for (group in CANONICAL_TAG_GROUPS) {
-            if (!byGroup[group].isNullOrEmpty()) {
-                orderedGroupNames.add(group)
-            }
-        }
-        for (group in byGroup.keys) {
-            if (group !in CANONICAL_TAG_GROUPS && !byGroup[group].isNullOrEmpty()) {
-                orderedGroupNames.add(group)
-            }
+        val baseByGroup = baseItems.groupBy { it.groupName }
+        val baseOrderedGroups = buildOrderedTagGroupNames(baseByGroup)
+        return TagCatalogIndex(
+            baseItems = baseItems,
+            baseItemNames = baseItemNames,
+            frequentTags = frequentTags,
+            baseByGroup = baseByGroup,
+            baseOrderedGroups = baseOrderedGroups
+        )
+    }
+
+    /**
+     * 基于预计算索引快速构建标签浏览与筛选结果（点选已有标签零交易重扫）。
+     */
+    fun buildTagBrowserDataFromIndex(
+        index: TagCatalogIndex,
+        query: String,
+        selectedGroup: String?,
+        extraSelectedNames: List<String> = emptyList()
+    ): TagBrowserData {
+        val extraItems = if (extraSelectedNames.isEmpty()) {
+            emptyList()
+        } else {
+            extraSelectedNames.asSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && it !in index.baseItemNames }
+                .distinct()
+                .mapNotNull { buildTagDisplayItem(it, entity = null, usageCount = 0) }
+                .toList()
         }
 
+        val allItems: List<TagDisplayItem>
+        val byGroup: Map<String, List<TagDisplayItem>>
+        val orderedGroupNames: List<String>
+        if (extraItems.isEmpty()) {
+            allItems = index.baseItems
+            byGroup = index.baseByGroup
+            orderedGroupNames = index.baseOrderedGroups
+        } else {
+            allItems = index.baseItems + extraItems
+            byGroup = allItems.groupBy { it.groupName }
+            orderedGroupNames = buildOrderedTagGroupNames(byGroup)
+        }
+
+        val frequentTags = index.frequentTags
         val tabs = buildList {
             add(TAG_TAB_ALL)
             if (frequentTags.isNotEmpty()) add(TAG_TAB_FREQUENT)
             addAll(orderedGroupNames)
         }
 
-        val needle = query.trim().lowercase(Locale.ROOT)
-        val canQuickCreate = query.trim().isNotEmpty() &&
-            allItems.none { it.name.equals(query.trim(), ignoreCase = true) }
+        val trimmedQuery = query.trim()
+        val needle = trimmedQuery.lowercase(Locale.ROOT)
+        val canQuickCreate = trimmedQuery.isNotEmpty() &&
+            allItems.none { it.name.equals(trimmedQuery, ignoreCase = true) }
 
         val activeGroup = selectedGroup?.takeIf { it in tabs } ?: TAG_TAB_ALL
         val baseScope: List<TagDisplayItem> = when (activeGroup) {
@@ -341,7 +349,7 @@ object RecordUsageRanker {
                 if (filtered.isEmpty()) emptyList() else listOf(TagGroupSection(activeGroup, filtered))
             }
             else -> {
-                val filteredByGroup = filtered.groupBy { it.groupName }
+                val filteredByGroup = if (needle.isEmpty()) byGroup else filtered.groupBy { it.groupName }
                 orderedGroupNames.mapNotNull { group ->
                     val list = filteredByGroup[group]
                     if (list.isNullOrEmpty()) null else TagGroupSection(group, list)
@@ -355,6 +363,90 @@ object RecordUsageRanker {
             sections = sections,
             flatFiltered = filtered,
             canQuickCreate = canQuickCreate
+        )
+    }
+
+    private fun buildTagDisplayItem(
+        rawName: String,
+        entity: TagEntity?,
+        usageCount: Int
+    ): TagDisplayItem? {
+        val clean = rawName.trim()
+        if (clean.isEmpty()) return null
+        val inferredGroup = suggestTagGroup(clean)
+        val resolvedGroup = when {
+            entity == null -> inferredGroup
+            entity.groupName.trim().isBlank() -> inferredGroup
+            !entity.isSystem &&
+                entity.groupName.trim() == "自定义" &&
+                inferredGroup != "自定义" &&
+                entity.icon.trim().isEmpty() -> inferredGroup
+            else -> entity.groupName.trim()
+        }
+        val matchedRule = if (entity == null || entity.icon.trim().isEmpty()) {
+            findMatchedTagStyleRule(clean)
+        } else {
+            null
+        }
+        val resolvedColor = entity?.colorHex
+            ?: matchedRule?.colorHex
+            ?: stableFallbackColorHex(clean)
+        val resolvedIcon = entity?.icon?.trim()?.takeIf { it.isNotEmpty() }
+            ?: matchedRule?.icon
+            ?: if (entity != null || inferredGroup != "自定义") {
+                suggestTagStyle(clean).first
+            } else {
+                ""
+            }
+        return TagDisplayItem(
+            name = clean,
+            groupName = resolvedGroup,
+            colorHex = resolvedColor,
+            icon = resolvedIcon,
+            usageCount = usageCount
+        )
+    }
+
+    private fun buildOrderedTagGroupNames(
+        byGroup: Map<String, List<TagDisplayItem>>
+    ): List<String> {
+        val orderedGroupNames = mutableListOf<String>()
+        for (group in CANONICAL_TAG_GROUPS) {
+            if (!byGroup[group].isNullOrEmpty()) {
+                orderedGroupNames.add(group)
+            }
+        }
+        for (group in byGroup.keys) {
+            if (group !in CANONICAL_TAG_GROUPS && !byGroup[group].isNullOrEmpty()) {
+                orderedGroupNames.add(group)
+            }
+        }
+        return orderedGroupNames
+    }
+
+    /**
+     * 汇总预置标签、已选标签与历史流水孤立标签，返回分组、常用排行、搜索过滤结果及一键新建标志。
+     */
+    fun buildTagBrowserData(
+        query: String,
+        selectedGroup: String?,
+        availableTags: List<TagEntity>,
+        selectedTagNames: List<String>,
+        allTransactions: List<TransactionEntity>,
+        nowMillis: Long = System.currentTimeMillis(),
+        frequentLimit: Int = 8
+    ): TagBrowserData {
+        val index = buildTagCatalogIndex(
+            availableTags = availableTags,
+            allTransactions = allTransactions,
+            nowMillis = nowMillis,
+            frequentLimit = frequentLimit
+        )
+        return buildTagBrowserDataFromIndex(
+            index = index,
+            query = query,
+            selectedGroup = selectedGroup,
+            extraSelectedNames = selectedTagNames
         )
     }
 
