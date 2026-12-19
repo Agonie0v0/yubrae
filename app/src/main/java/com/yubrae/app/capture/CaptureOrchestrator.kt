@@ -820,7 +820,8 @@ class CaptureOrchestrator(
                     rawText = rawText,
                     capturedAtMillis = capturedAtMillis,
                     excludeLogId = logId,
-                    categoriesById = categoriesById
+                    categoriesById = categoriesById,
+                    accountsById = accountsById
                 )
                 if (historicalMatch != null) {
                     val existingHistoricalTx = historicalMatch.existingTx
@@ -911,7 +912,9 @@ class CaptureOrchestrator(
                     rawText = rawText,
                     capturedAtMillis = capturedAtMillis,
                     excludeLogId = logId,
-                    screenHasExplicitTimestamp = screenHasExplicitTimestamp
+                    screenHasExplicitTimestamp = screenHasExplicitTimestamp,
+                    categoriesById = categoriesById,
+                    accountsById = accountsById
                 )
                 if (orderDetailMatch != null) {
                     val existingOrderTx = orderDetailMatch.existingTx
@@ -1005,7 +1008,9 @@ class CaptureOrchestrator(
                     incomingOrderNo = effectiveOrderNo,
                     screenPageKind = screenPageKind,
                     recentTxs = step3bTxs,
-                    logsGroupedByTxId = logsGroupedByTxId
+                    logsGroupedByTxId = logsGroupedByTxId,
+                    categoriesById = categoriesById,
+                    accountsById = accountsById
                 )
                 if (existingPaySuccessTx != null) {
                     val allowRichEnrichment = screenPageKind == ScreenPageKind.BILL_DETAIL
@@ -1923,10 +1928,13 @@ class CaptureOrchestrator(
         incomingOrderNo: String,
         screenPageKind: ScreenPageKind?,
         recentTxs: List<TransactionEntity>,
-        logsGroupedByTxId: Map<Long, List<RawCaptureLogEntity>>
+        logsGroupedByTxId: Map<Long, List<RawCaptureLogEntity>>,
+        categoriesById: Map<Long, CategoryEntity> = emptyMap(),
+        accountsById: Map<Long, AccountEntity> = emptyMap()
     ): TransactionEntity? {
         val incomingNormMerchant = normalizeMerchantForMatch(finalDraft.merchant)
         val incomingCleanOrder = incomingOrderNo.trim()
+        val incomingAccountName = finalDraft.accountId?.let { accountsById[it]?.name }.orEmpty()
         return recentTxs
             .asSequence()
             .filter { tx ->
@@ -1968,7 +1976,10 @@ class CaptureOrchestrator(
                         allowPlatformShellMerge = screenPageKind == ScreenPageKind.BILL_DETAIL,
                         existingLog = primaryLog,
                         incomingRawText = "",
-                        incomingSourcePackage = sourcePackage
+                        incomingSourcePackage = sourcePackage,
+                        existingCategoryName = tx.categoryId?.let { categoriesById[it]?.name }.orEmpty(),
+                        existingAccountName = accountsById[tx.accountId]?.name.orEmpty(),
+                        incomingAccountName = incomingAccountName
                     )
                 ) {
                     return@filter false
@@ -2038,8 +2049,11 @@ class CaptureOrchestrator(
         rawText: String,
         capturedAtMillis: Long,
         excludeLogId: Long,
-        screenHasExplicitTimestamp: Boolean
+        screenHasExplicitTimestamp: Boolean,
+        categoriesById: Map<Long, CategoryEntity> = emptyMap(),
+        accountsById: Map<Long, AccountEntity> = emptyMap()
     ): HistoricalOrderDetailMatch? {
+        val incomingAccountName = finalDraft.accountId?.let { accountsById[it]?.name }.orEmpty()
         val timestampInfo = extractCandidateTimestamps(
             primaryTimestamp = finalDraft.timestamp,
             rawText = rawText,
@@ -2094,7 +2108,10 @@ class CaptureOrchestrator(
                         allowPlatformShellMerge = true,
                         existingLog = existingLog,
                         incomingRawText = rawText,
-                        incomingSourcePackage = sourcePackage
+                        incomingSourcePackage = sourcePackage,
+                        existingCategoryName = tx.categoryId?.let { categoriesById[it]?.name }.orEmpty(),
+                        existingAccountName = accountsById[tx.accountId]?.name.orEmpty(),
+                        incomingAccountName = incomingAccountName
                     )
                 }
                 .minByOrNull { (tx, anchorTs) -> abs(tx.timestamp - anchorTs) }
@@ -2140,7 +2157,10 @@ class CaptureOrchestrator(
                     existingLog = existingLog,
                     incomingDraft = finalDraft,
                     sourcePackage = sourcePackage,
-                    incomingRawText = rawText
+                    incomingRawText = rawText,
+                    existingCategoryName = tx.categoryId?.let { categoriesById[it]?.name }.orEmpty(),
+                    existingAccountName = accountsById[tx.accountId]?.name.orEmpty(),
+                    incomingAccountName = incomingAccountName
                 )
             }
             .minByOrNull { abs(capturedAtMillis - it.timestamp) }
@@ -2222,8 +2242,10 @@ class CaptureOrchestrator(
         rawText: String,
         capturedAtMillis: Long,
         excludeLogId: Long,
-        categoriesById: Map<Long, CategoryEntity>
+        categoriesById: Map<Long, CategoryEntity>,
+        accountsById: Map<Long, AccountEntity> = emptyMap()
     ): HistoricalBillMatch? {
+        val incomingAccountName = finalDraft.accountId?.let { accountsById[it]?.name }.orEmpty()
         val timestampInfo = extractCandidateTimestamps(
             primaryTimestamp = finalDraft.timestamp,
             rawText = rawText,
@@ -2271,7 +2293,10 @@ class CaptureOrchestrator(
                         allowPlatformShellMerge = true,
                         existingLog = existingLog,
                         incomingRawText = rawText,
-                        incomingSourcePackage = sourcePackage
+                        incomingSourcePackage = sourcePackage,
+                        existingCategoryName = tx.categoryId?.let { categoriesById[it]?.name }.orEmpty(),
+                        existingAccountName = accountsById[tx.accountId]?.name.orEmpty(),
+                        incomingAccountName = incomingAccountName
                     )
                 }
                 .minByOrNull { (tx, anchorTs) -> abs(tx.timestamp - anchorTs) }
@@ -2316,12 +2341,24 @@ class CaptureOrchestrator(
             return null
         }
 
-        val incomingSender = extractRedPacketSender(finalDraft.note, rawText)
+        val isQqPackage = sourcePackage.equals("com.tencent.mobileqq", ignoreCase = true) ||
+            sourcePackage.equals("com.tencent.tim", ignoreCase = true)
+        val incomingSender = extractRedPacketSender(finalDraft.note, rawText).ifBlank {
+            if (isQqPackage &&
+                finalDraft.merchant.isNotBlank() &&
+                !CaptureDeduplicator.isGenericPlatformMerchant(finalDraft.merchant)
+            ) {
+                finalDraft.merchant.trim()
+            } else {
+                ""
+            }
+        }
         val incomingWallet = detectRedPacketWallet(
             finalDraft.merchant,
             sourcePackage,
             finalDraft.note,
-            rawText
+            rawText,
+            incomingAccountName
         )
         if (hasOnlyTimeOfDayHint && incomingSender.isBlank()) {
             return null
@@ -2361,7 +2398,8 @@ class CaptureOrchestrator(
                 tx.merchant,
                 existingLog?.sourcePackage.orEmpty(),
                 tx.note,
-                existingLog?.content.orEmpty()
+                existingLog?.content.orEmpty(),
+                accountsById[tx.accountId]?.name.orEmpty()
             )
             if (incomingWallet.isNotBlank() && existingWallet.isNotBlank() && incomingWallet != existingWallet) {
                 return@firstOrNull false
@@ -2383,13 +2421,18 @@ class CaptureOrchestrator(
                         normExisting.contains(normIncoming) ||
                         normIncoming.contains(normExisting)
                 } else {
-                    isRedPacketTransaction(tx, categoriesById) && (
-                        tx.merchant.contains(incomingSender, ignoreCase = true) ||
+                    val existingMerchantNorm = normalizeMerchantForMatch(tx.merchant)
+                    isRedPacketTransaction(tx, categoriesById, existingLog) && (
+                        (existingMerchantNorm.isNotBlank() &&
+                            !CaptureDeduplicator.isGenericPlatformMerchant(existingMerchantNorm) &&
+                            (existingMerchantNorm == normIncoming ||
+                                existingMerchantNorm.contains(normIncoming) ||
+                                normIncoming.contains(existingMerchantNorm))) ||
                             tx.note.contains(incomingSender, ignoreCase = true)
                         )
                 }
             } else {
-                isRedPacketTransaction(tx, categoriesById)
+                isRedPacketTransaction(tx, categoriesById, existingLog)
             }
         } ?: return null
 
@@ -2478,12 +2521,14 @@ class CaptureOrchestrator(
 
     private fun isRedPacketTransaction(
         tx: TransactionEntity,
-        categoriesById: Map<Long, CategoryEntity>
+        categoriesById: Map<Long, CategoryEntity>,
+        existingLog: RawCaptureLogEntity? = null
     ): Boolean {
         if (tx.merchant.contains("红包", ignoreCase = true)) return true
         if (tx.note.contains("红包", ignoreCase = true)) return true
         val categoryName = tx.categoryId?.let { categoriesById[it]?.name }.orEmpty()
-        return categoryName.contains("红包", ignoreCase = true)
+        if (categoryName.contains("红包", ignoreCase = true)) return true
+        return existingLog?.content?.contains("红包", ignoreCase = true) == true
     }
 
     private suspend fun maybeEnrichPaySuccessTx(
@@ -2637,13 +2682,16 @@ class CaptureOrchestrator(
             ?: ledgers.firstOrNull { !it.archived }?.id
             ?: ledgers.firstOrNull()?.id
             ?: activeLedgerId.takeIf { it > 0 } ?: 1L
+        val incomingIsRedPacket = isRedPacketHintText(draft.merchant, draft.note, draft.categoryName)
         val recent = transactionDao.getRecentConfirmed(ledgerId, draft.timestamp, HISTORY_CATEGORY_SCAN_LIMIT)
             .asSequence()
             .mapNotNull { tx ->
                 if (tx.type != draft.type) return@mapNotNull null
                 val catId = tx.categoryId ?: return@mapNotNull null
                 val cat = categoriesById[catId] ?: return@mapNotNull null
-                if (cat.type != draft.type || cat.name.trim() in FALLBACK_CATEGORY_NAMES) return@mapNotNull null
+                val catName = cat.name.trim()
+                if (cat.type != draft.type || catName in FALLBACK_CATEGORY_NAMES) return@mapNotNull null
+                if (!incomingIsRedPacket && catName.contains("红包")) return@mapNotNull null
                 if (normalizeMerchantForMatch(tx.merchant) != normMerchant) return@mapNotNull null
                 cat
             }
