@@ -563,11 +563,12 @@ private fun MineBrandHeaderCard(
                                 allReady -> semantic.income
                                 else -> semantic.warning
                             },
+                            modifier = Modifier.height(30.dp),
                             fallbackColor = pillBg,
                             onClick = onOpenAutoCapture
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {

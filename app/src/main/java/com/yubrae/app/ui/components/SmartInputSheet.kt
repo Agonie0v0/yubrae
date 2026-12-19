@@ -45,6 +45,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -1254,6 +1255,7 @@ fun SmartInputSheet(
                                     draft = item.draft,
                                     accounts = accounts,
                                     categories = categories,
+                                    baseCurrency = baseCurrency,
                                     onUpdate = { updated ->
                                         textDrafts = textDrafts.map { existing ->
                                             if (existing.uid == item.uid) existing.copy(draft = updated) else existing
@@ -1447,6 +1449,7 @@ fun SmartInputSheet(
                                 draft = draft,
                                 accounts = accounts,
                                 categories = categories,
+                                baseCurrency = baseCurrency,
                                 onUpdate = { imageDraft = it },
                                 onPickCurrency = { currencyPickerTargetUid = -1L },
                                 onRemove = null
@@ -1635,6 +1638,7 @@ private fun DraftEditorCard(
     draft: ParsedBillDraft,
     accounts: List<AccountEntity>,
     categories: List<CategoryEntity>,
+    baseCurrency: String = CurrencyCatalog.DEFAULT_BASE_CURRENCY,
     onUpdate: (ParsedBillDraft) -> Unit,
     onPickCurrency: () -> Unit,
     onRemove: (() -> Unit)?
@@ -1788,17 +1792,21 @@ private fun DraftEditorCard(
                 )
             }
 
-            // 分类 + 账户选择胶囊
-            FlowRow(
+            // 分类 + 账户（或转出 → 转入）单行等宽选择框，与下方「商户 | 备注」对齐
+            Row(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 if (!transfer) {
-                    FilterChip(
+                    val categoryLabel = when {
+                        selectedCategory == null -> "选择分类"
+                        parent != null -> "${parent.name}·${selectedCategory.name}"
+                        else -> selectedCategory.name
+                    }
+                    DraftSelectorField(
+                        label = categoryLabel,
                         selected = selectedCategory != null,
-                        onClick = { showCategoryMenu = true },
-                        colors = kairoFilterChipColors(),
-                        border = kairoFilterChipBorder(selected = selectedCategory != null),
                         leadingIcon = {
                             CartoonCategoryIcon(
                                 iconKey = selectedCategory?.icon ?: "category",
@@ -1806,16 +1814,8 @@ private fun DraftEditorCard(
                                 fallbackColorHex = selectedCategory?.colorHex ?: 0xFF2AA876L
                             )
                         },
-                        trailingIcon = { Icon(Icons.Rounded.ArrowDropDown, null, modifier = Modifier.size(16.dp)) },
-                        label = {
-                            Text(
-                                text = if (selectedCategory == null) "选择分类" else {
-                                    listOfNotNull(parent?.name, selectedCategory.name).joinToString(" · ")
-                                },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        onClick = { showCategoryMenu = true },
+                        modifier = Modifier.weight(1f)
                     )
                     if (showCategoryMenu) {
                         CaptureCategoryPickerDialog(
@@ -1829,20 +1829,52 @@ private fun DraftEditorCard(
                             onDismiss = { showCategoryMenu = false }
                         )
                     }
-                }
-                DraftAccountChip(accounts, selectedAccount, if (transfer) "转出" else "") { account ->
-                    val sameTarget = account.id == draft.toAccountId
-                    onUpdate(draft.copy(
-                        accountId = account.id,
-                        accountHint = account.name,
-                        toAccountId = if (sameTarget) null else draft.toAccountId,
-                        toAccountHint = if (sameTarget) "" else draft.toAccountHint
-                    ))
-                }
-                if (transfer) {
+                    DraftAccountChip(
+                        accounts = accounts,
+                        selected = selectedAccount,
+                        direction = "",
+                        baseCurrency = baseCurrency,
+                        modifier = Modifier.weight(1f)
+                    ) { account ->
+                        val sameTarget = account.id == draft.toAccountId
+                        onUpdate(draft.copy(
+                            accountId = account.id,
+                            accountHint = account.name,
+                            toAccountId = if (sameTarget) null else draft.toAccountId,
+                            toAccountHint = if (sameTarget) "" else draft.toAccountHint
+                        ))
+                    }
+                } else {
+                    DraftAccountChip(
+                        accounts = accounts,
+                        selected = selectedAccount,
+                        direction = "转出",
+                        baseCurrency = baseCurrency,
+                        modifier = Modifier.weight(1f)
+                    ) { account ->
+                        val sameTarget = account.id == draft.toAccountId
+                        onUpdate(draft.copy(
+                            accountId = account.id,
+                            accountHint = account.name,
+                            toAccountId = if (sameTarget) null else draft.toAccountId,
+                            toAccountHint = if (sameTarget) "" else draft.toAccountHint
+                        ))
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp)
+                    )
                     val targets = accounts.filter { it.id != selectedAccount?.id }
                     val selectedTarget = targets.firstOrNull { it.id == draft.toAccountId }
-                    DraftAccountChip(targets, selectedTarget, "转入") { account ->
+                    DraftAccountChip(
+                        accounts = targets,
+                        selected = selectedTarget,
+                        direction = "转入",
+                        baseCurrency = baseCurrency,
+                        modifier = Modifier.weight(1f)
+                    ) { account ->
                         onUpdate(draft.copy(toAccountId = account.id, toAccountHint = account.name))
                     }
                 }
@@ -1884,19 +1916,99 @@ private fun DraftEditorCard(
 }
 
 @Composable
+private fun DraftSelectorField(
+    label: String,
+    selected: Boolean,
+    leadingIcon: @Composable () -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
+) {
+    val shape = RoundedCornerShape(12.dp)
+    val contentAlpha = if (enabled) 1f else 0.45f
+    val labelColor = (if (selected) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }).copy(alpha = contentAlpha)
+    val trailingColor = (if (selected) {
+        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }).copy(alpha = contentAlpha)
+
+    GlassAdaptiveSurface(
+        shape = shape,
+        elevated = selected,
+        tintColor = if (selected) MaterialTheme.colorScheme.primaryContainer else null,
+        fallbackColor = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f)
+        },
+        fallbackBorder = if (selected) {
+            BorderStroke(0.9.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+        } else {
+            kairoFilterChipBorder(enabled = enabled, selected = false)
+        },
+        contentColor = labelColor,
+        onClick = if (enabled) onClick else null,
+        modifier = modifier.height(38.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(
+                modifier = Modifier.size(18.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                leadingIcon()
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = labelColor,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Icon(
+                imageVector = Icons.Rounded.ArrowDropDown,
+                contentDescription = null,
+                tint = trailingColor,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
+}
+
+@Composable
 private fun DraftAccountChip(
     accounts: List<AccountEntity>,
     selected: AccountEntity?,
     direction: String,
+    baseCurrency: String = CurrencyCatalog.DEFAULT_BASE_CURRENCY,
+    modifier: Modifier = Modifier,
     onSelect: (AccountEntity) -> Unit
 ) {
     var showPicker by remember(direction) { mutableStateOf(false) }
-    FilterChip(
+    val label = if (selected == null) {
+        "选择${direction}账户"
+    } else if (selected.currencyCode.equals(baseCurrency, ignoreCase = true)) {
+        selected.name
+    } else {
+        "${selected.name} (${selected.currencyCode})"
+    }
+
+    DraftSelectorField(
+        label = label,
         selected = selected != null,
-        onClick = { showPicker = true },
-        enabled = accounts.isNotEmpty(),
-        colors = kairoFilterChipColors(),
-        border = kairoFilterChipBorder(selected = selected != null),
         leadingIcon = {
             if (selected != null) {
                 CartoonAccountIcon(
@@ -1909,19 +2021,9 @@ private fun DraftAccountChip(
                 Icon(Icons.Rounded.AccountBalanceWallet, null, modifier = Modifier.size(16.dp))
             }
         },
-        trailingIcon = { Icon(Icons.Rounded.ArrowDropDown, null, modifier = Modifier.size(16.dp)) },
-        label = {
-            val label = selected?.let { "${it.name} (${it.currencyCode})" }
-            Text(
-                text = when {
-                    label == null -> "选择${direction}账户"
-                    direction.isEmpty() -> label
-                    else -> "$direction · $label"
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+        onClick = { showPicker = true },
+        enabled = accounts.isNotEmpty(),
+        modifier = modifier
     )
     if (showPicker) {
         CaptureAccountPickerDialog(
