@@ -143,4 +143,46 @@ class KairoAccessibilityEventFastPathTest {
         assertEquals(MoneyAmount.parseToMicros("15.09"), outcome.draft?.origAmountMicros)
         assertFalse(tracker.hasActivePendingCheckout(baseTime + 3_300L))
     }
+
+    @Test
+    fun watchesQqAndTimPackagesAndFiltersNoisyChatWindowsWhileAllowingWalletAndFragmentHosts() {
+        val qqPackages = listOf("com.tencent.mobileqq", "com.tencent.tim")
+        val watchedExact = ScreenBillParser.watchedExactPackages()
+
+        val blockedClasses = listOf(
+            "com.tencent.mobileqq.activity.SplashActivity",
+            "com.tencent.mobileqq.activity.ChatActivity",
+            "com.tencent.qqnt.aio.activity.AIOActivity",
+            "com.qzone.reborn.feedx.activity.QZoneActivity",
+            "com.tencent.mobileqq.guild.mainframe.GuildActivity",
+            "com.tencent.mobileqq.activity.FriendProfileActivity",
+            "com.tencent.mobileqq.search.SearchActivity"
+        )
+        val allowedClasses = listOf(
+            "com.tencent.mobileqq.qwallet.QWalletActivity",
+            "com.tencent.mobileqq.activity.QPublicFragmentActivity",
+            "com.tencent.mobileqq.activity.QPublicTransFragmentActivity",
+            "com.tencent.mobileqq.qwallet.hb.detail.HbDetailActivity",
+            "com.tencent.mobileqq.activity.QQBrowserActivity",
+            "android.app.Dialog",
+            ""
+        )
+
+        for (pkg in qqPackages) {
+            assertTrue("Expected $pkg in watchedExactPackages", pkg in watchedExact)
+            assertTrue("Expected isWatchedPackage=true for $pkg", ScreenBillParser.isWatchedPackage(pkg))
+            for (cls in blockedClasses) {
+                assertTrue(
+                    "Expected blocked window for pkg=$pkg cls=$cls",
+                    ScreenBillParser.isBlockedChatOrFeedWindow(pkg, cls)
+                )
+            }
+            for (cls in allowedClasses) {
+                assertFalse(
+                    "Expected allowed window for pkg=$pkg cls=$cls",
+                    ScreenBillParser.isBlockedChatOrFeedWindow(pkg, cls)
+                )
+            }
+        }
+    }
 }

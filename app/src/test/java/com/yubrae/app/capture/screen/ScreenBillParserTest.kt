@@ -6957,4 +6957,320 @@ class ScreenBillParserTest {
         )
         assertFalse(parser.shouldRecordDiagnosticLog(degradedAlipayChatBubble))
     }
+
+    @Test
+    fun parsesNtqqAndTimRedPacketScreenshotAmountVariantsAccountRoutingAndTimestamps() = runTest {
+        val (fullAliases, fullAccounts, fullCategories) = loadFullSeedCatalog()
+        val capturedAtMillis = LocalDateTime.of(2026, 12, 19, 20, 25, 0)
+            .atZone(testZone)
+            .toInstant()
+            .toEpochMilli()
+        val expectedClaimMillis = LocalDateTime.of(2026, 12, 19, 20, 24, 32)
+            .atZone(testZone)
+            .toInstant()
+            .toEpochMilli()
+
+        val qqWalletAcc = AccountEntity(
+            id = 9501L,
+            name = "QQ钱包",
+            groupType = "WALLET",
+            currencyCode = "CNY",
+            balanceMicros = 0L,
+            archived = false
+        )
+        val qqBalanceAcc = AccountEntity(
+            id = 9502L,
+            name = "QQ余额",
+            groupType = "WALLET",
+            currencyCode = "CNY",
+            balanceMicros = 0L,
+            archived = false
+        )
+        val tenpayAcc = AccountEntity(
+            id = 9503L,
+            name = "财付通",
+            groupType = "WALLET",
+            currencyCode = "CNY",
+            balanceMicros = 0L,
+            archived = false
+        )
+        val qqChangeAcc = AccountEntity(
+            id = 9504L,
+            name = "QQ零钱",
+            groupType = "WALLET",
+            currencyCode = "CNY",
+            balanceMicros = 0L,
+            archived = false
+        )
+
+        // 1. 完整复现真实 NTQQ 红包详情截图（¥ + 0.01 分行与 ¥ 0.01 单行、QPublicFragmentActivity、混合可见 WebView）
+        val splitNodes = listOf(
+            ScreenTextNode("QQ红包", topPx = 40, heightPx = 44, isVisibleToUser = true),
+            ScreenTextNode("红包记录", topPx = 40, heightPx = 44, isVisibleToUser = true),
+            ScreenTextNode("20:25", topPx = 10, heightPx = 28, isVisibleToUser = false),
+            ScreenTextNode("小香猪发送的红包", topPx = 260, heightPx = 48, isVisibleToUser = false),
+            ScreenTextNode("恭喜发财", topPx = 320, heightPx = 36, isVisibleToUser = false),
+            ScreenTextNode("¥", topPx = 420, heightPx = 96, isVisibleToUser = false),
+            ScreenTextNode("0.01", topPx = 420, heightPx = 110, isVisibleToUser = false),
+            ScreenTextNode("收到的红包已存入余额 >", topPx = 560, heightPx = 38, isVisibleToUser = false),
+            ScreenTextNode("1个红包，已领完，共0.01元", topPx = 680, heightPx = 36, isVisibleToUser = false),
+            ScreenTextNode("Agonie", topPx = 760, heightPx = 40, isVisibleToUser = false),
+            ScreenTextNode("20:24:32", topPx = 808, heightPx = 32, isVisibleToUser = false),
+            ScreenTextNode("0.01 元", topPx = 770, heightPx = 40, isVisibleToUser = false)
+        )
+        val ntqqSplitSnapshot = ScreenSnapshot(
+            packageName = "com.tencent.mobileqq",
+            className = "com.tencent.mobileqq.activity.QPublicFragmentActivity",
+            texts = splitNodes.map { it.text },
+            capturedAtMillis = capturedAtMillis,
+            nodes = splitNodes,
+            screenHeightPx = 2400
+        )
+        val ntqqSplitOutcome = parser.parse(ntqqSplitSnapshot, fullAliases, fullAccounts + qqWalletAcc, fullCategories)
+        assertEquals(ScreenPageKind.BILL_DETAIL, ntqqSplitOutcome.pageKind)
+        assertFalse(ntqqSplitOutcome.shouldFallbackToLlm)
+        assertEquals("", ntqqSplitOutcome.ignoredReason)
+        assertTrue(parser.shouldRecordDiagnosticLog(ntqqSplitSnapshot))
+
+        val splitDraft = ntqqSplitOutcome.draft!!
+        assertEquals(TransactionType.INCOME, splitDraft.type)
+        assertEquals(MoneyAmount.parseToMicros("0.01"), splitDraft.origAmountMicros)
+        assertEquals("CNY", splitDraft.origCurrency)
+        assertEquals("QQ红包", splitDraft.merchant)
+        assertEquals("收到红包", splitDraft.categoryName)
+        assertEquals("来自小香猪的红包", splitDraft.note)
+        assertEquals("QQ钱包", splitDraft.accountHint)
+        assertEquals(qqWalletAcc.id, splitDraft.accountId)
+        assertEquals(expectedClaimMillis, splitDraft.timestamp)
+
+        // 单行 ¥ 0.01 + TIM 包名 + 各种金额/标题/存款行/行内领取时间变体
+        val amountVariants = listOf(
+            Triple("com.tencent.tim", "小香猪发送的红包", listOf("¥ 0.01")) to "0.01",
+            Triple("com.tencent.mobileqq", "小香猪发送的口令红包", listOf("¥0.01")) to "0.01",
+            Triple("com.tencent.mobileqq", "小香猪的专属红包", listOf("0.01", "元")) to "0.01",
+            Triple("com.tencent.mobileqq", "小香猪的语音红包", listOf("0.01元")) to "0.01",
+            Triple("com.tencent.mobileqq", "小香猪的拼手气红包", listOf("¥", "0", ".", "0", "1")) to "0.01"
+        )
+        for ((spec, expectedAmt) in amountVariants) {
+            val (pkg, title, amtLines) = spec
+            val snapshot = ScreenSnapshot(
+                packageName = pkg,
+                className = "com.tencent.mobileqq.qwallet.hb.detail.HbDetailActivity",
+                texts = listOf("QQ红包", "红包记录", title, "恭喜发财") + amtLines + listOf(
+                    "收到的红包已存入余额",
+                    "1个红包，已领完，共0.01元",
+                    "Agonie 20:24:32",
+                    "0.01 元"
+                ),
+                capturedAtMillis = capturedAtMillis
+            )
+            val outcome = parser.parse(snapshot, fullAliases, fullAccounts + qqBalanceAcc, fullCategories)
+            assertEquals("Failed for $spec", ScreenPageKind.BILL_DETAIL, outcome.pageKind)
+            val draft = outcome.draft!!
+            assertEquals(TransactionType.INCOME, draft.type)
+            assertEquals(MoneyAmount.parseToMicros(expectedAmt), draft.origAmountMicros)
+            assertEquals("QQ红包", draft.merchant)
+            assertEquals("收到红包", draft.categoryName)
+            assertEquals("来自小香猪的红包", draft.note)
+            assertEquals(qqBalanceAcc.id, draft.accountId)
+            assertEquals(expectedClaimMillis, draft.timestamp)
+        }
+
+        // 2. 账户路由优先级：QQ钱包 > QQ余额 > QQ零钱 > 财付通；无 QQ 账户时安全回退默认账户（不被微信「零钱」别名或干扰昵称劫持）
+        val routingSnapshot = ScreenSnapshot(
+            packageName = "com.tencent.mobileqq",
+            className = "android.app.Dialog",
+            texts = listOf(
+                "QQ红包",
+                "支付宝小助手(6688)发送的红包",
+                "¥ 8.88",
+                "已存入QQ钱包余额"
+            ),
+            capturedAtMillis = capturedAtMillis
+        )
+        assertEquals(
+            qqWalletAcc.id,
+            parser.parse(routingSnapshot, fullAliases, fullAccounts + listOf(tenpayAcc, qqBalanceAcc, qqWalletAcc), fullCategories).draft!!.accountId
+        )
+        assertEquals(
+            qqBalanceAcc.id,
+            parser.parse(routingSnapshot, fullAliases, fullAccounts + listOf(tenpayAcc, qqBalanceAcc), fullCategories).draft!!.accountId
+        )
+        assertEquals(
+            qqChangeAcc.id,
+            parser.parse(routingSnapshot, fullAliases, fullAccounts + listOf(tenpayAcc, qqChangeAcc), fullCategories).draft!!.accountId
+        )
+        assertEquals(
+            tenpayAcc.id,
+            parser.parse(routingSnapshot, fullAliases, fullAccounts + listOf(tenpayAcc), fullCategories).draft!!.accountId
+        )
+        val fallbackDraft = parser.parse(routingSnapshot, fullAliases, fullAccounts, fullCategories).draft!!
+        assertNotNull(fallbackDraft.accountId)
+        assertEquals("QQ钱包", fallbackDraft.accountHint)
+        assertNotEquals("支付宝", fullAccounts.first { it.id == fallbackDraft.accountId }.name)
+    }
+
+    @Test
+    fun guardsQqRedPacketSentExhaustedExpiredUnopenedFormalBillAndDiagnosticSuppression() = runTest {
+        val (fullAliases, fullAccounts, fullCategories) = loadFullSeedCatalog()
+        val capturedAtMillis = LocalDateTime.of(2026, 12, 19, 20, 30, 0)
+            .atZone(testZone)
+            .toInstant()
+            .toEpochMilli()
+
+        // 1. 明确本人发出的 QQ 红包 -> EXPENSE / QQ红包 / 红包礼金
+        val selfSentSnapshot = ScreenSnapshot(
+            packageName = "com.tencent.mobileqq",
+            className = "com.tencent.mobileqq.activity.QPublicTransFragmentActivity",
+            texts = listOf(
+                "QQ红包",
+                "红包记录",
+                "我发送的红包",
+                "恭喜发财",
+                "1个红包，已领完，共20.00元",
+                "小香猪", "20:20:00", "20.00 元"
+            ),
+            capturedAtMillis = capturedAtMillis
+        )
+        val selfSentOutcome = parser.parse(selfSentSnapshot, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.BILL_DETAIL, selfSentOutcome.pageKind)
+        val selfSentDraft = selfSentOutcome.draft!!
+        assertEquals(TransactionType.EXPENSE, selfSentDraft.type)
+        assertEquals(MoneyAmount.parseToMicros("20.00"), selfSentDraft.origAmountMicros)
+        assertEquals("QQ红包", selfSentDraft.merchant)
+        assertEquals("红包礼金", selfSentDraft.categoryName)
+        assertEquals("QQ钱包", selfSentDraft.accountHint)
+
+        // 2. 手慢了 / 红包已被领完 / 已领完 / 已过期 / 他人红包 / 免责退回行 -> 明确 ignoredReason，绝不误记，允许诊断日志
+        val ignoredCases = listOf(
+            "手慢了" to listOf("QQ红包", "小香猪发送的红包", "手慢了，红包派完了", "红包记录"),
+            "他人红包已被领完" to listOf("QQ红包", "小香猪发送的红包", "红包已被领完", "张三", "10.00 元", "红包记录"),
+            "无标题已领完" to listOf("QQ红包", "已领完", "张三", "10.00 元", "红包记录"),
+            "已过期" to listOf("QQ红包", "小香猪发送的红包", "该红包已超过24小时", "已过期", "红包记录"),
+            "他人群红包含汇总" to listOf("QQ红包", "小香猪发送的红包", "5个红包，已领完，共50.00元", "张三", "20.00 元", "手气最佳"),
+            "他人红包退回免责不视作入账" to listOf("QQ红包", "小香猪发送的红包", "未领取的红包，将于24小时后退回余额", "红包记录")
+        )
+        for ((label, texts) in ignoredCases) {
+            val snapshot = ScreenSnapshot(
+                packageName = "com.tencent.mobileqq",
+                className = "com.tencent.mobileqq.activity.QPublicFragmentActivity",
+                texts = texts,
+                capturedAtMillis = capturedAtMillis
+            )
+            val outcome = parser.parse(snapshot, fullAliases, fullAccounts, fullCategories)
+            assertNull("Expected null draft for $label", outcome.draft)
+            assertFalse("Expected no LLM fallback for $label", outcome.shouldFallbackToLlm)
+            assertTrue("Expected non-blank ignoredReason for $label", outcome.ignoredReason.isNotBlank())
+            assertTrue("Expected diagnostic log=true for $label", parser.shouldRecordDiagnosticLog(snapshot, outcome.ignoredReason))
+        }
+
+        // 3. 未拆开弹窗（開/开/拆红包/输入口令/念口令/按住说口令）、发红包准备页（塞钱进红包/塞进红包/发红包+总金额）、红包记录列表页 -> UNKNOWN 且不写诊断日志
+        val blockedCases = listOf(
+            "未拆開" to listOf("QQ红包", "小香猪发送的红包", "恭喜发财", "開"),
+            "未拆开" to listOf("QQ红包", "小香猪发送的红包", "恭喜发财", "开"),
+            "拆红包" to listOf("QQ红包", "小香猪发送的红包", "拆红包", "红包记录"),
+            "输入口令" to listOf("QQ红包", "小香猪发送的口令红包", "输入口令"),
+            "念口令" to listOf("QQ红包", "小香猪发送的语音红包", "念口令"),
+            "按住说口令" to listOf("QQ红包", "小香猪发送的语音红包", "按住说口令"),
+            "塞钱进红包" to listOf("发红包", "总金额", "20.00", "塞钱进红包"),
+            "塞进红包" to listOf("发红包", "单个金额", "20.00", "塞进红包"),
+            "发红包准备页" to listOf("发红包", "拼手气红包", "总金额", "20.00", "红包个数", "1"),
+            "红包记录列表页" to listOf("红包记录", "收到的红包", "发出的红包", "共收到 12.34元", "收到1个红包")
+        )
+        for ((label, texts) in blockedCases) {
+            val snapshot = ScreenSnapshot(
+                packageName = "com.tencent.mobileqq",
+                className = "com.tencent.mobileqq.activity.QPublicFragmentActivity",
+                texts = texts,
+                capturedAtMillis = capturedAtMillis
+            )
+            val outcome = parser.parse(snapshot, fullAliases, fullAccounts, fullCategories)
+            assertEquals("Expected UNKNOWN for $label", ScreenPageKind.UNKNOWN, outcome.pageKind)
+            assertNull("Expected null draft for $label", outcome.draft)
+            assertFalse("Expected no LLM fallback for $label", outcome.shouldFallbackToLlm)
+            assertFalse("Expected diagnostic log=false for $label", parser.shouldRecordDiagnosticLog(snapshot, outcome.ignoredReason))
+        }
+
+        // 4. 正式 QQ 钱包账单详情页（交易单号 / 账单详情 / 收款方式）让渡给正式账单解析器
+        val formalQqWalletBill = ScreenSnapshot(
+            packageName = "com.tencent.mobileqq",
+            className = "com.tencent.mobileqq.activity.QPublicFragmentActivity",
+            texts = listOf(
+                "账单详情",
+                "QQ红包",
+                "+0.01",
+                "交易成功",
+                "交易时间", "2026-12-19 20:24:32",
+                "收款方式", "QQ钱包",
+                "交易单号", "4200001234567890"
+            ),
+            capturedAtMillis = capturedAtMillis
+        )
+        val formalOutcome = parser.parse(formalQqWalletBill, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.BILL_DETAIL, formalOutcome.pageKind)
+        assertEquals("4200001234567890", formalOutcome.orderNo)
+        assertEquals("ORDER:4200001234567890", formalOutcome.dedupFingerprint)
+        assertEquals(TransactionType.INCOME, formalOutcome.draft!!.type)
+        assertEquals(MoneyAmount.parseToMicros("0.01"), formalOutcome.draft!!.origAmountMicros)
+        assertEquals("QQ红包", formalOutcome.draft!!.merchant)
+        assertEquals("收到红包", formalOutcome.draft!!.categoryName)
+
+        // 5. 诊断日志强线索（收到的红包已存入余额 / 已存入QQ钱包）生效，聊天窗口 / 主 Tab / 聊天多气泡严守拦截
+        assertTrue(
+            parser.shouldRecordDiagnosticLog(
+                ScreenSnapshot(
+                    packageName = "com.tencent.mobileqq",
+                    className = "com.tencent.mobileqq.activity.QPublicFragmentActivity",
+                    texts = listOf("QQ红包", "收到的红包已存入余额")
+                )
+            )
+        )
+        assertTrue(
+            parser.shouldRecordDiagnosticLog(
+                ScreenSnapshot(
+                    packageName = "com.tencent.tim",
+                    className = "com.tencent.mobileqq.activity.QPublicFragmentActivity",
+                    texts = listOf("已存入QQ钱包")
+                )
+            )
+        )
+
+        val blockedChatSnapshots = listOf(
+            ScreenSnapshot(
+                packageName = "com.tencent.mobileqq",
+                className = "com.tencent.mobileqq.activity.ChatActivity",
+                texts = listOf("小香猪", "QQ红包", "收到的红包已存入余额")
+            ),
+            ScreenSnapshot(
+                packageName = "com.tencent.mobileqq",
+                className = "com.tencent.qqnt.aio.activity.AIOActivity",
+                texts = listOf("小香猪", "QQ红包", "收到的红包已存入余额")
+            ),
+            ScreenSnapshot(
+                packageName = "com.tencent.mobileqq",
+                className = "",
+                texts = listOf("小香猪", "按住说话", "QQ红包", "收到的红包已存入余额")
+            ),
+            ScreenSnapshot(
+                packageName = "com.tencent.mobileqq",
+                className = "",
+                texts = listOf("小香猪", "QQ红包", "恭喜发财", "领取红包")
+            ),
+            ScreenSnapshot(
+                packageName = "com.tencent.mobileqq",
+                className = "",
+                texts = listOf("消息", "联系人", "动态", "QQ红包", "红包记录")
+            )
+        )
+        for (chatSnap in blockedChatSnapshots) {
+            assertFalse(
+                "Expected diagnostic log=false for chat snapshot cls=${chatSnap.className} texts=${chatSnap.texts}",
+                parser.shouldRecordDiagnosticLog(chatSnap)
+            )
+            assertEquals(
+                ScreenPageKind.UNKNOWN,
+                parser.parse(chatSnap, fullAliases, fullAccounts, fullCategories).pageKind
+            )
+        }
+    }
 }
