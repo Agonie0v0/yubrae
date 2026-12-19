@@ -871,6 +871,8 @@ class CaptureOrchestrator(
                     val redPacketLabel = when {
                         sourcePackage.equals("com.eg.android.AlipayGphone", ignoreCase = true) -> "历史支付宝红包"
                         sourcePackage.equals("com.tencent.mm", ignoreCase = true) -> "历史微信红包"
+                        sourcePackage.equals("com.tencent.mobileqq", ignoreCase = true) ||
+                            sourcePackage.equals("com.tencent.tim", ignoreCase = true) -> "历史QQ红包"
                         else -> "历史红包"
                     }
                     val dedupMsg = if (historicalMatch.matchedByTimelessRedPacket) {
@@ -1830,6 +1832,8 @@ class CaptureOrchestrator(
         val appLabel = when {
             pkgLower == "com.tencent.mm" -> "微信"
             pkgLower == "com.eg.android.alipaygphone" -> "支付宝"
+            pkgLower == "com.tencent.mobileqq" -> "QQ"
+            pkgLower == "com.tencent.tim" -> "TIM"
             pkgLower == "com.unionpay" -> "云闪付"
             pkgLower == "com.xunmeng.pinduoduo" -> "拼多多"
             pkgLower == "com.taobao.taobao" -> "淘宝"
@@ -2282,10 +2286,12 @@ class CaptureOrchestrator(
             }
         }
 
-        // d) 无明确日期线索的历史微信/支付宝红包防重匹配（覆盖无时间回退与仅含 HH:mm(:ss) 领取时间的历史红包）
+        // d) 无明确日期线索的历史微信/支付宝/QQ红包防重匹配（覆盖无时间回退与仅含 HH:mm(:ss) 领取时间的历史红包）
         val isWalletRedPacket = (
             sourcePackage.equals("com.tencent.mm", ignoreCase = true) ||
-                sourcePackage.equals("com.eg.android.AlipayGphone", ignoreCase = true)
+                sourcePackage.equals("com.eg.android.AlipayGphone", ignoreCase = true) ||
+                sourcePackage.equals("com.tencent.mobileqq", ignoreCase = true) ||
+                sourcePackage.equals("com.tencent.tim", ignoreCase = true)
             ) && (
                 finalDraft.merchant.contains("红包") ||
                     finalDraft.categoryName.contains("红包") ||
@@ -2311,7 +2317,12 @@ class CaptureOrchestrator(
         }
 
         val incomingSender = extractRedPacketSender(finalDraft.note, rawText)
-        val incomingWallet = detectRedPacketWallet(finalDraft.merchant, sourcePackage)
+        val incomingWallet = detectRedPacketWallet(
+            finalDraft.merchant,
+            sourcePackage,
+            finalDraft.note,
+            rawText
+        )
         if (hasOnlyTimeOfDayHint && incomingSender.isBlank()) {
             return null
         }
@@ -2346,7 +2357,12 @@ class CaptureOrchestrator(
             if (deduplicator.hasConflictingOrderNo(tx, existingLog, finalDraft, sourcePackage)) {
                 return@firstOrNull false
             }
-            val existingWallet = detectRedPacketWallet(tx.merchant, existingLog?.sourcePackage.orEmpty())
+            val existingWallet = detectRedPacketWallet(
+                tx.merchant,
+                existingLog?.sourcePackage.orEmpty(),
+                tx.note,
+                existingLog?.content.orEmpty()
+            )
             if (incomingWallet.isNotBlank() && existingWallet.isNotBlank() && incomingWallet != existingWallet) {
                 return@firstOrNull false
             }
@@ -2899,7 +2915,7 @@ class CaptureOrchestrator(
         private val CARD_LAST4_NOTE_REGEX = Regex("(?:尾号|末四位|[(（])\\s*\\d{4}")
 
         private val GENERIC_MERCHANT_MEMORY_EXCLUSIONS = setOf(
-            "微信支付", "微信红包", "微信转账", "支付宝", "支付宝红包", "财付通", "银联", "云闪付",
+            "微信支付", "微信红包", "微信转账", "支付宝", "支付宝红包", "qq红包", "qq钱包", "财付通", "银联", "云闪付",
             "网上消费", "银联消费", "快捷支付", "消费", "刷卡消费", "扫码付款", "二维码收款",
             "淘宝", "淘宝网", "淘宝闪购", "天猫", "京东", "京东商城", "拼多多", "美团", "美团外卖", "饿了么", "抖音", "抖音商城",
             "拼多多平台商户", "淘宝平台商户", "天猫平台商户", "京东平台商户", "美团平台商户",

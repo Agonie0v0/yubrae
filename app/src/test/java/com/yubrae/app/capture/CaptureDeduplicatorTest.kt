@@ -2313,4 +2313,288 @@ class CaptureDeduplicatorTest {
             )
         )
     }
+
+    @Test
+    fun extractsQqRedPacketSendersFiltersQqUiNoiseAndDetectsQqGroupSummaryBoundaries() {
+        // 1. QQ 红包发送者提取（「发送的红包」必须提取小香猪而非小香猪发送，并覆盖多种 QQ 红包类型）
+        assertEquals("小香猪", extractRedPacketSender("小香猪发送的红包"))
+        assertEquals("小香猪", extractRedPacketSender("小香猪发送的口令红包"))
+        assertEquals("小香猪", extractRedPacketSender("小香猪发送的专属红包"))
+        assertEquals("小香猪", extractRedPacketSender("小香猪发送的拼手气红包"))
+        assertEquals("小香猪", extractRedPacketSender("小香猪发送的语音红包"))
+        assertEquals("小香猪", extractRedPacketSender("小香猪发送的QQ红包"))
+        assertEquals("小香猪", extractRedPacketSender("小香猪的QQ红包"))
+        assertEquals("小香猪", extractRedPacketSender("小香猪的qq红包"))
+        assertEquals("小香猪", extractRedPacketSender("来自小香猪的红包"))
+        assertEquals("小香猪", extractRedPacketSender("来自小香猪发送的红包"))
+        assertEquals("小香猪", extractRedPacketSender("来自小香猪的QQ红包"))
+        assertEquals("小香猪", extractRedPacketSender("来自小香猪的语音红包"))
+
+        val ntqqScreenshotText = """
+            QQ红包
+            红包记录
+            小香猪发送的红包
+            恭喜发财
+            ¥
+            0.01
+            收到的红包已存入余额 >
+            1个红包，已领完，共0.01元
+            Agonie
+            20:24:32
+            0.01 元
+        """.trimIndent()
+        assertEquals("小香猪", extractRedPacketSender(ntqqScreenshotText))
+
+        // 2. QQ 泛词与界面提示词绝不误提取为发送者
+        for (noise in listOf(
+            "发送的红包",
+            "QQ红包",
+            "qq红包",
+            "QQ的红包",
+            "qq的红包",
+            "专属的红包",
+            "拼手气的红包",
+            "语音的红包",
+            "我发送的红包",
+            "收到的红包已存入余额 >",
+            "红包记录"
+        )) {
+            assertEquals("Expected blank sender for '$noise'", "", extractRedPacketSender(noise))
+        }
+
+        // 3. QQ 红包 UI 噪声与汇总行过滤
+        for (uiWord in listOf(
+            "QQ红包",
+            "qq红包",
+            "红包记录",
+            "收到的红包已存入余额",
+            "收到的红包已存入余额 >",
+            "已存入QQ钱包",
+            "已存入QQ钱包余额",
+            "收到的红包已存入QQ钱包",
+            "1个红包，已领完，共0.01元"
+        )) {
+            assertFalse("Expected QQ UI noise '$uiWord' to be filtered", isValidGroupRedPacketClaimerName(uiWord))
+        }
+        assertTrue(isValidGroupRedPacketClaimerName("Agonie"))
+        assertTrue(isValidGroupRedPacketClaimerName("小香猪"))
+
+        // 4. 跨钱包识别：QQ / TIM / QQ红包 / QQ钱包 / 收到的红包已存入余额 -> "QQ"，且不因昵称含 QQ 误伤微信/支付宝
+        assertEquals("QQ", detectRedPacketWallet("QQ红包", "com.tencent.mobileqq"))
+        assertEquals("QQ", detectRedPacketWallet("QQ红包", "com.tencent.tim"))
+        assertEquals("QQ", detectRedPacketWallet("QQ红包", ""))
+        assertEquals("QQ", detectRedPacketWallet("红包", "", "收到的红包已存入余额 >"))
+        assertEquals("QQ", detectRedPacketWallet("红包", "", "已存入QQ钱包"))
+        assertEquals("WECHAT", detectRedPacketWallet("微信红包", "com.tencent.mm", "来自QQ糖的红包"))
+        assertEquals("ALIPAY", detectRedPacketWallet("支付宝红包", "com.eg.android.AlipayGphone"))
+
+        // 5. QQ「N个红包，已领完，共X元」摘要边界与冲突检测
+        assertFalse(hasConflictingGroupRedPacketDetail(ntqqScreenshotText, "$ntqqScreenshotText\n查看红包记录"))
+
+        val qqGroupA = """
+            QQ红包
+            小香猪发送的红包
+            0.20 元
+            收到的红包已存入余额 >
+            5个红包，已领完，共1.00元
+            Agonie
+            20:24:32
+            0.50 元
+            小橘
+            20:24:33
+            0.50 元
+        """.trimIndent()
+        val qqGroupDifferentCount = qqGroupA.replace("5个红包，已领完，共1.00元", "10个红包，已领完，共1.00元")
+        assertTrue(hasConflictingGroupRedPacketDetail(qqGroupA, qqGroupDifferentCount))
+
+        val qqGroupDifferentClaimers = """
+            QQ红包
+            小香猪发送的红包
+            0.20 元
+            收到的红包已存入余额 >
+            5个红包，已领完，共1.00元
+            张三
+            20:24:32
+            0.40 元
+            李四
+            20:24:33
+            0.60 元
+        """.trimIndent()
+        assertTrue(hasConflictingGroupRedPacketDetail(qqGroupA, qqGroupDifferentClaimers))
+    }
+
+    @Test
+    fun deduplicatesReopenedQqAndTimRedPacketsWhileIsolatingWeChatAlipayAndDistinctSenders() = runTest {
+        DefaultSeedData.ensurePresetCategories(categoryDao)
+        val qqWalletId = accountDao.insert(
+            AccountEntity(name = "QQ钱包", groupType = AccountGroup.WALLET, currencyCode = "CNY")
+        )
+        val categoriesById = categoryDao.getAll().associateBy { it.id }
+        val accountsById = accountDao.getAll().associateBy { it.id }
+        val wechatWallet = accountDao.getByName("微信零钱")!!
+        val alipayWallet = accountDao.getByName("支付宝")!!
+        val receivedRpCat = categoryDao.findByNameAndType("收到红包", TransactionType.INCOME)!!
+        val deduplicator = CaptureDeduplicator()
+        val baseTime = 1_734_611_072_000L
+        val amount001 = MoneyAmount.parseToMicros("0.01")!!
+        val amount002 = MoneyAmount.parseToMicros("0.02")!!
+
+        val qqTx = TransactionEntity(
+            id = 960L,
+            type = TransactionType.INCOME,
+            timestamp = baseTime,
+            origAmountMicros = amount001,
+            origCurrency = "CNY",
+            accountId = qqWalletId,
+            accountAmountMicros = amount001,
+            accountCurrency = "CNY",
+            categoryId = receivedRpCat.id,
+            merchant = "QQ红包",
+            note = "来自小香猪的红包",
+            sourceType = CaptureChannel.SCREEN,
+            status = TransactionStatus.CONFIRMED
+        )
+        val qqLog = RawCaptureLogEntity(
+            id = 960L,
+            channel = CaptureChannel.SCREEN,
+            sourcePackage = "com.tencent.mobileqq",
+            title = "QQ账单详情页",
+            content = "QQ红包\n红包记录\n小香猪发送的红包\n恭喜发财\n¥\n0.01\n收到的红包已存入余额 >\n1个红包，已领完，共0.01元\nAgonie\n20:24:32\n0.01 元",
+            capturedAt = baseTime,
+            parseStatus = ParseStatus.MATCHED_LOCAL,
+            parserUsed = "SCREEN_BILL_DETAIL",
+            linkedTransactionId = qqTx.id
+        )
+
+        // 1. 同包名手机QQ重开红包详情（页面文本微调 + 补全正式账单单号，且 accountHint="QQ钱包" 不得污染成「尾号QQ钱包」）-> PAYMENT_WALLET_PACKAGES 生效并融合
+        val qqOrderNo = "QQ202612192024320001"
+        val qqReopenDraft = ParsedBillDraft(
+            type = TransactionType.INCOME,
+            origAmountMicros = amount001,
+            origCurrency = "CNY",
+            accountId = qqWalletId,
+            accountHint = "QQ钱包",
+            categoryId = receivedRpCat.id,
+            categoryName = receivedRpCat.name,
+            merchant = "QQ红包",
+            note = "来自小香猪的红包 · 单号:$qqOrderNo",
+            timestamp = baseTime + 15_000L,
+            parserUsed = "SCREEN_BILL_DETAIL",
+            externalOrderNo = qqOrderNo
+        )
+        val qqReopenMatch = deduplicator.findMatchAndMerge(
+            incomingDraft = qqReopenDraft,
+            incomingChannel = CaptureChannel.SCREEN,
+            incomingSourcePackage = "com.tencent.mobileqq",
+            incomingRawText = "QQ账单详情页\nQQ红包\n小香猪发送的红包\n¥ 0.01\n收到的红包已存入余额",
+            recentTransactions = listOf(qqTx),
+            recentLogsByTxId = mapOf(qqTx.id to qqLog),
+            accountsById = accountsById,
+            categoriesById = categoriesById,
+            customWindowMillis = 180_000L,
+            allowPlatformShellMerge = true
+        )
+        assertNotNull(qqReopenMatch)
+        assertEquals(qqTx.id, qqReopenMatch!!.existingTransaction.id)
+        assertEquals("QQ红包", qqReopenMatch.mergedRequest.merchant)
+        assertTrue(qqReopenMatch.mergedRequest.note.contains("来自小香猪的红包"))
+        assertTrue(qqReopenMatch.mergedRequest.note.contains(qqOrderNo))
+        assertFalse("Named accountHint must not be appended as 尾号: ${qqReopenMatch.mergedRequest.note}", qqReopenMatch.mergedRequest.note.contains("尾号"))
+
+        // 2. 同包名 TIM 重开红包详情（accountHint="QQ钱包"，无单号）-> 同样命中去重融合且备注保持干净
+        val timLog = qqLog.copy(id = 961L, sourcePackage = "com.tencent.tim", title = "TIM账单详情页")
+        val timReopenMatch = deduplicator.findMatchAndMerge(
+            incomingDraft = qqReopenDraft.copy(externalOrderNo = "", note = "来自小香猪的红包"),
+            incomingChannel = CaptureChannel.SCREEN,
+            incomingSourcePackage = "com.tencent.tim",
+            incomingRawText = "TIM账单详情页\nQQ红包\n小香猪发送的红包\n¥ 0.01\n收到的红包已存入余额 >",
+            recentTransactions = listOf(qqTx),
+            recentLogsByTxId = mapOf(qqTx.id to timLog),
+            accountsById = accountsById,
+            categoriesById = categoriesById,
+            customWindowMillis = 180_000L,
+            allowPlatformShellMerge = true
+        )
+        assertNotNull(timReopenMatch)
+        assertEquals(qqTx.id, timReopenMatch!!.existingTransaction.id)
+        assertEquals("来自小香猪的红包", timReopenMatch.mergedRequest.note)
+        assertFalse(timReopenMatch.mergedRequest.note.contains("尾号"))
+
+        // 3. 跨钱包隔离：微信红包 / 支付宝红包（同发送者、同金额、同分钟）绝不与 QQ 红包误合并
+        val wechatDraft = ParsedBillDraft(
+            type = TransactionType.INCOME,
+            origAmountMicros = amount001,
+            origCurrency = "CNY",
+            accountId = wechatWallet.id,
+            categoryId = receivedRpCat.id,
+            categoryName = receivedRpCat.name,
+            merchant = "微信红包",
+            note = "来自小香猪的红包",
+            timestamp = baseTime + 10_000L,
+            parserUsed = "SCREEN_BILL_DETAIL"
+        )
+        assertNull(
+            deduplicator.findMatchAndMerge(
+                incomingDraft = wechatDraft,
+                incomingChannel = CaptureChannel.SCREEN,
+                incomingSourcePackage = "com.tencent.mm",
+                incomingRawText = "微信账单详情页\n小香猪的红包\n0.01元\n已存入零钱",
+                recentTransactions = listOf(qqTx),
+                recentLogsByTxId = mapOf(qqTx.id to qqLog),
+                accountsById = accountsById,
+                categoriesById = categoriesById,
+                customWindowMillis = 180_000L,
+                allowPlatformShellMerge = true
+            )
+        )
+
+        val alipayDraft = wechatDraft.copy(
+            accountId = alipayWallet.id,
+            merchant = "支付宝红包"
+        )
+        assertNull(
+            deduplicator.findMatchAndMerge(
+                incomingDraft = alipayDraft,
+                incomingChannel = CaptureChannel.SCREEN,
+                incomingSourcePackage = "com.eg.android.AlipayGphone",
+                incomingRawText = "支付宝账单详情页\n小香猪发的红包\n0.01元\n领取成功，已存入余额",
+                recentTransactions = listOf(qqTx),
+                recentLogsByTxId = mapOf(qqTx.id to qqLog),
+                accountsById = accountsById,
+                categoriesById = categoriesById,
+                customWindowMillis = 180_000L,
+                allowPlatformShellMerge = true
+            )
+        )
+
+        // 4. 不同发送者（大橘猫 vs 小香猪）与不同金额（0.02 vs 0.01）绝不误合并
+        assertNull(
+            deduplicator.findMatchAndMerge(
+                incomingDraft = qqReopenDraft.copy(externalOrderNo = "", note = "来自大橘猫的红包"),
+                incomingChannel = CaptureChannel.SCREEN,
+                incomingSourcePackage = "com.tencent.mobileqq",
+                incomingRawText = "QQ账单详情页\n大橘猫发送的红包\n¥ 0.01\n收到的红包已存入余额 >",
+                recentTransactions = listOf(qqTx),
+                recentLogsByTxId = mapOf(qqTx.id to qqLog),
+                accountsById = accountsById,
+                categoriesById = categoriesById,
+                customWindowMillis = 180_000L,
+                allowPlatformShellMerge = true
+            )
+        )
+        assertNull(
+            deduplicator.findMatchAndMerge(
+                incomingDraft = qqReopenDraft.copy(externalOrderNo = "", origAmountMicros = amount002, note = "来自小香猪的红包"),
+                incomingChannel = CaptureChannel.SCREEN,
+                incomingSourcePackage = "com.tencent.mobileqq",
+                incomingRawText = "QQ账单详情页\n小香猪发送的红包\n¥ 0.02\n收到的红包已存入余额 >",
+                recentTransactions = listOf(qqTx),
+                recentLogsByTxId = mapOf(qqTx.id to qqLog),
+                accountsById = accountsById,
+                categoriesById = categoriesById,
+                customWindowMillis = 180_000L,
+                allowPlatformShellMerge = true
+            )
+        )
+    }
 }

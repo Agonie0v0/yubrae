@@ -3243,4 +3243,380 @@ class CaptureOrchestratorPaySuccessTest {
         assertEquals(6, transactionDao.getAll().size)
         assertEquals(6, promptTriggerCount)
     }
+
+    @Test
+    fun deduplicatesReopenedAndHistoricalQqAndTimRedPacketsAcrossBareTimeDatelessTodayAndLogTitles() = runTest {
+        val testZone = ZoneId.of("Asia/Shanghai")
+        val orchestrator = buildOrchestrator(zoneId = testZone)
+        val qqWalletId = accountDao.insert(
+            AccountEntity(name = "QQ钱包", groupType = AccountGroup.WALLET, currencyCode = "CNY")
+        )
+        val receivedRpCat = categoryDao.findByNameAndType("收到红包", TransactionType.INCOME)!!
+        val amount001 = MoneyAmount.parseToMicros("0.01")!!
+        val amount520 = MoneyAmount.parseToMicros("5.20")!!
+
+        val claimTime = LocalDateTime.of(2026, 12, 19, 20, 24, 32)
+            .atZone(testZone).toInstant().toEpochMilli()
+
+        // 1. 首次捕获真实 NTQQ 红包详情截图（「小香猪发送的红包」/ ¥ 0.01 / 20:24:32）-> 落账且日志标题为「QQ账单详情页」
+        val ntqqTexts = listOf(
+            "QQ红包",
+            "红包记录",
+            "小香猪发送的红包",
+            "恭喜发财",
+            "¥",
+            "0.01",
+            "收到的红包已存入余额 >",
+            "1个红包，已领完，共0.01元",
+            "Agonie",
+            "20:24:32",
+            "0.01 元"
+        )
+        val ntqqSnap = ScreenSnapshot(
+            packageName = "com.tencent.mobileqq",
+            className = "com.tencent.mobileqq.activity.QPublicFragmentActivity",
+            texts = ntqqTexts,
+            capturedAtMillis = claimTime + 4_000L
+        )
+        val ntqqOutcome = ScreenParseOutcome(
+            pageKind = ScreenPageKind.BILL_DETAIL,
+            draft = ParsedBillDraft(
+                type = TransactionType.INCOME,
+                origAmountMicros = amount001,
+                origCurrency = "CNY",
+                accountId = qqWalletId,
+                accountHint = "QQ钱包",
+                categoryId = receivedRpCat.id,
+                categoryName = receivedRpCat.name,
+                merchant = "QQ红包",
+                note = "来自小香猪的红包",
+                timestamp = claimTime,
+                parserUsed = "SCREEN_BILL_DETAIL"
+            ),
+            summaryText = ntqqTexts.joinToString("\n")
+        )
+        val r1 = orchestrator.handleScreenCapture(ntqqSnap, ntqqOutcome)
+        assertEquals(ParseStatus.MATCHED_LOCAL, r1.status)
+        assertFalse(r1.mergedIntoExisting)
+        assertNotNull(r1.transactionId)
+        assertEquals("QQ账单详情页", rawLogDao.getById(r1.logId)!!.title)
+        assertEquals(1, transactionDao.getAll().size)
+        assertEquals(1, promptTriggerCount)
+
+        // 2. 10 秒后微滑动再次触发（文本略有变化）-> 同包名去重合并，不重复弹窗
+        val scrolledTexts = ntqqTexts + "查看红包记录"
+        val r2 = orchestrator.handleScreenCapture(
+            ntqqSnap.copy(texts = scrolledTexts, capturedAtMillis = claimTime + 14_000L),
+            ntqqOutcome.copy(summaryText = scrolledTexts.joinToString("\n"))
+        )
+        assertEquals(ParseStatus.MERGED_DEDUP, r2.status)
+        assertTrue(r2.mergedIntoExisting)
+        assertEquals(r1.transactionId, r2.transactionId)
+        assertEquals(1, transactionDao.getAll().size)
+        assertEquals(1, promptTriggerCount)
+        assertEquals("来自小香猪的红包", transactionDao.getById(r1.transactionId!!)!!.note)
+        assertFalse(transactionDao.getById(r1.transactionId!!)!!.note.contains("尾号"))
+
+        // 3. 当天 2 小时后重开同一 QQ 红包（仍显示裸时间「20:24:32」）-> 防重
+        val laterSameDay = LocalDateTime.of(2026, 12, 19, 22, 30, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val r3 = orchestrator.handleScreenCapture(
+            ntqqSnap.copy(capturedAtMillis = laterSameDay),
+            ntqqOutcome
+        )
+        assertEquals(ParseStatus.MERGED_DEDUP, r3.status)
+        assertTrue(r3.mergedIntoExisting)
+        assertEquals(r1.transactionId, r3.transactionId)
+        assertEquals(1, transactionDao.getAll().size)
+        assertEquals(1, promptTriggerCount)
+        assertEquals("来自小香猪的红包", transactionDao.getById(r1.transactionId!!)!!.note)
+
+        // 4. 5 天后重开该历史 QQ 红包，仅含裸时间「20:24:32」（无日期）-> 30 天回溯按同发送者 + 同本地时间防重且保留原时间戳
+        val fiveDaysLater10Am = LocalDateTime.of(2026, 12, 24, 10, 0, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val mappedYesterday202432 = LocalDateTime.of(2026, 12, 23, 20, 24, 32)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val r4 = orchestrator.handleScreenCapture(
+            ntqqSnap.copy(capturedAtMillis = fiveDaysLater10Am),
+            ntqqOutcome.copy(draft = ntqqOutcome.draft!!.copy(timestamp = mappedYesterday202432))
+        )
+        assertEquals(ParseStatus.MERGED_DEDUP, r4.status)
+        assertTrue(r4.mergedIntoExisting)
+        assertEquals(r1.transactionId, r4.transactionId)
+        assertEquals(1, transactionDao.getAll().size)
+        assertEquals(1, promptTriggerCount)
+        assertEquals(claimTime, transactionDao.getById(r1.transactionId!!)!!.timestamp)
+        assertEquals("来自小香猪的红包", transactionDao.getById(r1.transactionId!!)!!.note)
+
+        // 5. 6 天后重开该历史 QQ 红包，首屏无时间行（无日期）-> 历史 QQ 红包 30 天防重且保留原时间戳
+        val sixDaysLater14Pm = LocalDateTime.of(2026, 12, 25, 14, 0, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val datelessTexts = listOf(
+            "QQ红包",
+            "红包记录",
+            "小香猪发送的红包",
+            "恭喜发财",
+            "¥ 0.01",
+            "收到的红包已存入余额 >"
+        )
+        val r5 = orchestrator.handleScreenCapture(
+            ntqqSnap.copy(texts = datelessTexts, capturedAtMillis = sixDaysLater14Pm),
+            ntqqOutcome.copy(
+                draft = ntqqOutcome.draft!!.copy(timestamp = sixDaysLater14Pm),
+                summaryText = datelessTexts.joinToString("\n")
+            )
+        )
+        assertEquals(ParseStatus.MERGED_DEDUP, r5.status)
+        assertTrue(r5.mergedIntoExisting)
+        assertEquals(r1.transactionId, r5.transactionId)
+        assertEquals(1, transactionDao.getAll().size)
+        assertEquals(1, promptTriggerCount)
+        assertEquals(claimTime, transactionDao.getById(r1.transactionId!!)!!.timestamp)
+        assertEquals("来自小香猪的红包", transactionDao.getById(r1.transactionId!!)!!.note)
+        assertFalse(transactionDao.getById(r1.transactionId!!)!!.note.contains("尾号"))
+
+        // 6. TIM (`com.tencent.tim`) 红包详情（「今天 15:10:00」）：首次落账标题为「TIM账单详情页」，当天重开与 4 天后无日期重开均防重
+        val timClaimTime = LocalDateTime.of(2026, 12, 25, 15, 10, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val timTexts = listOf(
+            "QQ红包",
+            "大橘猫发送的红包",
+            "¥ 5.20",
+            "收到的红包已存入余额 >",
+            "1个红包，已领完，共5.20元",
+            "Agonie",
+            "今天 15:10:00",
+            "5.20 元"
+        )
+        val timSnap = ScreenSnapshot(
+            packageName = "com.tencent.tim",
+            className = "com.tencent.mobileqq.activity.QPublicFragmentActivity",
+            texts = timTexts,
+            capturedAtMillis = timClaimTime + 5_000L
+        )
+        val timOutcome = ScreenParseOutcome(
+            pageKind = ScreenPageKind.BILL_DETAIL,
+            draft = ParsedBillDraft(
+                type = TransactionType.INCOME,
+                origAmountMicros = amount520,
+                origCurrency = "CNY",
+                accountId = qqWalletId,
+                accountHint = "QQ钱包",
+                categoryId = receivedRpCat.id,
+                categoryName = receivedRpCat.name,
+                merchant = "QQ红包",
+                note = "来自大橘猫的红包",
+                timestamp = timClaimTime,
+                parserUsed = "SCREEN_BILL_DETAIL"
+            ),
+            summaryText = timTexts.joinToString("\n")
+        )
+        val rTim1 = orchestrator.handleScreenCapture(timSnap, timOutcome)
+        assertEquals(ParseStatus.MATCHED_LOCAL, rTim1.status)
+        assertFalse(rTim1.mergedIntoExisting)
+        assertEquals("TIM账单详情页", rawLogDao.getById(rTim1.logId)!!.title)
+        assertEquals(2, transactionDao.getAll().size)
+        assertEquals(2, promptTriggerCount)
+
+        // 当天 2 小时后重开 TIM 红包（「今天 15:10:00」）-> 防重
+        val timReopenToday = timClaimTime + 2L * 3_600_000L
+        val rTim2 = orchestrator.handleScreenCapture(
+            timSnap.copy(capturedAtMillis = timReopenToday),
+            timOutcome
+        )
+        assertEquals(ParseStatus.MERGED_DEDUP, rTim2.status)
+        assertTrue(rTim2.mergedIntoExisting)
+        assertEquals(rTim1.transactionId, rTim2.transactionId)
+
+        // 4 天后无日期重开 TIM 红包 -> 防重并保留原时间戳
+        val timFourDaysLater = timClaimTime + 4L * 86_400_000L
+        val timDatelessTexts = listOf("QQ红包", "大橘猫发送的红包", "¥ 5.20", "收到的红包已存入余额 >")
+        val rTim3 = orchestrator.handleScreenCapture(
+            timSnap.copy(texts = timDatelessTexts, capturedAtMillis = timFourDaysLater),
+            timOutcome.copy(
+                draft = timOutcome.draft!!.copy(timestamp = timFourDaysLater),
+                summaryText = timDatelessTexts.joinToString("\n")
+            )
+        )
+        assertEquals(ParseStatus.MERGED_DEDUP, rTim3.status)
+        assertTrue(rTim3.mergedIntoExisting)
+        assertEquals(rTim1.transactionId, rTim3.transactionId)
+        assertEquals(timClaimTime, transactionDao.getById(rTim1.transactionId!!)!!.timestamp)
+        assertEquals("来自大橘猫的红包", transactionDao.getById(rTim1.transactionId!!)!!.note)
+        assertFalse(transactionDao.getById(rTim1.transactionId!!)!!.note.contains("尾号"))
+        assertEquals(2, transactionDao.getAll().size)
+        assertEquals(2, promptTriggerCount)
+    }
+
+    @Test
+    fun doesNotFalselyDeduplicateDistinctQqRedPacketsBySenderAmountTimeOrCrossWallet() = runTest {
+        val testZone = ZoneId.of("Asia/Shanghai")
+        val orchestrator = buildOrchestrator(zoneId = testZone)
+        val qqWalletId = accountDao.insert(
+            AccountEntity(name = "QQ钱包", groupType = AccountGroup.WALLET, currencyCode = "CNY")
+        )
+        val wechatWallet = accountDao.getByName("微信零钱")!!
+        val alipayWallet = accountDao.getByName("支付宝")!!
+        val receivedRpCat = categoryDao.findByNameAndType("收到红包", TransactionType.INCOME)!!
+        val amount001 = MoneyAmount.parseToMicros("0.01")!!
+        val amount002 = MoneyAmount.parseToMicros("0.02")!!
+
+        val day1Claim = LocalDateTime.of(2026, 12, 19, 20, 24, 32)
+            .atZone(testZone).toInstant().toEpochMilli()
+
+        // 1. 基准 QQ 红包：2026-12-19 20:24:32 小香猪 ¥0.01
+        val baseTexts = listOf(
+            "QQ红包",
+            "红包记录",
+            "小香猪发送的红包",
+            "恭喜发财",
+            "¥ 0.01",
+            "收到的红包已存入余额 >",
+            "1个红包，已领完，共0.01元",
+            "Agonie",
+            "20:24:32",
+            "0.01 元"
+        )
+        val baseSnap = ScreenSnapshot(
+            packageName = "com.tencent.mobileqq",
+            className = "com.tencent.mobileqq.activity.QPublicFragmentActivity",
+            texts = baseTexts,
+            capturedAtMillis = day1Claim + 4_000L
+        )
+        val baseOutcome = ScreenParseOutcome(
+            pageKind = ScreenPageKind.BILL_DETAIL,
+            draft = ParsedBillDraft(
+                type = TransactionType.INCOME,
+                origAmountMicros = amount001,
+                origCurrency = "CNY",
+                accountId = qqWalletId,
+                accountHint = "QQ钱包",
+                categoryId = receivedRpCat.id,
+                categoryName = receivedRpCat.name,
+                merchant = "QQ红包",
+                note = "来自小香猪的红包",
+                timestamp = day1Claim,
+                parserUsed = "SCREEN_BILL_DETAIL"
+            ),
+            summaryText = baseTexts.joinToString("\n")
+        )
+        val r1 = orchestrator.handleScreenCapture(baseSnap, baseOutcome)
+        assertEquals(ParseStatus.MATCHED_LOCAL, r1.status)
+        assertFalse(r1.mergedIntoExisting)
+
+        // 2. 不同发送者（大橘猫发送的红包，同金额 ¥0.01，无时间行，紧邻 10 秒）-> 独立新记一笔
+        val diffSenderTexts = listOf("QQ红包", "大橘猫发送的红包", "¥ 0.01", "收到的红包已存入余额 >")
+        val r2 = orchestrator.handleScreenCapture(
+            baseSnap.copy(texts = diffSenderTexts, capturedAtMillis = day1Claim + 10_000L),
+            baseOutcome.copy(
+                draft = baseOutcome.draft!!.copy(note = "来自大橘猫的红包", timestamp = day1Claim + 10_000L),
+                summaryText = diffSenderTexts.joinToString("\n")
+            )
+        )
+        assertEquals(ParseStatus.MATCHED_LOCAL, r2.status)
+        assertFalse(r2.mergedIntoExisting)
+
+        // 3. 不同金额（同发送者小香猪 ¥0.02，仅差 0.01 元）-> 独立新记一笔
+        val diffAmountTexts = listOf("QQ红包", "小香猪发送的红包", "¥ 0.02", "收到的红包已存入余额 >", "20:24:50")
+        val r3 = orchestrator.handleScreenCapture(
+            baseSnap.copy(texts = diffAmountTexts, capturedAtMillis = day1Claim + 20_000L),
+            baseOutcome.copy(
+                draft = baseOutcome.draft!!.copy(origAmountMicros = amount002, timestamp = day1Claim + 18_000L),
+                summaryText = diffAmountTexts.joinToString("\n")
+            )
+        )
+        assertEquals(ParseStatus.MATCHED_LOCAL, r3.status)
+        assertFalse(r3.mergedIntoExisting)
+
+        // 4. 同日不同时间（小香猪 ¥0.01，今天 21:30:00）-> 独立新记一笔
+        val eveningClaim = LocalDateTime.of(2026, 12, 19, 21, 30, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val eveningTexts = listOf("QQ红包", "小香猪发送的红包", "¥ 0.01", "收到的红包已存入余额 >", "今天 21:30:00")
+        val r4 = orchestrator.handleScreenCapture(
+            baseSnap.copy(texts = eveningTexts, capturedAtMillis = eveningClaim + 5_000L),
+            baseOutcome.copy(
+                draft = baseOutcome.draft!!.copy(timestamp = eveningClaim),
+                summaryText = eveningTexts.joinToString("\n")
+            )
+        )
+        assertEquals(ParseStatus.MATCHED_LOCAL, r4.status)
+        assertFalse(r4.mergedIntoExisting)
+
+        // 5. 5 天后新红包但页面显式标明「今天 20:24:32」（21:00 打开）-> 绝不误并到 5 天前
+        val day6Claim = LocalDateTime.of(2026, 12, 24, 20, 24, 32)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val day6Capture = LocalDateTime.of(2026, 12, 24, 21, 0, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val day6Texts = listOf("QQ红包", "小香猪发送的红包", "¥ 0.01", "收到的红包已存入余额 >", "今天 20:24:32")
+        val r5 = orchestrator.handleScreenCapture(
+            baseSnap.copy(texts = day6Texts, capturedAtMillis = day6Capture),
+            baseOutcome.copy(
+                draft = baseOutcome.draft!!.copy(timestamp = day6Claim),
+                summaryText = day6Texts.joinToString("\n")
+            )
+        )
+        assertEquals(ParseStatus.MATCHED_LOCAL, r5.status)
+        assertFalse(r5.mergedIntoExisting)
+
+        // 6. 同分钟同发送者同金额的微信红包 -> 跨钱包隔离，绝不与 QQ 红包误合并
+        val wechatTexts = listOf("小香猪的红包", "0.01元", "已存入零钱，可直接消费", "20:24")
+        val wechatSnap = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyNewDetailUI",
+            texts = wechatTexts,
+            capturedAtMillis = day1Claim + 12_000L
+        )
+        val wechatOutcome = ScreenParseOutcome(
+            pageKind = ScreenPageKind.BILL_DETAIL,
+            draft = ParsedBillDraft(
+                type = TransactionType.INCOME,
+                origAmountMicros = amount001,
+                origCurrency = "CNY",
+                accountId = wechatWallet.id,
+                categoryId = receivedRpCat.id,
+                categoryName = receivedRpCat.name,
+                merchant = "微信红包",
+                note = "来自小香猪的红包",
+                timestamp = day1Claim + 8_000L,
+                parserUsed = "SCREEN_BILL_DETAIL"
+            ),
+            summaryText = wechatTexts.joinToString("\n")
+        )
+        val r6 = orchestrator.handleScreenCapture(wechatSnap, wechatOutcome)
+        assertEquals(ParseStatus.MATCHED_LOCAL, r6.status)
+        assertFalse(r6.mergedIntoExisting)
+
+        // 7. 同分钟同发送者同金额的支付宝红包 -> 跨钱包隔离，绝不与 QQ 红包误合并
+        val alipayTexts = listOf("小香猪发的红包", "口令红包", "0.01元", "领取成功，已存入余额", "今天 20:24:40")
+        val alipaySnap = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.mobile.nebulax.integration.mpaas.activity.NebulaActivity",
+            texts = alipayTexts,
+            capturedAtMillis = day1Claim + 14_000L
+        )
+        val alipayOutcome = ScreenParseOutcome(
+            pageKind = ScreenPageKind.BILL_DETAIL,
+            draft = ParsedBillDraft(
+                type = TransactionType.INCOME,
+                origAmountMicros = amount001,
+                origCurrency = "CNY",
+                accountId = alipayWallet.id,
+                categoryId = receivedRpCat.id,
+                categoryName = receivedRpCat.name,
+                merchant = "支付宝红包",
+                note = "来自小香猪的红包",
+                timestamp = day1Claim + 8_000L,
+                parserUsed = "SCREEN_BILL_DETAIL"
+            ),
+            summaryText = alipayTexts.joinToString("\n")
+        )
+        val r7 = orchestrator.handleScreenCapture(alipaySnap, alipayOutcome)
+        assertEquals(ParseStatus.MATCHED_LOCAL, r7.status)
+        assertFalse(r7.mergedIntoExisting)
+
+        val allIds = listOf(r1, r2, r3, r4, r5, r6, r7).mapNotNull { it.transactionId }.toSet()
+        assertEquals(7, allIds.size)
+        assertEquals(7, transactionDao.getAll().size)
+        assertEquals(7, promptTriggerCount)
+    }
 }
