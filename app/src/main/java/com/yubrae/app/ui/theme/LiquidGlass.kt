@@ -897,10 +897,9 @@ fun <T> LiquidGlassSegmentedControl(
                                 null
                             }
                             val restingRimBrush = if (glass != null) {
-                                Brush.linearGradient(
+                                Brush.verticalGradient(
                                     0.0f to glass.rimTopStart,
-                                    0.5f to glass.rimMid,
-                                    1.0f to glass.rimBottomEnd
+                                    1.0f to glass.rimMid
                                 )
                             } else {
                                 null
@@ -1754,6 +1753,54 @@ private data class LiquidGlassPillElement(
     }
 }
 
+internal data class LiquidGlassPillStyle(
+    val accentWashColor: Color?,
+    val specularTopColor: Color,
+    val borderWidthDp: Float,
+    val borderTopColor: Color,
+    val borderBottomColor: Color,
+    val outerHairlineColor: Color?
+)
+
+internal fun resolveLiquidGlassPillStyle(
+    glass: LiquidGlassTokens,
+    selected: Boolean,
+    accentTint: Color?
+): LiquidGlassPillStyle {
+    val accent = accentTint ?: glass.accentColor
+    return if (selected) {
+        LiquidGlassPillStyle(
+            accentWashColor = accent.copy(alpha = if (glass.isDark) 0.22f else 0.14f),
+            specularTopColor = glass.cardSpecularTop.copy(
+                alpha = glass.cardSpecularTop.alpha * (if (glass.isDark) 0.55f else 0.48f)
+            ),
+            borderWidthDp = 0.85f,
+            borderTopColor = lerp(
+                accent,
+                Color.White,
+                if (glass.isDark) 0.22f else 0.16f
+            ).copy(alpha = if (glass.isDark) 0.62f else 0.48f),
+            borderBottomColor = accent.copy(alpha = if (glass.isDark) 0.52f else 0.42f),
+            outerHairlineColor = null
+        )
+    } else {
+        LiquidGlassPillStyle(
+            accentWashColor = null,
+            specularTopColor = glass.cardSpecularTop.copy(
+                alpha = glass.cardSpecularTop.alpha * (if (glass.isDark) 0.50f else 0.45f)
+            ),
+            borderWidthDp = 0.75f,
+            borderTopColor = glass.rimTopStart.copy(
+                alpha = glass.rimTopStart.alpha * (if (glass.isDark) 0.90f else 0.85f)
+            ),
+            borderBottomColor = glass.rimMid.copy(
+                alpha = (glass.rimMid.alpha * 1.15f).coerceAtMost(0.90f)
+            ),
+            outerHairlineColor = glass.outerHairline
+        )
+    }
+}
+
 private class LiquidGlassPillNode(
     var selected: Boolean,
     var accentTint: Color?
@@ -1763,6 +1810,7 @@ private class LiquidGlassPillNode(
     private var lastBrushGlass: LiquidGlassTokens? = null
     private var lastBrushSelected: Boolean = false
     private var lastBrushAccentTint: Color? = null
+    private var cachedStyle: LiquidGlassPillStyle? = null
     private var cachedSpecularBrush: Brush? = null
     private var cachedRimBrush: Brush? = null
 
@@ -1776,23 +1824,46 @@ private class LiquidGlassPillNode(
 
         val radiusPx = size.minDimension * 0.5f
         val pillCornerRadius = CornerRadius(radiusPx, radiusPx)
-        val accent = accentTint ?: glass.accentColor
-        ensureBrushes(glass, accent)
+        ensureBrushes(glass)
+        val style = cachedStyle!!
         val specularBrush = cachedSpecularBrush!!
         val rimBrush = cachedRimBrush!!
-        val strokePx = (if (selected) 0.95.dp else 0.75.dp).toPx()
+        val strokePx = style.borderWidthDp.dp.toPx()
         val halfStroke = strokePx * 0.5f
 
         drawRoundRect(color = glass.chipFill, cornerRadius = pillCornerRadius)
-        if (selected) {
-            drawRoundRect(
-                color = accent.copy(alpha = if (glass.isDark) 0.24f else 0.16f),
-                cornerRadius = pillCornerRadius
-            )
+        style.accentWashColor?.let { wash ->
+            drawRoundRect(color = wash, cornerRadius = pillCornerRadius)
         }
         drawRoundRect(brush = specularBrush, cornerRadius = pillCornerRadius)
         drawContent()
-        if (size.width > strokePx && size.height > strokePx) {
+        val outerHairline = style.outerHairlineColor
+        if (outerHairline != null) {
+            val outerStrokePx = 0.5.dp.toPx()
+            val halfOuter = outerStrokePx * 0.5f
+            val rimInset = outerStrokePx * 0.55f + halfStroke
+            val rimDiameterInset = rimInset * 2f
+            if (size.width > rimDiameterInset && size.height > rimDiameterInset) {
+                val innerRadius = CornerRadius((radiusPx - rimInset).coerceAtLeast(0f))
+                drawRoundRect(
+                    brush = rimBrush,
+                    topLeft = Offset(rimInset, rimInset),
+                    size = Size(size.width - rimDiameterInset, size.height - rimDiameterInset),
+                    cornerRadius = innerRadius,
+                    style = Stroke(width = strokePx)
+                )
+            }
+            if (size.width > outerStrokePx && size.height > outerStrokePx) {
+                val outerRadius = CornerRadius((radiusPx - halfOuter).coerceAtLeast(0f))
+                drawRoundRect(
+                    color = outerHairline,
+                    topLeft = Offset(halfOuter, halfOuter),
+                    size = Size(size.width - outerStrokePx, size.height - outerStrokePx),
+                    cornerRadius = outerRadius,
+                    style = Stroke(width = outerStrokePx)
+                )
+            }
+        } else if (size.width > strokePx && size.height > strokePx) {
             val innerRadius = CornerRadius((radiusPx - halfStroke).coerceAtLeast(0f))
             drawRoundRect(
                 brush = rimBrush,
@@ -1804,8 +1875,9 @@ private class LiquidGlassPillNode(
         }
     }
 
-    private fun ContentDrawScope.ensureBrushes(glass: LiquidGlassTokens, accent: Color) {
-        if (cachedSpecularBrush != null &&
+    private fun ContentDrawScope.ensureBrushes(glass: LiquidGlassTokens) {
+        if (cachedStyle != null &&
+            cachedSpecularBrush != null &&
             cachedRimBrush != null &&
             lastBrushSize == size &&
             lastBrushGlass === glass &&
@@ -1814,29 +1886,20 @@ private class LiquidGlassPillNode(
         ) {
             return
         }
-        cachedSpecularBrush = Brush.linearGradient(
-            0.0f to glass.cardSpecularTop.copy(alpha = glass.cardSpecularTop.alpha * 0.72f),
-            0.55f to Color.Transparent,
-            start = Offset.Zero,
-            end = Offset(size.width * 0.85f, size.height)
+        val style = resolveLiquidGlassPillStyle(
+            glass = glass,
+            selected = selected,
+            accentTint = accentTint
         )
-        cachedRimBrush = if (selected) {
-            Brush.linearGradient(
-                0.0f to accent.copy(alpha = if (glass.isDark) 0.72f else 0.58f),
-                0.5f to glass.rimTopStart.copy(alpha = 0.68f),
-                1.0f to accent.copy(alpha = if (glass.isDark) 0.42f else 0.34f),
-                start = Offset.Zero,
-                end = Offset(size.width, size.height)
-            )
-        } else {
-            Brush.linearGradient(
-                0.0f to glass.rimTopStart,
-                0.5f to glass.rimMid,
-                1.0f to glass.rimBottomEnd,
-                start = Offset.Zero,
-                end = Offset(size.width, size.height)
-            )
-        }
+        cachedStyle = style
+        cachedSpecularBrush = Brush.verticalGradient(
+            0.0f to style.specularTopColor,
+            0.52f to Color.Transparent
+        )
+        cachedRimBrush = Brush.verticalGradient(
+            0.0f to style.borderTopColor,
+            1.0f to style.borderBottomColor
+        )
         lastBrushSize = size
         lastBrushGlass = glass
         lastBrushSelected = selected

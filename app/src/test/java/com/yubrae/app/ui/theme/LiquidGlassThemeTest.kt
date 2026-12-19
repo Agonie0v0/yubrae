@@ -11,6 +11,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -364,6 +365,80 @@ class LiquidGlassThemeTest {
                     assertContrastAtLeast(4.5, Color(overlay.transferColor), effectiveBg, "overlay transfer ($dark,$oled)")
                 }
             }
+        }
+    }
+
+    @Test
+    fun liquidGlassPillStyle_uniformVerticalRimAndHairlineAcrossAllModes() {
+        val customAccent = Color(0xFFE53935)
+        listOf(
+            false to false,
+            true to false,
+            true to true
+        ).forEach { (dark, oled) ->
+            val tokens = resolveLiquidGlassTokens(darkTheme = dark, oledPureBlack = oled)
+
+            val selectedStyle = resolveLiquidGlassPillStyle(
+                glass = tokens,
+                selected = true,
+                accentTint = customAccent
+            )
+            assertNotNull(selectedStyle.accentWashColor)
+            assertEquals(if (dark) 0.22f else 0.14f, selectedStyle.accentWashColor!!.alpha, 0.005f)
+            assertNull(selectedStyle.outerHairlineColor)
+            assertEquals(0.85f, selectedStyle.borderWidthDp, 0.001f)
+            assertEquals(if (dark) 0.62f else 0.48f, selectedStyle.borderTopColor.alpha, 0.005f)
+            assertEquals(if (dark) 0.52f else 0.42f, selectedStyle.borderBottomColor.alpha, 0.005f)
+            // 确保上下描边均保留主色色度且无过曝泛白断层
+            assertTrue(
+                "Selected top border should preserve red accent chroma for ($dark,$oled)",
+                selectedStyle.borderTopColor.red - selectedStyle.borderTopColor.green > 0.35f
+            )
+            assertTrue(
+                "Selected bottom border should preserve red accent chroma for ($dark,$oled)",
+                selectedStyle.borderBottomColor.red - selectedStyle.borderBottomColor.green > 0.50f
+            )
+            assertTrue(
+                "Selected rim top/bottom alpha delta should stay bounded for ($dark,$oled)",
+                abs(selectedStyle.borderTopColor.alpha - selectedStyle.borderBottomColor.alpha) <= 0.15f
+            )
+            assertTrue(
+                "Selected specular sheen should be softer than card specular top for ($dark,$oled)",
+                selectedStyle.specularTopColor.alpha < tokens.cardSpecularTop.alpha
+            )
+
+            // 默认 accentTint=null 时回退到主题 accentColor
+            val defaultAccentSelected = resolveLiquidGlassPillStyle(
+                glass = tokens,
+                selected = true,
+                accentTint = null
+            )
+            assertEquals(tokens.accentColor.red, defaultAccentSelected.accentWashColor!!.red, 0.001f)
+            assertEquals(tokens.accentColor.green, defaultAccentSelected.accentWashColor!!.green, 0.001f)
+            assertEquals(tokens.accentColor.blue, defaultAccentSelected.accentWashColor!!.blue, 0.001f)
+
+            val unselectedStyle = resolveLiquidGlassPillStyle(
+                glass = tokens,
+                selected = false,
+                accentTint = customAccent
+            )
+            assertNull(unselectedStyle.accentWashColor)
+            assertEquals(tokens.outerHairline, unselectedStyle.outerHairlineColor)
+            assertEquals(0.75f, unselectedStyle.borderWidthDp, 0.001f)
+            assertEquals(
+                tokens.rimTopStart.alpha * (if (dark) 0.90f else 0.85f),
+                unselectedStyle.borderTopColor.alpha,
+                0.005f
+            )
+            assertEquals(
+                (tokens.rimMid.alpha * 1.15f).coerceAtMost(0.90f),
+                unselectedStyle.borderBottomColor.alpha,
+                0.005f
+            )
+            assertTrue(
+                "Unselected specular sheen should be softer than card specular top for ($dark,$oled)",
+                unselectedStyle.specularTopColor.alpha < tokens.cardSpecularTop.alpha
+            )
         }
     }
 
