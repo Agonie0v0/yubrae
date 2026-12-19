@@ -6490,4 +6490,471 @@ class ScreenBillParserTest {
         assertNotNull(detailOutcome.draft)
         assertTrue(detailOutcome.isPostFulfillmentReview)
     }
+
+    @Test
+    fun parsesAlipayPasswordRedPacketDetailScreenshotWithMixedVisibilityAndThankYouDistractors() = runTest {
+        val (fullAliases, fullAccounts, fullCategories) = loadFullSeedCatalog()
+        val capturedAtMillis = LocalDateTime.of(2026, 12, 19, 19, 31, 10)
+            .atZone(testZone)
+            .toInstant()
+            .toEpochMilli()
+        val expectedClaimMillis = LocalDateTime.of(2026, 12, 19, 19, 30, 57)
+            .atZone(testZone)
+            .toInstant()
+            .toEpochMilli()
+
+        // 完整复现支付宝口令红包详情页：原生小程序胶囊可见(isVisibleToUser=true)，WebView 正文不可见(isVisibleToUser=false)，
+        // 主金额 30.00 + 元 分行，下方含红包答谢 0.01/0.07/0.04 元、发红包、24小时未领自动到账免责与 今天 19:30:57 领取记录
+        val screenshotNodes = listOf(
+            ScreenTextNode("下拉查看封面", topPx = 40, heightPx = 36, isVisibleToUser = true),
+            ScreenTextNode("小程序菜单", topPx = 40, heightPx = 36, isContentDesc = true, isVisibleToUser = true),
+            ScreenTextNode("关闭小程序", topPx = 40, heightPx = 36, isContentDesc = true, isVisibleToUser = true),
+            ScreenTextNode("···", topPx = 40, heightPx = 36, isVisibleToUser = true),
+            ScreenTextNode("19:31", topPx = 10, heightPx = 28, isVisibleToUser = false),
+            ScreenTextNode("锅王胡师傅发的红包", topPx = 280, heightPx = 48, isVisibleToUser = false),
+            ScreenTextNode("恭喜发财，大吉大利", topPx = 340, heightPx = 36, isVisibleToUser = false),
+            ScreenTextNode("30.00", topPx = 440, heightPx = 110, isVisibleToUser = false),
+            ScreenTextNode("元", topPx = 480, heightPx = 44, isVisibleToUser = false),
+            ScreenTextNode("领取成功，已存入余额", topPx = 570, heightPx = 40, isVisibleToUser = false),
+            ScreenTextNode("红包答谢", topPx = 700, heightPx = 40, isVisibleToUser = false),
+            ScreenTextNode("0.01元", topPx = 760, heightPx = 44, isVisibleToUser = false),
+            ScreenTextNode("0.07元", topPx = 760, heightPx = 44, isVisibleToUser = false),
+            ScreenTextNode("0.04元", topPx = 760, heightPx = 44, isVisibleToUser = false),
+            ScreenTextNode("发红包", topPx = 830, heightPx = 48, isVisibleToUser = false),
+            ScreenTextNode("答谢红包若24小时内未被领，将自动到账收方账户余额", topPx = 900, heightPx = 32, isVisibleToUser = false),
+            ScreenTextNode("已领取2/2个，共42.00元", topPx = 1020, heightPx = 36, isVisibleToUser = false),
+            ScreenTextNode("张三", topPx = 1080, heightPx = 40, isVisibleToUser = false),
+            ScreenTextNode("今天 19:30:10", topPx = 1125, heightPx = 32, isVisibleToUser = false),
+            ScreenTextNode("12.00元", topPx = 1090, heightPx = 42, isVisibleToUser = false),
+            ScreenTextNode("我", topPx = 1180, heightPx = 40, isVisibleToUser = false),
+            ScreenTextNode("今天 19:30:57", topPx = 1228, heightPx = 32, isVisibleToUser = false),
+            ScreenTextNode("30.00元", topPx = 1190, heightPx = 42, isVisibleToUser = false),
+            ScreenTextNode("查看红包记录", topPx = 1800, heightPx = 40, isVisibleToUser = false)
+        )
+        val screenshot = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.mobile.nebulax.integration.mpaas.activity.NebulaActivity",
+            texts = screenshotNodes.map { it.text },
+            capturedAtMillis = capturedAtMillis,
+            nodes = screenshotNodes,
+            screenHeightPx = 2400
+        )
+
+        val outcome = parser.parse(screenshot, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.BILL_DETAIL, outcome.pageKind)
+        assertFalse(outcome.shouldFallbackToLlm)
+        assertEquals("", outcome.ignoredReason)
+        assertTrue(parser.shouldRecordDiagnosticLog(screenshot))
+
+        val draft = outcome.draft
+        assertNotNull(draft)
+        assertEquals(TransactionType.INCOME, draft!!.type)
+        assertEquals(MoneyAmount.parseToMicros("30.00"), draft.origAmountMicros)
+        assertEquals("CNY", draft.origCurrency)
+        assertEquals("支付宝红包", draft.merchant)
+        assertEquals("收到红包", draft.categoryName)
+        assertEquals("来自锅王胡师傅的红包", draft.note)
+        assertEquals("支付宝", fullAccounts.first { it.id == draft.accountId }.name)
+        assertEquals(expectedClaimMillis, draft.timestamp)
+    }
+
+    @Test
+    fun parsesAlipayRedPacketInlineAndCharSplitAmountsAndRoutesBalanceVsYuebao() = runTest {
+        val (_, fullAccounts, fullCategories) = loadFullSeedCatalog()
+        val capturedAtMillis = LocalDateTime.of(2026, 12, 19, 19, 35, 0)
+            .atZone(testZone)
+            .toInstant()
+            .toEpochMilli()
+        val expectedClaimMillis = LocalDateTime.of(2026, 12, 19, 19, 30, 57)
+            .atZone(testZone)
+            .toInstant()
+            .toEpochMilli()
+
+        val alipayBalanceAcc = AccountEntity(
+            id = 9301L,
+            name = "支付宝余额",
+            groupType = "WALLET",
+            currencyCode = "CNY",
+            balanceMicros = 0L,
+            archived = false
+        )
+        val yuebaoAcc = AccountEntity(
+            id = 9302L,
+            name = "余额宝",
+            groupType = "WALLET",
+            currencyCode = "CNY",
+            balanceMicros = 0L,
+            archived = false
+        )
+        val customAccounts = fullAccounts + listOf(alipayBalanceAcc, yuebaoAcc)
+        val customAliases = listOf(
+            AccountAliasEntity(id = 9401L, accountId = alipayBalanceAcc.id, matchType = "KEYWORD", pattern = "支付宝余额", priority = 95, enabled = true),
+            AccountAliasEntity(id = 9402L, accountId = yuebaoAcc.id, matchType = "KEYWORD", pattern = "余额宝", priority = 95, enabled = true)
+        )
+
+        // 1. 单行金额 30.00元 + 口令红包标题 + 手气最佳间隔领取时间 + 已存入支付宝余额路由（即便页尾提及余额宝也不串台）
+        val inlineBalanceSnapshot = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.mobile.nebulacore.ui.H5Activity",
+            texts = listOf(
+                "锅王胡师傅的口令红包",
+                "30.00元",
+                "已存入支付宝余额",
+                "转入余额宝赚收益",
+                "我",
+                "30.00",
+                "手气最佳",
+                "今天 19:30:57",
+                "查看红包记录"
+            ),
+            capturedAtMillis = capturedAtMillis
+        )
+        val inlineOutcome = parser.parse(inlineBalanceSnapshot, customAliases, customAccounts, fullCategories)
+        assertEquals(ScreenPageKind.BILL_DETAIL, inlineOutcome.pageKind)
+        val inlineDraft = inlineOutcome.draft!!
+        assertEquals(TransactionType.INCOME, inlineDraft.type)
+        assertEquals(MoneyAmount.parseToMicros("30.00"), inlineDraft.origAmountMicros)
+        assertEquals("支付宝红包", inlineDraft.merchant)
+        assertEquals("收到红包", inlineDraft.categoryName)
+        assertEquals("来自锅王胡师傅的红包", inlineDraft.note)
+        assertEquals(alipayBalanceAcc.id, inlineDraft.accountId)
+        assertEquals(expectedClaimMillis, inlineDraft.timestamp)
+
+        // 2. 已存入余额宝路由（含无别名最长账户名匹配验证）+ 分类保持「收到红包」不被余额宝理财规则劫持
+        val yuebaoSnapshot = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.mobile.nebulacore.ui.H5Activity",
+            texts = listOf(
+                "锅王胡师傅发的口令红包",
+                "30.00元",
+                "领取成功，已存入余额宝",
+                "我 今天 19:30:57 30.00元",
+                "查看红包记录"
+            ),
+            capturedAtMillis = capturedAtMillis
+        )
+        val yuebaoOutcome = parser.parse(yuebaoSnapshot, emptyList(), customAccounts, fullCategories)
+        assertEquals(ScreenPageKind.BILL_DETAIL, yuebaoOutcome.pageKind)
+        val yuebaoDraft = yuebaoOutcome.draft!!
+        assertEquals(TransactionType.INCOME, yuebaoDraft.type)
+        assertEquals(MoneyAmount.parseToMicros("30.00"), yuebaoDraft.origAmountMicros)
+        assertEquals("收到红包", yuebaoDraft.categoryName)
+        assertEquals("来自锅王胡师傅的红包", yuebaoDraft.note)
+        assertEquals(yuebaoAcc.id, yuebaoDraft.accountId)
+        assertEquals(expectedClaimMillis, yuebaoDraft.timestamp)
+
+        // 无别名时「已转入余额 / 已入账余额」路由到「支付宝余额」而非更短的「支付宝」
+        for (depositVariant in listOf("已存入余额", "已转入余额", "已入账余额")) {
+            val variantSnapshot = ScreenSnapshot(
+                packageName = "com.eg.android.AlipayGphone",
+                className = "",
+                texts = listOf("锅王胡师傅发的红包", "18.50元", depositVariant),
+                capturedAtMillis = capturedAtMillis
+            )
+            val variantOutcome = parser.parse(variantSnapshot, emptyList(), customAccounts, fullCategories)
+            assertEquals("Failed for depositVariant=$depositVariant", ScreenPageKind.BILL_DETAIL, variantOutcome.pageKind)
+            assertEquals("Wrong amount for $depositVariant", MoneyAmount.parseToMicros("18.50"), variantOutcome.draft!!.origAmountMicros)
+            assertEquals("Wrong account for $depositVariant", alipayBalanceAcc.id, variantOutcome.draft!!.accountId)
+        }
+
+        // 3. 逐字符拆分数字节点（含连续相同数字 30.00 / 8.88 / 100.00，不因去重折叠丢失位数）
+        val charSplitCases = listOf(
+            listOf("3", "0", ".", "0", "0", "元") to "30.00",
+            listOf("3", "0", ".", "0", "0") to "30.00",
+            listOf("8", ".", "8", "8", "元") to "8.88",
+            listOf("1", "0", "0", ".", "0", "0", "元") to "100.00"
+        )
+        for ((digits, expectedAmount) in charSplitCases) {
+            val charSplitSnapshot = ScreenSnapshot(
+                packageName = "com.eg.android.AlipayGphone",
+                className = "com.alipay.mobile.nebulacore.ui.H5Activity",
+                texts = listOf("锅王胡师傅发的红包") + digits + listOf(
+                    "领取成功，已存入余额",
+                    "红包答谢",
+                    "0.01元",
+                    "0.07元"
+                ),
+                capturedAtMillis = capturedAtMillis
+            )
+            val splitOutcome = parser.parse(charSplitSnapshot, customAliases, customAccounts, fullCategories)
+            assertEquals("Failed for charSplit=$digits", ScreenPageKind.BILL_DETAIL, splitOutcome.pageKind)
+            assertEquals(
+                "Wrong char-split amount for $digits",
+                MoneyAmount.parseToMicros(expectedAmount),
+                splitOutcome.draft!!.origAmountMicros
+            )
+            assertEquals("来自锅王胡师傅的红包", splitOutcome.draft!!.note)
+        }
+
+        // 4. 父节点 contentDescription + 子节点 text 重复单数字应合并去重（8 + 8 -> 8.50 而非 88.50），同源子节点重复数字保留（8.88）
+        val parentDescChildTextNodes = listOf(
+            ScreenTextNode("锅王胡师傅发的红包", isContentDesc = false),
+            ScreenTextNode("8", isContentDesc = true),
+            ScreenTextNode("8", isContentDesc = false),
+            ScreenTextNode(".", isContentDesc = false),
+            ScreenTextNode("5", isContentDesc = false),
+            ScreenTextNode("0", isContentDesc = false),
+            ScreenTextNode("元", isContentDesc = false),
+            ScreenTextNode("领取成功，已存入余额", isContentDesc = false)
+        )
+        val parentDescSnapshot = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.mobile.nebulacore.ui.H5Activity",
+            texts = parentDescChildTextNodes.map { it.text },
+            nodes = parentDescChildTextNodes,
+            capturedAtMillis = capturedAtMillis
+        )
+        val parentDescOutcome = parser.parse(parentDescSnapshot, customAliases, customAccounts, fullCategories)
+        assertEquals(ScreenPageKind.BILL_DETAIL, parentDescOutcome.pageKind)
+        assertEquals(MoneyAmount.parseToMicros("8.50"), parentDescOutcome.draft!!.origAmountMicros)
+
+        val siblingRepeatedDigitNodes = listOf(
+            ScreenTextNode("锅王胡师傅发的红包", isContentDesc = false),
+            ScreenTextNode("8", isContentDesc = false),
+            ScreenTextNode("8", isContentDesc = false),
+            ScreenTextNode(".", isContentDesc = false),
+            ScreenTextNode("5", isContentDesc = false),
+            ScreenTextNode("0", isContentDesc = false),
+            ScreenTextNode("元", isContentDesc = false),
+            ScreenTextNode("领取成功，已存入余额", isContentDesc = false)
+        )
+        val siblingRepeatedSnapshot = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.mobile.nebulacore.ui.H5Activity",
+            texts = siblingRepeatedDigitNodes.map { it.text },
+            nodes = siblingRepeatedDigitNodes,
+            capturedAtMillis = capturedAtMillis
+        )
+        val siblingRepeatedOutcome = parser.parse(siblingRepeatedSnapshot, customAliases, customAccounts, fullCategories)
+        assertEquals(ScreenPageKind.BILL_DETAIL, siblingRepeatedOutcome.pageKind)
+        assertEquals(MoneyAmount.parseToMicros("88.50"), siblingRepeatedOutcome.draft!!.origAmountMicros)
+
+        // 5. 已入账的真实支付宝红包详情页底部携带「天天领红包」广告条时仍正常记账，不被营销页拦截误杀
+        val claimedWithPromoBanner = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.mobile.nebulacore.ui.H5Activity",
+            texts = listOf(
+                "锅王胡师傅发的红包",
+                "30.00",
+                "元",
+                "领取成功，已存入余额",
+                "天天领红包",
+                "查看红包记录"
+            ),
+            capturedAtMillis = capturedAtMillis
+        )
+        val claimedPromoOutcome = parser.parse(claimedWithPromoBanner, customAliases, customAccounts, fullCategories)
+        assertEquals(ScreenPageKind.BILL_DETAIL, claimedPromoOutcome.pageKind)
+        assertEquals(TransactionType.INCOME, claimedPromoOutcome.draft!!.type)
+        assertEquals(MoneyAmount.parseToMicros("30.00"), claimedPromoOutcome.draft!!.origAmountMicros)
+        assertTrue(parser.shouldRecordDiagnosticLog(claimedWithPromoBanner))
+    }
+
+    @Test
+    fun guardsAlipayRedPacketSentExhaustedExpiredUnopenedMarketingAndFormalBillZeroRegression() = runTest {
+        val (fullAliases, fullAccounts, fullCategories) = loadFullSeedCatalog()
+        val capturedAtMillis = LocalDateTime.of(2026, 12, 19, 19, 40, 0)
+            .atZone(testZone)
+            .toInstant()
+            .toEpochMilli()
+
+        // 1. 明确本人发出的支付宝红包（即使页面包含「总金额」字段标签与「查看红包记录」底部链接）-> EXPENSE / 支付宝红包 / 红包礼金
+        val selfSentSnapshot = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.mobile.nebulax.integration.mpaas.activity.NebulaActivity",
+            texts = listOf(
+                "我发出的红包",
+                "总金额",
+                "恭喜发财，大吉大利",
+                "已领取2/5个，共50.00元",
+                "张三", "今天 19:20:10", "12.00元",
+                "李四", "今天 19:21:05", "8.00元",
+                "未领取的红包，将于24小时后退回",
+                "查看红包记录"
+            ),
+            capturedAtMillis = capturedAtMillis
+        )
+        val selfSentOutcome = parser.parse(selfSentSnapshot, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.BILL_DETAIL, selfSentOutcome.pageKind)
+        val selfSentDraft = selfSentOutcome.draft!!
+        assertEquals(TransactionType.EXPENSE, selfSentDraft.type)
+        assertEquals(MoneyAmount.parseToMicros("50.00"), selfSentDraft.origAmountMicros)
+        assertEquals("支付宝红包", selfSentDraft.merchant)
+        assertEquals("红包礼金", selfSentDraft.categoryName)
+        assertEquals("支付宝", fullAccounts.first { it.id == selfSentDraft.accountId }.name)
+
+        // 2. 红包答谢 / 24小时未领免责 / 发红包 / 查看我的红包记录 绝不误记为支出或收入
+        val falsePositiveCases = listOf(
+            "他人标题+红包答谢无入账行" to listOf(
+                "锅王胡师傅发的红包",
+                "红包答谢",
+                "0.01元",
+                "0.07元",
+                "0.04元",
+                "发红包",
+                "答谢红包若24小时内未被领，将自动到账收方账户余额",
+                "查看红包记录"
+            ),
+            "滚动仅剩红包答谢区" to listOf(
+                "红包答谢",
+                "0.01元",
+                "0.07元",
+                "0.04元",
+                "发红包",
+                "答谢红包若24小时内未被领，将自动到账收方账户余额",
+                "查看红包记录"
+            ),
+            "含查看我的红包记录但属他人红包" to listOf(
+                "锅王胡师傅发的红包",
+                "1个红包共30.00元",
+                "张三", "今天 19:30:10", "30.00元",
+                "查看我的红包记录"
+            )
+        )
+        for ((label, texts) in falsePositiveCases) {
+            val snapshot = ScreenSnapshot(
+                packageName = "com.eg.android.AlipayGphone",
+                className = "com.alipay.mobile.nebulacore.ui.H5Activity",
+                texts = texts,
+                capturedAtMillis = capturedAtMillis
+            )
+            val outcome = parser.parse(snapshot, fullAliases, fullAccounts, fullCategories)
+            assertNull("Expected null draft for $label", outcome.draft)
+            assertFalse("Expected no LLM fallback for $label", outcome.shouldFallbackToLlm)
+            assertTrue("Expected clear ignoredReason for $label", outcome.ignoredReason.isNotBlank())
+            assertTrue("Expected diagnostic log enabled for $label", parser.shouldRecordDiagnosticLog(snapshot, outcome.ignoredReason))
+        }
+
+        // 3. 手慢了 / 已领完 / 已过期 / 他人红包 -> 明确 ignoredReason，绝不误记，允许诊断日志
+        val ignoredDetailCases = listOf(
+            "手慢了" to listOf("锅王胡师傅发的红包", "手慢了，红包派完了", "查看红包记录"),
+            "他人已领完含金额" to listOf("锅王胡师傅发的红包", "已领完", "张三", "30.00元", "查看红包记录"),
+            "无标题已领完" to listOf("口令红包", "已领完", "张三", "30.00元", "查看红包记录"),
+            "已过期24小时" to listOf("锅王胡师傅发的红包", "该红包已超过24小时", "已过期", "查看红包记录"),
+            "他人群红包抢光" to listOf("锅王胡师傅发的红包", "5个红包共100.00元，12秒被抢光", "张三", "40.00元", "手气最佳")
+        )
+        for ((label, texts) in ignoredDetailCases) {
+            val snapshot = ScreenSnapshot(
+                packageName = "com.eg.android.AlipayGphone",
+                className = "com.alipay.mobile.nebulacore.ui.H5Activity",
+                texts = texts,
+                capturedAtMillis = capturedAtMillis
+            )
+            val outcome = parser.parse(snapshot, fullAliases, fullAccounts, fullCategories)
+            assertNull("Expected null draft for $label", outcome.draft)
+            assertFalse("Expected no LLM fallback for $label", outcome.shouldFallbackToLlm)
+            assertTrue("Expected non-blank ignoredReason for $label", outcome.ignoredReason.isNotBlank())
+            assertTrue("Expected diagnostic log=true for $label", parser.shouldRecordDiagnosticLog(snapshot, outcome.ignoredReason))
+        }
+
+        // 4. 未拆开弹窗（開/开/拆红包/输入口令）、发红包准备页（塞钱进红包）、营销券页（天天领红包）-> UNKNOWN 且不写诊断日志
+        val blockedWindowCases = listOf(
+            "未拆開" to listOf("锅王胡师傅发的红包", "恭喜发财，大吉大利", "開"),
+            "未拆开" to listOf("锅王胡师傅发的红包", "恭喜发财，大吉大利", "开"),
+            "拆红包" to listOf("锅王胡师傅发的红包", "拆红包", "查看红包记录"),
+            "输入口令" to listOf("口令红包", "输入口令", "确定", "查看红包记录"),
+            "塞钱进红包" to listOf("发口令红包", "总金额", "30.00", "塞钱进红包"),
+            "仅发红包总金额准备页" to listOf("发口令红包", "总金额", "30.00", "红包个数", "1"),
+            "天天领红包营销页" to listOf("天天领红包", "消费红包", "0.58元", "已领取", "去使用", "有效期至2026-12-22")
+        )
+        for ((label, texts) in blockedWindowCases) {
+            val snapshot = ScreenSnapshot(
+                packageName = "com.eg.android.AlipayGphone",
+                className = "com.alipay.mobile.nebulacore.ui.H5Activity",
+                texts = texts,
+                capturedAtMillis = capturedAtMillis
+            )
+            val outcome = parser.parse(snapshot, fullAliases, fullAccounts, fullCategories)
+            assertEquals("Expected UNKNOWN for $label", ScreenPageKind.UNKNOWN, outcome.pageKind)
+            assertNull("Expected null draft for $label", outcome.draft)
+            assertFalse("Expected no LLM fallback for $label", outcome.shouldFallbackToLlm)
+            assertFalse("Expected diagnostic log=false for $label", parser.shouldRecordDiagnosticLog(snapshot, outcome.ignoredReason))
+        }
+
+        // 对照：真实支付宝支付成功页底部含「天天领红包」广告条仍正常识别为 PAY_SUCCESS
+        val realPaySuccessWithPromo = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.android.msp.ui.views.MspContainerActivity",
+            texts = listOf("支付成功", "星巴克", "¥32.00", "天天领红包", "完成"),
+            capturedAtMillis = capturedAtMillis
+        )
+        val paySuccessOutcome = parser.parse(realPaySuccessWithPromo, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.PAY_SUCCESS, paySuccessOutcome.pageKind)
+        assertEquals(MoneyAmount.parseToMicros("32.00"), paySuccessOutcome.draft!!.origAmountMicros)
+
+        // 5. 正式支付宝账单详情页（含交易单号/账单详情，以及不带账单详情的正式发口令红包账单）零回归，必须让渡给正式账单解析器
+        val formalReceivedBill = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "",
+            texts = listOf(
+                "账单详情",
+                "锅王胡师傅",
+                "+30.00",
+                "交易成功",
+                "创建时间", "2026-12-19 19:30:57",
+                "收款方式", "账户余额",
+                "红包说明", "收到口令红包",
+                "交易单号", "202612192200148899001122"
+            )
+        )
+        val formalReceivedOutcome = parser.parse(formalReceivedBill, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.BILL_DETAIL, formalReceivedOutcome.pageKind)
+        assertEquals("202612192200148899001122", formalReceivedOutcome.orderNo)
+        assertEquals("ORDER:202612192200148899001122", formalReceivedOutcome.dedupFingerprint)
+        assertEquals(TransactionType.INCOME, formalReceivedOutcome.draft!!.type)
+        assertEquals(MoneyAmount.parseToMicros("30.00"), formalReceivedOutcome.draft!!.origAmountMicros)
+        assertEquals("收到红包", formalReceivedOutcome.draft!!.categoryName)
+        assertEquals("", formalReceivedOutcome.draft!!.merchant)
+
+        val formalSentNoHeaderBill = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "",
+            texts = listOf(
+                "支付宝红包",
+                "支出55元",
+                "交易成功",
+                "创建时间", "2026-12-19 14:27:31",
+                "付款方式", "网商银行储蓄卡(6978)",
+                "红包说明", "发口令红包",
+                "账单分类", "转账红包",
+                "发红包"
+            )
+        )
+        val formalSentOutcome = parser.parse(formalSentNoHeaderBill, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.BILL_DETAIL, formalSentOutcome.pageKind)
+        assertEquals(TransactionType.EXPENSE, formalSentOutcome.draft!!.type)
+        assertEquals(MoneyAmount.parseToMicros("55.00"), formalSentOutcome.draft!!.origAmountMicros)
+        assertEquals("支付宝红包", formalSentOutcome.draft!!.merchant)
+        assertEquals("6978", formalSentOutcome.draft!!.accountHint)
+        assertTrue(formalSentOutcome.draft!!.note.contains("发口令红包"))
+
+        // 6. 诊断日志强线索（领取成功 / 已存入余额 / 查看红包记录）生效，同时严守聊天/服务号抑制
+        val diagnosticOnlyCue = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.mobile.nebulacore.ui.H5Activity",
+            texts = listOf("领取成功", "已存入余额", "查看红包记录")
+        )
+        assertTrue(parser.shouldRecordDiagnosticLog(diagnosticOnlyCue))
+
+        val alipayChatWindow = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.mobile.chatapp.ui.ChatMessageActivity",
+            texts = listOf("锅王胡师傅", "支付宝红包", "领取成功", "查看红包记录")
+        )
+        assertFalse(parser.shouldRecordDiagnosticLog(alipayChatWindow))
+
+        val degradedAlipayFeed = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "",
+            texts = listOf("账单助手", "动账提醒", "领取成功", "已存入余额", "查看红包记录")
+        )
+        assertFalse(parser.shouldRecordDiagnosticLog(degradedAlipayFeed))
+
+        val degradedAlipayChatBubble = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "",
+            texts = listOf("锅王胡师傅", "按住说话", "支付宝红包", "领取成功", "已存入余额")
+        )
+        assertFalse(parser.shouldRecordDiagnosticLog(degradedAlipayChatBubble))
+    }
 }

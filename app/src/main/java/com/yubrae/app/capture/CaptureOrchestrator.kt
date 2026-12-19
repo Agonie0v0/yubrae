@@ -868,8 +868,13 @@ class CaptureOrchestrator(
                             )
                         }
                     }
+                    val redPacketLabel = when {
+                        sourcePackage.equals("com.eg.android.AlipayGphone", ignoreCase = true) -> "历史支付宝红包"
+                        sourcePackage.equals("com.tencent.mm", ignoreCase = true) -> "历史微信红包"
+                        else -> "历史红包"
+                    }
                     val dedupMsg = if (historicalMatch.matchedByTimelessRedPacket) {
-                        "历史微信红包已存在相同记录（交易 #${existingHistoricalTx.id}），跳过重复补记"
+                        "${redPacketLabel}已存在相同记录（交易 #${existingHistoricalTx.id}），跳过重复补记"
                     } else {
                         "历史账单已存在相同金额/币种记录（交易 #${existingHistoricalTx.id}），跳过重复补记"
                     }
@@ -1958,7 +1963,8 @@ class CaptureOrchestrator(
                         incomingDraft = finalDraft,
                         allowPlatformShellMerge = screenPageKind == ScreenPageKind.BILL_DETAIL,
                         existingLog = primaryLog,
-                        incomingRawText = ""
+                        incomingRawText = "",
+                        incomingSourcePackage = sourcePackage
                     )
                 ) {
                     return@filter false
@@ -2083,7 +2089,8 @@ class CaptureOrchestrator(
                         incomingDraft = finalDraft,
                         allowPlatformShellMerge = true,
                         existingLog = existingLog,
-                        incomingRawText = rawText
+                        incomingRawText = rawText,
+                        incomingSourcePackage = sourcePackage
                     )
                 }
                 .minByOrNull { (tx, anchorTs) -> abs(tx.timestamp - anchorTs) }
@@ -2259,7 +2266,8 @@ class CaptureOrchestrator(
                         incomingDraft = finalDraft,
                         allowPlatformShellMerge = true,
                         existingLog = existingLog,
-                        incomingRawText = rawText
+                        incomingRawText = rawText,
+                        incomingSourcePackage = sourcePackage
                     )
                 }
                 .minByOrNull { (tx, anchorTs) -> abs(tx.timestamp - anchorTs) }
@@ -2274,29 +2282,36 @@ class CaptureOrchestrator(
             }
         }
 
-        // d) 无明确日期线索的历史微信红包防重匹配（覆盖无时间回退与仅含 HH:mm 领取时间的历史红包）
-        val isWeChatRedPacket = sourcePackage.equals("com.tencent.mm", ignoreCase = true) && (
-            finalDraft.merchant.contains("红包") ||
-                finalDraft.categoryName.contains("红包") ||
-                finalDraft.note.contains("红包") ||
-                rawText.contains("红包")
-            )
+        // d) 无明确日期线索的历史微信/支付宝红包防重匹配（覆盖无时间回退与仅含 HH:mm(:ss) 领取时间的历史红包）
+        val isWalletRedPacket = (
+            sourcePackage.equals("com.tencent.mm", ignoreCase = true) ||
+                sourcePackage.equals("com.eg.android.AlipayGphone", ignoreCase = true)
+            ) && (
+                finalDraft.merchant.contains("红包") ||
+                    finalDraft.categoryName.contains("红包") ||
+                    finalDraft.note.contains("红包") ||
+                    rawText.contains("红包")
+                )
         val deltaFromCapture = abs(capturedAtMillis - finalDraft.timestamp)
         val hasTimeOnlyLine = hasStandaloneTimeOfDayLine(rawText)
+        val hasTodayTimeLine = hasTodayTimeOfDayLine(rawText)
         val hasYesterdayTimeLine = hasYesterdayTimeOfDayLine(rawText)
         val hasOnlyTimeOfDayHint = timestampInfo.explicitTextTimestamps.isEmpty() &&
+            !hasTodayTimeLine &&
             !hasYesterdayTimeLine &&
             deltaFromCapture > HISTORICAL_BILL_THRESHOLD_MILLIS &&
             (hasTimeOnlyLine || deltaFromCapture <= RED_PACKET_TIME_ONLY_MAX_DELTA_MILLIS)
         val hasNoExplicitDateTime = timestampInfo.explicitTextTimestamps.isEmpty() &&
             !hasTimeOnlyLine &&
+            !hasTodayTimeLine &&
             !hasYesterdayTimeLine &&
             deltaFromCapture <= HISTORICAL_BILL_THRESHOLD_MILLIS
-        if (!isWeChatRedPacket || (!hasNoExplicitDateTime && !hasOnlyTimeOfDayHint)) {
+        if (!isWalletRedPacket || (!hasNoExplicitDateTime && !hasOnlyTimeOfDayHint)) {
             return null
         }
 
         val incomingSender = extractRedPacketSender(finalDraft.note, rawText)
+        val incomingWallet = detectRedPacketWallet(finalDraft.merchant, sourcePackage)
         if (hasOnlyTimeOfDayHint && incomingSender.isBlank()) {
             return null
         }
@@ -2329,6 +2344,10 @@ class CaptureOrchestrator(
         val matchedRedPacketTx = redPacketWindowTxs.firstOrNull { tx ->
             val existingLog = redPacketLogsByTxId[tx.id]
             if (deduplicator.hasConflictingOrderNo(tx, existingLog, finalDraft, sourcePackage)) {
+                return@firstOrNull false
+            }
+            val existingWallet = detectRedPacketWallet(tx.merchant, existingLog?.sourcePackage.orEmpty())
+            if (incomingWallet.isNotBlank() && existingWallet.isNotBlank() && incomingWallet != existingWallet) {
                 return@firstOrNull false
             }
             if (existingLog != null && hasConflictingGroupRedPacketDetail(existingLog.content, rawText)) {
@@ -2372,6 +2391,19 @@ class CaptureOrchestrator(
             val trimmed = line.trim()
             if (trimmed.isEmpty()) return@any false
             val match = TIME_ONLY_LINE_REGEX.matchEntire(trimmed) ?: return@any false
+            val hour = match.groupValues[1].toIntOrNull() ?: return@any false
+            val minute = match.groupValues[2].toIntOrNull() ?: return@any false
+            val second = match.groupValues[3].toIntOrNull() ?: 0
+            hour in 0..23 && minute in 0..59 && second in 0..59
+        }
+    }
+
+    private fun hasTodayTimeOfDayLine(rawText: String): Boolean {
+        if (rawText.isBlank()) return false
+        return rawText.lineSequence().any { line ->
+            val trimmed = line.trim()
+            if (trimmed.isEmpty()) return@any false
+            val match = TODAY_TIME_LINE_REGEX.matchEntire(trimmed) ?: return@any false
             val hour = match.groupValues[1].toIntOrNull() ?: return@any false
             val minute = match.groupValues[2].toIntOrNull() ?: return@any false
             val second = match.groupValues[3].toIntOrNull() ?: 0
@@ -2851,6 +2883,9 @@ class CaptureOrchestrator(
         private val TIME_ONLY_LINE_REGEX = Regex(
             "^(?:(?:昨天|今天)\\s*)?(\\d{1,2}):(\\d{2})(?::(\\d{2}))?$"
         )
+        private val TODAY_TIME_LINE_REGEX = Regex(
+            "^今天\\s*(\\d{1,2}):(\\d{2})(?::(\\d{2}))?$"
+        )
         private val YESTERDAY_TIME_LINE_REGEX = Regex(
             "^昨天\\s*(\\d{1,2}):(\\d{2})(?::(\\d{2}))?$"
         )
@@ -2864,7 +2899,7 @@ class CaptureOrchestrator(
         private val CARD_LAST4_NOTE_REGEX = Regex("(?:尾号|末四位|[(（])\\s*\\d{4}")
 
         private val GENERIC_MERCHANT_MEMORY_EXCLUSIONS = setOf(
-            "微信支付", "微信红包", "微信转账", "支付宝", "财付通", "银联", "云闪付",
+            "微信支付", "微信红包", "微信转账", "支付宝", "支付宝红包", "财付通", "银联", "云闪付",
             "网上消费", "银联消费", "快捷支付", "消费", "刷卡消费", "扫码付款", "二维码收款",
             "淘宝", "淘宝网", "淘宝闪购", "天猫", "京东", "京东商城", "拼多多", "美团", "美团外卖", "饿了么", "抖音", "抖音商城",
             "拼多多平台商户", "淘宝平台商户", "天猫平台商户", "京东平台商户", "美团平台商户",
