@@ -28,15 +28,17 @@ private val BANK_ISSUER_SHELL_REGEX = Regex(
 
 private val RED_PACKET_SEGMENT_SPLIT_REGEX = Regex("[\\n\\r|·,，;；]+")
 private val RED_PACKET_FROM_SENDER_REGEX =
-    Regex("来自\\s*([^\\s|·,，;；:：]{1,24}?)\\s*的(?:微信)?(?:拼手气|专属|拜年|普通)?红包")
+    Regex("来自\\s*([^\\s|·,，;；:：]{1,24}?)\\s*(?:发出|发)?的(?:微信|支付宝)?(?:拼手气|口令|专属|拜年|普通|现金)?红包")
 private val RED_PACKET_OWNER_PREFIX_REGEX =
-    Regex("^(.{1,24}?)\\s*(?:发出)?的(?:微信)?(?:拼手气|专属|拜年|普通)?红包$")
-private val RED_PACKET_SENDER_LEADING_VERB_REGEX = Regex("^(?:来自|收到|领取)\\s*")
+    Regex("^(.{1,24}?)\\s*(?:发出|发)?的(?:微信|支付宝)?(?:拼手气|口令|专属|拜年|普通|现金)?红包$")
+private val RED_PACKET_SENDER_LEADING_VERB_REGEX =
+    Regex("^(?:来自|收到|你领取了|您领取了|已领取|领取了|领取)\\s*")
 private val PURE_NUMBER_REGEX = Regex("^\\d+(?:\\.\\d+)?$")
 private val GROUP_RP_FINISHED_SUMMARY_REGEX =
     Regex("(\\d+)个红包[，,\\s]*(\\d+(?:\\.\\d+)?(?:秒|分钟|分|小时)被抢光)")
 private val GROUP_RP_IN_PROGRESS_REGEX =
     Regex("(?:已领取|领取)\\s*\\d+\\s*/\\s*\\d+\\s*个")
+private val GROUP_RP_COUNT_SUMMARY_REGEX = Regex("\\d+\\s*个红包")
 private val GROUP_RP_CLAIM_DECIMAL_AMOUNT_REGEX =
     Regex("^(?:[¥￥]\\s*)?(\\d+\\.\\d{1,2})\\s*元?$")
 private val GROUP_RP_CLAIM_YUAN_AMOUNT_REGEX =
@@ -44,7 +46,7 @@ private val GROUP_RP_CLAIM_YUAN_AMOUNT_REGEX =
 private val GROUP_RP_TIME_ONLY_LINE_REGEX =
     Regex("^(?:(?:昨天|今天)\\s*)?\\d{1,2}:\\d{2}(?::\\d{2})?$")
 private val GROUP_RP_DATE_TIME_LINE_REGEX =
-    Regex("^\\d{1,2}[-/.月]\\d{1,2}日?\\s*\\d{1,2}:\\d{2}(?::\\d{2})?$")
+    Regex("^(?:\\d{4}[-/.年])?\\d{1,2}[-/.月]\\d{1,2}日?\\s*\\d{1,2}:\\d{2}(?::\\d{2})?$")
 private val GROUP_RP_CLAIM_UI_WORDS = setOf(
     "手气最佳",
     "回复表情到聊天",
@@ -56,12 +58,38 @@ private val GROUP_RP_CLAIM_UI_WORDS = setOf(
     "已存入零钱，可直接消费",
     "已存入零钱，可直接用于消费",
     "已存入零钱通",
-    "未领取的红包，将于24小时后发起退款"
+    "未领取的红包，将于24小时后发起退款",
+    "领取成功，已存入余额",
+    "领取成功",
+    "已存入余额",
+    "已存入支付宝余额",
+    "已存入余额宝",
+    "已转入余额",
+    "已入账余额",
+    "红包答谢",
+    "发红包",
+    "口令红包",
+    "下拉查看封面",
+    "关闭小程序",
+    "小程序菜单",
+    "答谢红包若24小时内未被领，将自动到账收方账户余额"
 )
 private val RED_PACKET_SENDER_EXCLUSIONS = setOf(
-    "微信", "我", "本人", "自己", "他", "她", "ta", "对方", "朋友", "好友",
-    "群", "群里", "未领取", "已领取", "收到", "发出", "一个", "1个", "来自", "该红包", "查看"
+    "微信", "支付宝", "我", "本人", "自己", "他", "她", "ta", "对方", "朋友", "好友",
+    "群", "群里", "未领取", "已领取", "未领完", "已领完", "已过期", "收到", "发出", "发",
+    "一个", "1个", "来自", "该红包", "查看", "口令", "领取", "领取成功", "答谢"
 )
+
+internal fun detectRedPacketWallet(merchant: String, sourcePackage: String): String {
+    val pkg = sourcePackage.trim().lowercase(Locale.ROOT)
+    return when {
+        pkg == "com.tencent.mm" -> "WECHAT"
+        pkg == "com.eg.android.alipaygphone" -> "ALIPAY"
+        merchant.contains("微信", ignoreCase = true) -> "WECHAT"
+        merchant.contains("支付宝", ignoreCase = true) -> "ALIPAY"
+        else -> ""
+    }
+}
 
 internal fun isRedPacketHintText(vararg texts: String): Boolean =
     texts.any { it.contains("红包", ignoreCase = true) }
@@ -108,18 +136,31 @@ private fun isGroupRedPacketTimeLine(line: String): Boolean {
         GROUP_RP_DATE_TIME_LINE_REGEX.matches(trimmed)
 }
 
-private fun isValidGroupRedPacketClaimerName(line: String): Boolean {
+internal fun isValidGroupRedPacketClaimerName(line: String): Boolean {
     val trimmed = line.trim()
     if (trimmed.isEmpty()) return false
     if (trimmed in GROUP_RP_CLAIM_UI_WORDS) return false
     if (trimmed.contains("已存入零钱") ||
         trimmed.contains("回复表情到聊天") ||
-        trimmed.contains("查看零钱明细")
+        trimmed.contains("查看零钱明细") ||
+        trimmed.contains("领取成功") ||
+        trimmed.contains("已存入余额") ||
+        trimmed.contains("已存入支付宝余额") ||
+        trimmed.contains("已存入余额宝") ||
+        trimmed.contains("已转入余额") ||
+        trimmed.contains("已入账余额") ||
+        trimmed.contains("红包答谢") ||
+        trimmed.contains("答谢红包") ||
+        trimmed.contains("查看红包记录") ||
+        trimmed.contains("下拉查看封面") ||
+        trimmed.contains("未被领") ||
+        trimmed.contains("未领取的红包")
     ) {
         return false
     }
     if (GROUP_RP_FINISHED_SUMMARY_REGEX.containsMatchIn(trimmed) ||
-        GROUP_RP_IN_PROGRESS_REGEX.containsMatchIn(trimmed)
+        GROUP_RP_IN_PROGRESS_REGEX.containsMatchIn(trimmed) ||
+        GROUP_RP_COUNT_SUMMARY_REGEX.containsMatchIn(trimmed)
     ) {
         return false
     }
@@ -149,14 +190,20 @@ private fun parseGroupRedPacketIdentity(rawText: String): GroupRedPacketIdentity
         .map { it.trim() }
         .filter { it.isNotEmpty() }
         .toList()
-    val headerLimit = minOf(12, lines.size)
+    val headerLimit = minOf(18, lines.size)
     var boundaryIdx = -1
     for (idx in 0 until headerLimit) {
         val line = lines[idx]
         if (GROUP_RP_FINISHED_SUMMARY_REGEX.containsMatchIn(line) ||
             GROUP_RP_IN_PROGRESS_REGEX.containsMatchIn(line) ||
             line.contains("已存入零钱") ||
-            line.contains("回复表情到聊天")
+            line.contains("回复表情到聊天") ||
+            line.contains("领取成功") ||
+            line.contains("已存入余额") ||
+            line.contains("已存入支付宝余额") ||
+            line.contains("已存入余额宝") ||
+            line.contains("已转入余额") ||
+            line.contains("已入账余额")
         ) {
             boundaryIdx = idx
         }
@@ -251,6 +298,8 @@ private fun isValidRedPacketSender(candidate: String): Boolean {
         trimmed.contains("退还") ||
         trimmed.contains("退款") ||
         trimmed.contains("零钱") ||
+        trimmed.contains("余额") ||
+        trimmed.contains("答谢") ||
         trimmed.contains("查看") ||
         trimmed.contains("记录") ||
         trimmed.contains("¥") ||
@@ -405,7 +454,8 @@ class CaptureDeduplicator(
                     incomingDraft = incomingDraft,
                     allowPlatformShellMerge = allowPlatformShellMerge,
                     existingLog = existingLog,
-                    incomingRawText = incomingRawText
+                    incomingRawText = incomingRawText,
+                    incomingSourcePackage = incomingSourcePackage
                 )
             ) {
                 return false
@@ -483,7 +533,8 @@ class CaptureDeduplicator(
             incomingDraft = incomingDraft,
             allowPlatformShellMerge = true,
             existingLog = existingLog,
-            incomingRawText = incomingRawText
+            incomingRawText = incomingRawText,
+            incomingSourcePackage = incomingSourcePackage
         )
     }
 
@@ -526,7 +577,8 @@ class CaptureDeduplicator(
             incomingDraft = incomingDraft,
             allowPlatformShellMerge = allowPlatformShellMerge,
             existingLog = existingLog,
-            incomingRawText = incomingRawText
+            incomingRawText = incomingRawText,
+            incomingSourcePackage = incomingSourcePackage
         )
     }
 
@@ -564,7 +616,8 @@ class CaptureDeduplicator(
             incomingDraft = incomingDraft,
             allowPlatformShellMerge = true,
             existingLog = existingLog,
-            incomingRawText = incomingRawText
+            incomingRawText = incomingRawText,
+            incomingSourcePackage = incomingSourcePackage
         )
     }
 
@@ -594,7 +647,8 @@ class CaptureDeduplicator(
             incomingDraft = incomingDraft,
             allowPlatformShellMerge = false,
             existingLog = existingLog,
-            incomingRawText = incomingRawText
+            incomingRawText = incomingRawText,
+            incomingSourcePackage = incomingSourcePackage
         )
     }
 
@@ -1231,7 +1285,7 @@ class CaptureDeduplicator(
         }
         val na = normalizeMerchantForMatch(existing.merchant)
         val nb = normalizeMerchantForMatch(incomingDraft.merchant)
-        if (hasRedPacketConflict(existing, incomingDraft, existingLog, incomingRawText, na, nb)) {
+        if (hasRedPacketConflict(existing, incomingDraft, existingLog, incomingRawText, na, nb, sourcePackage)) {
             return false
         }
         if (isRedPacketHintText(existing.merchant, existing.note) ||
@@ -1465,7 +1519,8 @@ class CaptureDeduplicator(
         existingLog: RawCaptureLogEntity?,
         incomingRawText: String,
         na: String,
-        nb: String
+        nb: String,
+        incomingSourcePackage: String = ""
     ): Boolean {
         // 若双方均含明确的红包发送者且互不相同（如 来自张三的红包 vs 来自李四的红包），严禁误并
         val existingSender = extractRedPacketSender(existing.note, existingLog?.content.orEmpty())
@@ -1495,6 +1550,13 @@ class CaptureDeduplicator(
             incomingDraft.categoryName,
             incomingRawText
         )
+        if (existingIsRedPacket && incomingIsRedPacket) {
+            val existingWallet = detectRedPacketWallet(existing.merchant, existingLog?.sourcePackage.orEmpty())
+            val incomingWallet = detectRedPacketWallet(incomingDraft.merchant, incomingSourcePackage)
+            if (existingWallet.isNotBlank() && incomingWallet.isNotBlank() && existingWallet != incomingWallet) {
+                return true
+            }
+        }
         if (incomingIsRedPacket && incomingSender.isNotBlank() &&
             na.isNotBlank() && !isGenericPlatformMerchant(na)
         ) {
@@ -1519,12 +1581,13 @@ class CaptureDeduplicator(
         incomingDraft: ParsedBillDraft,
         allowPlatformShellMerge: Boolean,
         existingLog: RawCaptureLogEntity? = null,
-        incomingRawText: String = ""
+        incomingRawText: String = "",
+        incomingSourcePackage: String = ""
     ): Boolean {
         val na = normalizeMerchantForMatch(existing.merchant)
         val nb = normalizeMerchantForMatch(incomingDraft.merchant)
 
-        if (hasRedPacketConflict(existing, incomingDraft, existingLog, incomingRawText, na, nb)) {
+        if (hasRedPacketConflict(existing, incomingDraft, existingLog, incomingRawText, na, nb, incomingSourcePackage)) {
             return false
         }
 
@@ -1708,7 +1771,7 @@ class CaptureDeduplicator(
         )
 
         private val GENERIC_MERCHANTS = setOf(
-            "微信支付", "微信转账", "微信红包", "转账", "红包",
+            "微信支付", "微信转账", "微信红包", "支付宝红包", "口令红包", "转账", "红包",
             "支付宝", "网上消费", "银联消费", "快捷支付", "消费", "刷卡消费",
             "拼多多平台商户", "淘宝平台商户", "天猫平台商户", "京东平台商户", "美团平台商户",
             "抖音平台商户", "饿了么平台商户", "小红书平台商户", "得物平台商户", "唯品会平台商户",
@@ -1745,7 +1808,7 @@ class CaptureDeduplicator(
         private val GENERIC_NOTE_TERM_EXCLUSIONS = setOf(
             "旗舰店", "专卖店", "专营店", "官方店", "自营店", "大药房", "便利店", "有限公司",
             "淘宝网", "淘宝闪购", "京东自营", "美团外卖", "小红书", "唯品会", "盒马鲜生", "山姆会员",
-            "支付宝", "微信支付", "微信零钱", "微信红包", "微信转账", "云闪付", "银行卡", "信用卡", "储蓄卡",
+            "支付宝", "支付宝余额", "支付宝红包", "口令红包", "微信支付", "微信零钱", "微信红包", "微信转账", "云闪付", "银行卡", "信用卡", "储蓄卡",
             "借记卡", "花呗支付", "余额宝", "人民币", "实付款", "商品总价", "优惠券", "百亿补贴", "已优惠",
             "打包费", "配送费", "订单号", "交易单号", "订单详情", "支付成功", "付款成功", "交易成功",
             "买家已付款", "卖家已发货", "商家已发货", "待收货", "已签收", "已完成", "手工记账", "默认商品",

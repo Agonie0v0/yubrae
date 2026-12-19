@@ -1999,4 +1999,318 @@ class CaptureDeduplicatorTest {
         assertEquals(1, transactionDao.getAll().size)
         assertEquals(0, promptTriggerCount)
     }
+
+    @Test
+    fun extractsAlipayRedPacketSendersAndFiltersAlipayUiNoise() {
+        // 1. 支付宝多种红包称谓均能准确提取发送者，且不破坏微信既有提取
+        assertEquals("锅王胡师傅", extractRedPacketSender("锅王胡师傅发的红包"))
+        assertEquals("锅王胡师傅", extractRedPacketSender("锅王胡师傅的口令红包"))
+        assertEquals("锅王胡师傅", extractRedPacketSender("锅王胡师傅发的口令红包"))
+        assertEquals("锅王胡师傅", extractRedPacketSender("来自锅王胡师傅的红包"))
+        assertEquals("锅王胡师傅", extractRedPacketSender("来自锅王胡师傅的口令红包"))
+        assertEquals("锅王胡师傅", extractRedPacketSender("来自锅王胡师傅的支付宝红包"))
+        assertEquals("锅王胡师傅", extractRedPacketSender("你领取了锅王胡师傅发的红包，已存入余额"))
+        assertEquals(
+            "锅王胡师傅",
+            extractRedPacketSender(
+                """
+                下拉查看封面
+                锅王胡师傅发的红包
+                口令红包
+                30.00
+                元
+                领取成功，已存入余额
+                红包答谢
+                0.01元
+                0.07元
+                0.04元
+                发红包
+                答谢红包若24小时内未被领，将自动到账收方账户余额
+                我
+                今天 19:30:57
+                30.00元
+                查看红包记录
+                """.trimIndent()
+            )
+        )
+        assertEquals("张三", extractRedPacketSender("张三的红包"))
+        assertEquals("张三", extractRedPacketSender("张三发出的红包"))
+        assertEquals("不只是面筋（满15免费配送）", extractRedPacketSender("不只是面筋（满15免费配送）的拼手气红包"))
+        assertEquals("张三", extractRedPacketSender("来自张三的微信拼手气红包"))
+
+        // 2. 支付宝界面提示词/泛词/免责声明绝不误提取为发送者
+        for (noise in listOf(
+            "发的红包",
+            "口令红包",
+            "支付宝红包",
+            "支付宝的红包",
+            "答谢红包",
+            "答谢的红包",
+            "我发的红包",
+            "领取成功，已存入余额",
+            "查看红包记录",
+            "答谢红包若24小时内未被领，将自动到账收方账户余额"
+        )) {
+            assertEquals("Expected blank sender for '$noise'", "", extractRedPacketSender(noise))
+        }
+
+        // 3. 支付宝红包 UI 噪声过滤（不误作群红包领取人昵称）
+        for (uiWord in listOf(
+            "领取成功，已存入余额",
+            "领取成功",
+            "已存入余额",
+            "已存入支付宝余额",
+            "已存入余额宝",
+            "已转入余额",
+            "已入账余额",
+            "红包答谢",
+            "发红包",
+            "口令红包",
+            "查看红包记录",
+            "下拉查看封面",
+            "关闭小程序",
+            "小程序菜单",
+            "答谢红包若24小时内未被领，将自动到账收方账户余额",
+            "1个红包共30.00元"
+        )) {
+            assertFalse("Expected UI noise '$uiWord' to be filtered", isValidGroupRedPacketClaimerName(uiWord))
+        }
+        assertTrue(isValidGroupRedPacketClaimerName("锅王胡师傅"))
+        assertTrue(isValidGroupRedPacketClaimerName("永远快乐"))
+
+        // 4. 含「红包答谢」干扰项的支付宝群红包：同红包微滑动不判冲突，不同抢光耗时/手气最佳精准判冲突
+        val alipayGroupBase = """
+            下拉查看封面
+            锅王胡师傅发的红包
+            口令红包
+            0.01
+            元
+            领取成功，已存入余额
+            红包答谢
+            0.01元
+            0.07元
+            0.04元
+            发红包
+            答谢红包若24小时内未被领，将自动到账收方账户余额
+            50个红包，6秒被抢光
+            永远快乐
+            今天 19:30:57
+            0.07元
+            手气最佳
+            我
+            今天 19:30:57
+            0.01元
+        """.trimIndent()
+        assertFalse(hasConflictingGroupRedPacketDetail(alipayGroupBase, "$alipayGroupBase\n查看红包记录"))
+
+        val alipayGroupDifferentDuration = alipayGroupBase.replace("50个红包，6秒被抢光", "50个红包，9秒被抢光")
+        assertTrue(hasConflictingGroupRedPacketDetail(alipayGroupBase, alipayGroupDifferentDuration))
+
+        val alipayGroupDifferentWinner = alipayGroupBase.replace("永远快乐", "幸运星").replace("0.07元\n手气最佳", "0.09元\n手气最佳")
+        assertTrue(hasConflictingGroupRedPacketDetail(alipayGroupBase, alipayGroupDifferentWinner))
+    }
+
+    @Test
+    fun deduplicatesAlipayRedPacketWithFormalBillAndNotificationWhileBlockingDistinctSendersAmountsAndWallets() = runTest {
+        DefaultSeedData.ensurePresetCategories(categoryDao)
+        val yuebaoId = accountDao.insert(
+            AccountEntity(name = "余额宝", groupType = AccountGroup.WALLET, currencyCode = "CNY")
+        )
+        val categoriesById = categoryDao.getAll().associateBy { it.id }
+        val accountsById = accountDao.getAll().associateBy { it.id }
+        val alipayWallet = accountDao.getByName("支付宝")!!
+        val wechatWallet = accountDao.getByName("微信零钱")!!
+        val receivedRpCat = categoryDao.findByNameAndType("收到红包", TransactionType.INCOME)!!
+        val otherIncome = categoryDao.findByNameAndType("其他收入", TransactionType.INCOME)!!
+        val deduplicator = CaptureDeduplicator()
+        val baseTime = 1_734_600_000_000L
+        val amount30 = MoneyAmount.parseToMicros("30.00")!!
+        val amount3001 = MoneyAmount.parseToMicros("30.01")!!
+
+        // 1. 支付宝口令红包详情页 + 同包名支付宝正式账单详情页（补单号）-> 合并，保留「支付宝红包」与发送者备注
+        val rpTx = TransactionEntity(
+            id = 950L,
+            type = TransactionType.INCOME,
+            timestamp = baseTime,
+            origAmountMicros = amount30,
+            origCurrency = "CNY",
+            accountId = alipayWallet.id,
+            accountAmountMicros = amount30,
+            accountCurrency = "CNY",
+            categoryId = receivedRpCat.id,
+            merchant = "支付宝红包",
+            note = "来自锅王胡师傅的红包",
+            sourceType = CaptureChannel.SCREEN,
+            status = TransactionStatus.CONFIRMED
+        )
+        val rpLog = RawCaptureLogEntity(
+            id = 950L,
+            channel = CaptureChannel.SCREEN,
+            sourcePackage = "com.eg.android.AlipayGphone",
+            title = "支付宝账单详情页",
+            content = "锅王胡师傅发的红包\n口令红包\n30.00\n元\n领取成功，已存入余额\n我\n今天 19:30:57\n30.00元",
+            capturedAt = baseTime,
+            parseStatus = ParseStatus.MATCHED_LOCAL,
+            parserUsed = "SCREEN_BILL_DETAIL",
+            linkedTransactionId = rpTx.id
+        )
+        val formalBillOrderNo = "202612192200148899001122"
+        val formalBillDraft = ParsedBillDraft(
+            type = TransactionType.INCOME,
+            origAmountMicros = amount30,
+            origCurrency = "CNY",
+            accountId = alipayWallet.id,
+            categoryId = otherIncome.id,
+            categoryName = otherIncome.name,
+            merchant = "",
+            note = "收到口令红包 · 单号:$formalBillOrderNo",
+            timestamp = baseTime + 20_000L,
+            parserUsed = "SCREEN_BILL_DETAIL",
+            externalOrderNo = formalBillOrderNo
+        )
+        val formalMatch = deduplicator.findMatchAndMerge(
+            incomingDraft = formalBillDraft,
+            incomingChannel = CaptureChannel.SCREEN,
+            incomingSourcePackage = "com.eg.android.AlipayGphone",
+            incomingRawText = "支付宝账单详情页\n账单详情\n+30.00\n交易成功\n交易单号 $formalBillOrderNo",
+            recentTransactions = listOf(rpTx),
+            recentLogsByTxId = mapOf(rpTx.id to rpLog),
+            accountsById = accountsById,
+            categoriesById = categoriesById,
+            customWindowMillis = 180_000L,
+            allowPlatformShellMerge = true
+        )
+        assertNotNull(formalMatch)
+        assertEquals(rpTx.id, formalMatch!!.existingTransaction.id)
+        assertEquals("支付宝红包", formalMatch.mergedRequest.merchant)
+        assertEquals(receivedRpCat.id, formalMatch.mergedRequest.categoryId)
+        assertTrue(formalMatch.mergedRequest.note.contains("来自锅王胡师傅的红包"))
+        assertTrue(formalMatch.mergedRequest.note.contains(formalBillOrderNo))
+
+        // 2. 支付宝推送通知（泛化账户「支付宝」）+ 支付宝红包详情页（具体账户「余额宝」）-> 跨渠道融合并升级账户/商户/备注
+        val notifTx = TransactionEntity(
+            id = 951L,
+            type = TransactionType.INCOME,
+            timestamp = baseTime + 300_000L,
+            origAmountMicros = amount30,
+            origCurrency = "CNY",
+            accountId = alipayWallet.id,
+            accountAmountMicros = amount30,
+            accountCurrency = "CNY",
+            categoryId = otherIncome.id,
+            merchant = "支付宝",
+            note = "支付宝交易提醒：收到红包30.00元",
+            sourceType = CaptureChannel.NOTIFICATION,
+            status = TransactionStatus.PENDING
+        )
+        val notifLog = RawCaptureLogEntity(
+            id = 951L,
+            channel = CaptureChannel.NOTIFICATION,
+            sourcePackage = "com.eg.android.AlipayGphone",
+            title = "支付宝",
+            content = "支付宝交易提醒：收到红包30.00元",
+            capturedAt = baseTime + 300_000L,
+            parseStatus = ParseStatus.MATCHED_LOCAL,
+            parserUsed = "LOCAL_RULE",
+            linkedTransactionId = notifTx.id
+        )
+        val yuebaoRpDraft = ParsedBillDraft(
+            type = TransactionType.INCOME,
+            origAmountMicros = amount30,
+            origCurrency = "CNY",
+            accountId = yuebaoId,
+            categoryId = receivedRpCat.id,
+            categoryName = receivedRpCat.name,
+            merchant = "支付宝红包",
+            note = "来自锅王胡师傅的红包",
+            timestamp = baseTime + 310_000L,
+            parserUsed = "SCREEN_BILL_DETAIL"
+        )
+        val crossChannelMatch = deduplicator.findMatchAndMerge(
+            incomingDraft = yuebaoRpDraft,
+            incomingChannel = CaptureChannel.SCREEN,
+            incomingSourcePackage = "com.eg.android.AlipayGphone",
+            incomingRawText = "支付宝账单详情页\n锅王胡师傅发的红包\n30.00元\n已存入余额宝",
+            recentTransactions = listOf(notifTx),
+            recentLogsByTxId = mapOf(notifTx.id to notifLog),
+            accountsById = accountsById,
+            categoriesById = categoriesById,
+            customWindowMillis = 180_000L,
+            allowPlatformShellMerge = true
+        )
+        assertNotNull(crossChannelMatch)
+        assertEquals(notifTx.id, crossChannelMatch!!.existingTransaction.id)
+        assertEquals(yuebaoId, crossChannelMatch.mergedRequest.accountId)
+        assertEquals("支付宝红包", crossChannelMatch.mergedRequest.merchant)
+        assertEquals(receivedRpCat.id, crossChannelMatch.mergedRequest.categoryId)
+        assertEquals("来自锅王胡师傅的红包", crossChannelMatch.mergedRequest.note)
+
+        // 3. 不同发送者（李四 vs 锅王胡师傅）同金额 -> 绝不误合并
+        val diffSenderDraft = yuebaoRpDraft.copy(
+            note = "来自李四的红包",
+            timestamp = baseTime + 25_000L
+        )
+        assertNull(
+            deduplicator.findMatchAndMerge(
+                incomingDraft = diffSenderDraft,
+                incomingChannel = CaptureChannel.SCREEN,
+                incomingSourcePackage = "com.eg.android.AlipayGphone",
+                incomingRawText = "支付宝账单详情页\n李四发的红包\n30.00元\n领取成功，已存入余额",
+                recentTransactions = listOf(rpTx),
+                recentLogsByTxId = mapOf(rpTx.id to rpLog),
+                accountsById = accountsById,
+                categoriesById = categoriesById,
+                customWindowMillis = 180_000L,
+                allowPlatformShellMerge = true
+            )
+        )
+
+        // 4. 金额差 0.01 元（30.01 vs 30.00，红包须精确匹配）-> 绝不误合并
+        val diffAmountDraft = yuebaoRpDraft.copy(
+            origAmountMicros = amount3001,
+            timestamp = baseTime + 25_000L
+        )
+        assertNull(
+            deduplicator.findMatchAndMerge(
+                incomingDraft = diffAmountDraft,
+                incomingChannel = CaptureChannel.SCREEN,
+                incomingSourcePackage = "com.eg.android.AlipayGphone",
+                incomingRawText = "支付宝账单详情页\n锅王胡师傅发的红包\n30.01元\n领取成功，已存入余额",
+                recentTransactions = listOf(rpTx),
+                recentLogsByTxId = mapOf(rpTx.id to rpLog),
+                accountsById = accountsById,
+                categoriesById = categoriesById,
+                customWindowMillis = 180_000L,
+                allowPlatformShellMerge = true
+            )
+        )
+
+        // 5. 跨钱包红包（微信红包 vs 支付宝红包，即使同发送者同金额）-> 绝不误合并
+        val wechatSameSenderDraft = ParsedBillDraft(
+            type = TransactionType.INCOME,
+            origAmountMicros = amount30,
+            origCurrency = "CNY",
+            accountId = wechatWallet.id,
+            categoryId = receivedRpCat.id,
+            categoryName = receivedRpCat.name,
+            merchant = "微信红包",
+            note = "来自锅王胡师傅的红包",
+            timestamp = baseTime + 20_000L,
+            parserUsed = "SCREEN_BILL_DETAIL"
+        )
+        assertNull(
+            deduplicator.findMatchAndMerge(
+                incomingDraft = wechatSameSenderDraft,
+                incomingChannel = CaptureChannel.SCREEN,
+                incomingSourcePackage = "com.tencent.mm",
+                incomingRawText = "微信账单详情页\n锅王胡师傅的红包\n30.00元\n已存入零钱",
+                recentTransactions = listOf(rpTx),
+                recentLogsByTxId = mapOf(rpTx.id to rpLog),
+                accountsById = accountsById,
+                categoriesById = categoriesById,
+                customWindowMillis = 180_000L,
+                allowPlatformShellMerge = true
+            )
+        )
+    }
 }

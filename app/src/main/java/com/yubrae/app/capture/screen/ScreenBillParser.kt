@@ -166,7 +166,7 @@ class ScreenBillParser(
             return false
         }
         if (!hasDetailAnchorMarker &&
-            CHAT_BUBBLE_MARKERS.any { marker -> lowerLines.any { it.contains(marker) } }
+            CHAT_BUBBLE_MARKERS.any { marker -> lowerLines.any { matchesChatBubbleMarker(it, marker) } }
         ) {
             return false
         }
@@ -688,6 +688,11 @@ class ScreenBillParser(
         }
         val fieldResult = extractFields(lines)
         val fields = fieldResult.fields
+        if (isUnopenedAlipayRedPacketWindow(snapshot.packageName, snapshot.className, lines, lowerLines, fields) ||
+            isAlipayMarketingRedPacketPage(snapshot.packageName, snapshot.className, lowerLines, fields)
+        ) {
+            return false
+        }
 
         if (isWeChatTransferDetailWindow(
                 packageName = snapshot.packageName,
@@ -697,6 +702,12 @@ class ScreenBillParser(
                 fields = fields,
                 ignoredLineIndices = fieldResult.ignoredLineIndices
             ) || isWeChatRedPacketDetail(
+                packageName = snapshot.packageName,
+                className = snapshot.className,
+                lines = lines,
+                lowerLines = lowerLines,
+                fields = fields
+            ) || isAlipayRedPacketDetail(
                 packageName = snapshot.packageName,
                 className = snapshot.className,
                 lines = lines,
@@ -948,6 +959,29 @@ class ScreenBillParser(
         )
         if (isWeChatRedPacket && pageKind == ScreenPageKind.BILL_DETAIL) {
             return parseWeChatRedPacketDetail(
+                snapshot = snapshot,
+                lines = lines,
+                lowerLines = lowerLines,
+                normalizedLines = normalizedLines,
+                fields = fields,
+                ignoredLineIndices = fieldResult.ignoredLineIndices,
+                summaryText = summaryText,
+                orderNo = orderNo,
+                aliases = aliases,
+                accounts = accounts,
+                categories = categories
+            )
+        }
+
+        val isAlipayRedPacket = isAlipayRedPacketDetail(
+            packageName = snapshot.packageName,
+            className = snapshot.className,
+            lines = lines,
+            lowerLines = lowerLines,
+            fields = fields
+        )
+        if (isAlipayRedPacket && pageKind == ScreenPageKind.BILL_DETAIL) {
+            return parseAlipayRedPacketDetail(
                 snapshot = snapshot,
                 lines = lines,
                 lowerLines = lowerLines,
@@ -1579,7 +1613,7 @@ class ScreenBillParser(
         if (hasDepositedToChange) {
             txType = TransactionType.INCOME
             amountMicros = extractReceivedWeChatRedPacketAmountMicros(lines, lowerLines, normalizedLines)
-            val senderName = extractWeChatRedPacketSender(lines)
+            val senderName = extractRedPacketSender(lines)
             goodsDesc = if (senderName.isNotBlank()) "来自${senderName}的红包" else extractGoods(fields)
             accountRoutingPaymentMethod = rawPaymentMethod.ifBlank { "微信零钱" }
         } else {
@@ -1606,7 +1640,7 @@ class ScreenBillParser(
                 )
             }
             txType = TransactionType.EXPENSE
-            amountMicros = extractSentWeChatRedPacketAmountMicros(lines, normalizedLines, fields, ignoredLineIndices)
+            amountMicros = extractSentRedPacketAmountMicros(lines, normalizedLines, fields, ignoredLineIndices)
             goodsDesc = extractGoods(fields)
             accountRoutingPaymentMethod = rawPaymentMethod
         }
@@ -1708,6 +1742,440 @@ class ScreenBillParser(
         )
     }
 
+    private fun hasFormalAlipayBillAnchors(
+        className: String,
+        lowerLines: List<String>,
+        fields: List<ExtractedField>
+    ): Boolean {
+        val lowerCls = className.trim().lowercase(Locale.ROOT)
+        if (lowerCls.contains("billdetail") || lowerCls.contains("bill.detail")) return true
+        if (fields.any { it.key == FieldKey.ORDER_NO || it.key == FieldKey.PAYMENT_METHOD }) return true
+        return lowerLines.any { line ->
+            DETAIL_HEADER_KEYWORDS.any { line == it || line.startsWith("$it ") || line.startsWith("$it·") } ||
+                DETAIL_ANCHOR_MARKERS.any { marker -> line.contains(marker) } ||
+                ALIPAY_FORMAL_BILL_ANCHORS.any { anchor -> line.contains(anchor) }
+        }
+    }
+
+    private fun isAlipayRedPacketDepositLine(lowerLine: String): Boolean {
+        if (lowerLine.contains('?') || lowerLine.contains('？')) return false
+        if (ALIPAY_RED_PACKET_DEPOSIT_EXCLUSIONS.any { lowerLine.contains(it) }) return false
+        return ALIPAY_RED_PACKET_DEPOSIT_CUES.any { lowerLine.contains(it) }
+    }
+
+    private fun isUnopenedAlipayRedPacketWindow(
+        packageName: String,
+        className: String,
+        lines: List<String>,
+        lowerLines: List<String>,
+        fields: List<ExtractedField> = emptyList()
+    ): Boolean {
+        if (!packageName.equals(PKG_ALIPAY, ignoreCase = true)) return false
+        if (hasFormalAlipayBillAnchors(className, lowerLines, fields)) return false
+        if (lowerLines.any { isAlipayRedPacketDepositLine(it) }) return false
+
+        val hasRedPacketContext = lowerLines.any { line ->
+            line.contains("红包") || line.contains("口令") || line.contains("恭喜发财") || line.contains("大吉大利")
+        }
+        if (!hasRedPacketContext) return false
+
+        val hasUnopenedAction = hasUnopenedRedPacketButton(lines) || lowerLines.any { line ->
+            val trimmed = line.trim()
+            trimmed == "拆" ||
+                ALIPAY_RED_PACKET_UNOPENED_MARKERS.any { marker -> trimmed.contains(marker) }
+        }
+        if (hasUnopenedAction) return true
+
+        if (lowerLines.any { line ->
+                ALIPAY_RED_PACKET_SEND_PREP_STRONG_MARKERS.any { marker -> line.contains(marker) }
+            }
+        ) {
+            return true
+        }
+
+        val hasClaimOrSentDetailCue = hasAlipayRedPacketSelfSentCue(lowerLines, fields) ||
+            lines.any { line ->
+                RED_PACKET_PROGRESS_REGEX.containsMatchIn(line) ||
+                    RED_PACKET_COUNT_TOTAL_REGEX.containsMatchIn(line) ||
+                    RED_PACKET_GROUP_SUMMARY_REGEX.containsMatchIn(line)
+            }
+        if (hasClaimOrSentDetailCue) return false
+
+        return lowerLines.any { line ->
+            ALIPAY_RED_PACKET_SEND_PREP_SOFT_MARKERS.any { marker -> line.contains(marker) }
+        }
+    }
+
+    private fun hasAlipayRedPacketSelfSentCue(
+        lowerLines: List<String>,
+        fields: List<ExtractedField>
+    ): Boolean {
+        if (fields.any {
+                it.key == FieldKey.TIME && (it.rawLabel.contains("发出时间") || it.rawLabel.contains("发红包时间"))
+            }
+        ) {
+            return true
+        }
+        return lowerLines.any { rawLine ->
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty() ||
+                trimmed.contains("答谢") ||
+                trimmed.contains("未被领") ||
+                trimmed.contains("自动到账") ||
+                trimmed.contains("记录")
+            ) {
+                false
+            } else {
+                trimmed == "我的红包" ||
+                    ALIPAY_RED_PACKET_SELF_SENT_CUES.any { cue -> trimmed.contains(cue) }
+            }
+        }
+    }
+
+    private fun isAlipayMarketingRedPacketPage(
+        packageName: String,
+        className: String,
+        lowerLines: List<String>,
+        fields: List<ExtractedField>
+    ): Boolean {
+        if (!packageName.equals(PKG_ALIPAY, ignoreCase = true)) return false
+        if (hasFormalAlipayBillAnchors(className, lowerLines, fields)) return false
+        if (lowerLines.any { isAlipayRedPacketDepositLine(it) }) return false
+        val hasRealPayResult = lowerLines.take(12).any { line ->
+            line == "支付成功" || line == "付款成功" || line == "交易成功" || line == "免密支付成功"
+        }
+        if (hasRealPayResult) return false
+        return lowerLines.any { line ->
+            ALIPAY_RED_PACKET_MARKETING_MARKERS.any { marker -> line.contains(marker) }
+        }
+    }
+
+    private fun isAlipayRedPacketDetail(
+        packageName: String,
+        className: String,
+        lines: List<String>,
+        lowerLines: List<String>,
+        fields: List<ExtractedField>
+    ): Boolean {
+        if (!packageName.equals(PKG_ALIPAY, ignoreCase = true)) return false
+        if (isBlockedChatOrFeedWindow(packageName, className)) return false
+
+        val lowerJoined = lowerLines.joinToString("\n")
+        if (CHAT_STRONG_MARKERS.any { lowerJoined.contains(it) }) return false
+        if (lowerLines.contains("表情") && lowerLines.contains("发送")) return false
+        if (lowerLines.contains("首页") && lowerLines.contains("理财") && lowerLines.contains("我的")) return false
+        if (ALIPAY_FEED_CARD_MARKERS.any { marker -> lowerLines.any { it.contains(marker) } }) return false
+        if (CARD_JUMP_DETAIL_BUTTONS.any { btn -> lowerLines.any { it == btn || it.contains(btn) } }) return false
+
+        if (hasFormalAlipayBillAnchors(className, lowerLines, fields)) return false
+        if (isUnopenedAlipayRedPacketWindow(packageName, className, lines, lowerLines, fields)) return false
+        if (isAlipayMarketingRedPacketPage(packageName, className, lowerLines, fields)) return false
+
+        val hasDepositLine = lowerLines.any { isAlipayRedPacketDepositLine(it) }
+        val hasOwnerTitle = lines.take(14).any { rawLine ->
+            val trimmed = rawLine.trim()
+            RED_PACKET_OWNER_TITLE_REGEX.matches(trimmed) || RED_PACKET_FROM_SENDER_REGEX.matches(trimmed)
+        }
+        val hasRedPacketKeyword = lowerLines.any { line ->
+            line.contains("红包") || line.contains("恭喜发财") || line.contains("大吉大利") ||
+                line.contains("手气最佳") || line.contains("拼手气")
+        }
+        if (hasDepositLine && (hasRedPacketKeyword || hasOwnerTitle)) {
+            return true
+        }
+
+        // 无本人入账行时，拦截聊天红包消息气泡（排除详情页底部的「查看红包记录」「查看红包详情」）
+        if (lowerLines.any { line ->
+                CHAT_BUBBLE_MARKERS.any { marker ->
+                    marker != "恭喜发财" && marker != "大吉大利" && matchesChatBubbleMarker(line, marker)
+                }
+            }
+        ) {
+            return false
+        }
+
+        val hasProgressOrSummary = lines.any { line ->
+            RED_PACKET_PROGRESS_REGEX.containsMatchIn(line) ||
+                RED_PACKET_COUNT_TOTAL_REGEX.containsMatchIn(line) ||
+                RED_PACKET_GROUP_SUMMARY_REGEX.containsMatchIn(line)
+        }
+        val hasDetailFooterOrExclusive = lowerLines.any { line ->
+            ALIPAY_RED_PACKET_DETAIL_EXCLUSIVE_CUES.any { line.contains(it) }
+        }
+        if (hasProgressOrSummary && (hasRedPacketKeyword || hasOwnerTitle || hasDetailFooterOrExclusive)) {
+            return true
+        }
+
+        val hasExpiredOrMissed = lowerLines.any { line ->
+            ALIPAY_RED_PACKET_EXPIRED_OR_MISSED_MARKERS.any { line.contains(it) }
+        }
+        if (hasExpiredOrMissed && (
+                hasOwnerTitle ||
+                    hasDetailFooterOrExclusive ||
+                    lowerLines.any {
+                        it.contains("手慢了") ||
+                            it.contains("红包派完了") ||
+                            it.contains("超过24小时") ||
+                            it.contains("口令红包")
+                    }
+                )
+        ) {
+            return true
+        }
+
+        val hasExhausted = lowerLines.any { line ->
+            ALIPAY_RED_PACKET_EXHAUSTED_MARKERS.any { line.contains(it) }
+        }
+        if (hasExhausted && (hasOwnerTitle || hasDetailFooterOrExclusive)) {
+            return true
+        }
+
+        if (hasAlipayRedPacketSelfSentCue(lowerLines, fields) && (
+                hasOwnerTitle ||
+                    hasDetailFooterOrExclusive ||
+                    lowerLines.any { it.contains("口令红包") || it.contains("个红包") }
+                )
+        ) {
+            return true
+        }
+
+        if ((hasOwnerTitle || lowerLines.any { it.contains("红包答谢") }) && hasDetailFooterOrExclusive) {
+            return true
+        }
+
+        return lines.any { RED_PACKET_TOTAL_COUNT_REGEX.containsMatchIn(it) } &&
+            (hasDetailFooterOrExclusive || hasOwnerTitle)
+    }
+
+    private fun hasSubstantiveAlipayRedPacketDetailContent(
+        lines: List<String>,
+        lowerLines: List<String>,
+        fields: List<ExtractedField>,
+        ignoredLineIndices: Set<Int>
+    ): Boolean {
+        if (lowerLines.any { isAlipayRedPacketDepositLine(it) }) return true
+        if (lowerLines.any { line -> ALIPAY_RED_PACKET_EXPIRED_OR_MISSED_MARKERS.any { line.contains(it) } }) return true
+        if (lowerLines.any { line -> ALIPAY_RED_PACKET_EXHAUSTED_MARKERS.any { line.contains(it) } }) return true
+        if (hasAlipayRedPacketSelfSentCue(lowerLines, fields)) return true
+        if (lowerLines.any { it.contains("手气最佳") }) return true
+        if (lines.any {
+                RED_PACKET_PROGRESS_REGEX.containsMatchIn(it) ||
+                    RED_PACKET_COUNT_TOTAL_REGEX.containsMatchIn(it) ||
+                    RED_PACKET_GROUP_SUMMARY_REGEX.containsMatchIn(it)
+            }
+        ) {
+            return true
+        }
+        return hasAnyPositiveAmountLine(lines, fields, ignoredLineIndices)
+    }
+
+    private fun parseAlipayRedPacketDetail(
+        snapshot: ScreenSnapshot,
+        lines: List<String>,
+        lowerLines: List<String>,
+        normalizedLines: List<NormalizedLine>,
+        fields: List<ExtractedField>,
+        ignoredLineIndices: Set<Int>,
+        summaryText: String,
+        orderNo: String,
+        aliases: List<AccountAliasEntity>,
+        accounts: List<AccountEntity>,
+        categories: List<CategoryEntity>
+    ): ScreenParseOutcome {
+        if (isUnopenedAlipayRedPacketWindow(snapshot.packageName, snapshot.className, lines, lowerLines, fields)) {
+            return ScreenParseOutcome(
+                pageKind = ScreenPageKind.UNKNOWN,
+                draft = null,
+                orderNo = orderNo,
+                dedupFingerprint = "",
+                summaryText = summaryText,
+                shouldFallbackToLlm = false,
+                ignoredReason = "未拆开或发红包准备弹窗，不触发记账"
+            )
+        }
+
+        val depositIdx = lowerLines.indexOfFirst { isAlipayRedPacketDepositLine(it) }
+        val hasDepositedToAlipay = depositIdx >= 0
+        val rawPaymentMethod = sanitizePaymentMethodText(extractFirstFieldValue(fields, FieldKey.PAYMENT_METHOD))
+
+        val txType: String
+        val amountMicros: Long?
+        val goodsDesc: String
+        val accountRoutingPaymentMethod: String
+
+        if (hasDepositedToAlipay) {
+            txType = TransactionType.INCOME
+            amountMicros = extractReceivedRedPacketAmountMicros(
+                lines = lines,
+                normalizedLines = normalizedLines,
+                depositIdx = depositIdx,
+                depositCues = ALIPAY_RED_PACKET_DEPOSIT_CUES
+            )
+            val senderName = extractRedPacketSender(lines)
+            goodsDesc = if (senderName.isNotBlank()) "来自${senderName}的红包" else extractGoods(fields)
+            val depositLine = lowerLines[depositIdx]
+            val defaultAccountMethod = if (depositLine.contains("余额宝")) "余额宝" else "支付宝余额"
+            accountRoutingPaymentMethod = rawPaymentMethod.ifBlank { defaultAccountMethod }
+        } else {
+            val hasExpiredOrMissed = lowerLines.any { line ->
+                ALIPAY_RED_PACKET_EXPIRED_OR_MISSED_MARKERS.any { line.contains(it) }
+            }
+            if (hasExpiredOrMissed) {
+                return ScreenParseOutcome(
+                    pageKind = ScreenPageKind.BILL_DETAIL,
+                    draft = null,
+                    orderNo = orderNo,
+                    dedupFingerprint = "",
+                    summaryText = summaryText,
+                    shouldFallbackToLlm = false,
+                    ignoredReason = "支付宝红包已领完或已过期，不触发记账"
+                )
+            }
+
+            val otherPersonSender = extractRedPacketSender(lines)
+            if (otherPersonSender.isNotBlank()) {
+                return ScreenParseOutcome(
+                    pageKind = ScreenPageKind.BILL_DETAIL,
+                    draft = null,
+                    orderNo = orderNo,
+                    dedupFingerprint = "",
+                    summaryText = summaryText,
+                    shouldFallbackToLlm = false,
+                    ignoredReason = "他人支付宝红包未领取，不触发记账"
+                )
+            }
+
+            val hasThankYouSection = lowerLines.any { line ->
+                line.contains("红包答谢") || line.contains("答谢红包")
+            }
+            val hasSelfSentCue = hasAlipayRedPacketSelfSentCue(lowerLines, fields)
+            if (hasThankYouSection || !hasSelfSentCue) {
+                val hasExhaustedMarker = lowerLines.any { line ->
+                    ALIPAY_RED_PACKET_EXHAUSTED_MARKERS.any { line.contains(it) }
+                }
+                val reason = if (hasExhaustedMarker) {
+                    "支付宝红包已领完或已过期，不触发记账"
+                } else {
+                    "未确认本人发出的支付宝红包，不自动记账"
+                }
+                return ScreenParseOutcome(
+                    pageKind = ScreenPageKind.BILL_DETAIL,
+                    draft = null,
+                    orderNo = orderNo,
+                    dedupFingerprint = "",
+                    summaryText = summaryText,
+                    shouldFallbackToLlm = false,
+                    ignoredReason = reason
+                )
+            }
+
+            txType = TransactionType.EXPENSE
+            amountMicros = extractSentRedPacketAmountMicros(lines, normalizedLines, fields, ignoredLineIndices)
+            goodsDesc = extractGoods(fields)
+            accountRoutingPaymentMethod = rawPaymentMethod
+        }
+
+        if (amountMicros == null || amountMicros <= 0L) {
+            return ScreenParseOutcome(
+                pageKind = ScreenPageKind.BILL_DETAIL,
+                draft = null,
+                orderNo = orderNo,
+                dedupFingerprint = if (orderNo.isNotBlank()) "ORDER:$orderNo" else "",
+                summaryText = summaryText,
+                shouldFallbackToLlm = true,
+                ignoredReason = ""
+            )
+        }
+
+        val merchant = "支付宝红包"
+        val origCurrency = CurrencyCatalog.DEFAULT_BASE_CURRENCY
+        val timestamp = extractRedPacketTimestamp(
+            fields = fields,
+            lines = lines,
+            preferredAmountMicros = if (txType == TransactionType.INCOME) amountMicros else null,
+            fallbackMillis = snapshot.capturedAtMillis
+        )
+        val accountContextSummary = if (hasDepositedToAlipay && rawPaymentMethod.isBlank()) {
+            accountRoutingPaymentMethod
+        } else {
+            summaryText
+        }
+        val accountHint = extractAccountHint(accountRoutingPaymentMethod, accountContextSummary)
+        val activeAccounts = accounts.filter { !it.archived }.ifEmpty { accounts }
+        val accountId = resolveScreenAccountId(
+            packageName = snapshot.packageName,
+            summaryText = accountContextSummary,
+            paymentMethodText = accountRoutingPaymentMethod,
+            accountHint = accountHint,
+            routingCurrency = origCurrency,
+            aliases = aliases,
+            accounts = activeAccounts
+        )
+
+        val preferredDefaultCat = if (txType == TransactionType.INCOME) "收到红包" else "红包礼金"
+        val categoryContext = listOf(merchant, goodsDesc)
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+        val resolvedCategory = localRuleParser.resolveCategory(
+            type = txType,
+            merchant = merchant,
+            fullText = categoryContext,
+            ruleDefaultCategoryName = preferredDefaultCat,
+            categories = categories
+        )
+        val resolvedCategoryName = resolvedCategory?.name ?: preferredDefaultCat
+
+        val note = buildCompactNote(
+            goodsDesc = goodsDesc,
+            merchant = merchant,
+            paymentMethodText = rawPaymentMethod,
+            orderNo = orderNo,
+            isOrderDetail = false
+        )
+
+        val autoTags = localRuleParser.inferAutoTags(
+            sourcePackage = snapshot.packageName,
+            merchant = merchant,
+            fullText = listOf(goodsDesc, note).filter { it.isNotBlank() }.distinct().joinToString(" "),
+            categoryName = resolvedCategoryName,
+            currency = origCurrency
+        )
+
+        val dedupFingerprint = if (orderNo.isNotBlank()) {
+            "ORDER:$orderNo"
+        } else {
+            "SCREEN:${snapshot.packageName}:$txType:$origCurrency:$amountMicros:${timestamp / 60_000L}:$merchant"
+        }
+
+        val draft = ParsedBillDraft(
+            type = txType,
+            origAmountMicros = amountMicros,
+            origCurrency = origCurrency,
+            accountId = accountId,
+            accountHint = accountHint,
+            categoryId = resolvedCategory?.id,
+            categoryName = resolvedCategoryName,
+            merchant = merchant,
+            note = note,
+            timestamp = timestamp,
+            confidence = 0.95f,
+            parserUsed = "SCREEN_BILL_DETAIL",
+            externalOrderNo = orderNo,
+            manualAccountAmountMicros = null,
+            tags = autoTags
+        )
+
+        return ScreenParseOutcome(
+            pageKind = ScreenPageKind.BILL_DETAIL,
+            draft = draft,
+            orderNo = orderNo,
+            dedupFingerprint = dedupFingerprint,
+            summaryText = summaryText,
+            shouldFallbackToLlm = false,
+            ignoredReason = ""
+        )
+    }
+
     private fun extractWeChatRedPacketCount(
         lines: List<String>,
         fields: List<ExtractedField>
@@ -1736,6 +2204,21 @@ class ScreenBillParser(
     ): Long? {
         val depositIdx = lowerLines.indexOfFirst { isWeChatRedPacketDepositLine(it) }
         if (depositIdx < 0) return null
+        return extractReceivedRedPacketAmountMicros(
+            lines = lines,
+            normalizedLines = normalizedLines,
+            depositIdx = depositIdx,
+            depositCues = WECHAT_RED_PACKET_DEPOSIT_CUES
+        )
+    }
+
+    private fun extractReceivedRedPacketAmountMicros(
+        lines: List<String>,
+        normalizedLines: List<NormalizedLine>,
+        depositIdx: Int,
+        depositCues: List<String>
+    ): Long? {
+        if (depositIdx < 0 || depositIdx >= lines.size) return null
 
         val splitResult = extractSplitRedPacketAmountRun(lines, depositIdx)
         val splitRange = splitResult?.first
@@ -1750,7 +2233,8 @@ class ScreenBillParser(
             if (line.isEmpty()) continue
             if (FULL_DATETIME_REGEX.containsMatchIn(line) ||
                 MONTH_DAY_TIME_REGEX.containsMatchIn(line) ||
-                TIME_ONLY_STRIP_REGEX.matches(line)
+                TIME_ONLY_STRIP_REGEX.matches(line) ||
+                TIME_ONLY_CAPTURE_REGEX.matches(line)
             ) {
                 continue
             }
@@ -1817,7 +2301,7 @@ class ScreenBillParser(
         }
 
         val depositLine = lines[depositIdx]
-        val matchedCueIdx = WECHAT_RED_PACKET_DEPOSIT_CUES
+        val matchedCueIdx = depositCues
             .mapNotNull { cue -> depositLine.indexOf(cue, ignoreCase = true).takeIf { it >= 0 } }
             .minOrNull()
         val beforeDepositOnSameLine = if (matchedCueIdx != null && matchedCueIdx > 0) {
@@ -1836,7 +2320,7 @@ class ScreenBillParser(
             sameLineFound.lastOrNull { it.amountMicros > 0L }?.let { return it.amountMicros }
         }
 
-        // 兜底：识别 LuckyMoneyAutoScrollView 将金额拆成多个独立短文本节点（如 ["1","2",".","3","4","元"]）
+        // 兜底：识别将金额拆成多个独立短文本节点（如 ["1","2",".","3","4","元"] 或 ["3","0",".","0","0","元"]）
         splitResult?.second?.takeIf { it > 0L }?.let { return it }
         return null
     }
@@ -1889,7 +2373,7 @@ class ScreenBillParser(
         return null
     }
 
-    private fun extractSentWeChatRedPacketAmountMicros(
+    private fun extractSentRedPacketAmountMicros(
         lines: List<String>,
         normalizedLines: List<NormalizedLine>,
         fields: List<ExtractedField>,
@@ -1934,8 +2418,8 @@ class ScreenBillParser(
         )?.origAmountMicros
     }
 
-    private fun extractWeChatRedPacketSender(lines: List<String>): String {
-        for (rawLine in lines.take(10)) {
+    private fun extractRedPacketSender(lines: List<String>): String {
+        for (rawLine in lines.take(14)) {
             val line = rawLine.trim()
             if (line.isEmpty()) continue
             RED_PACKET_FROM_SENDER_REGEX.matchEntire(line)?.groupValues?.getOrNull(1)?.trim()?.let { name ->
@@ -1968,12 +2452,11 @@ class ScreenBillParser(
         for (raw in sortedTimeValues) {
             parseDateTimeMillis(raw, fallbackMillis)?.let { return it }
         }
-        for (line in lines) {
-            parseDateTimeMillis(line, fallbackMillis)?.let { return it }
-        }
 
         val summaryIdx = lines.indexOfFirst { line ->
-            isWeChatRedPacketDepositLine(line.lowercase(Locale.ROOT)) ||
+            val lower = line.lowercase(Locale.ROOT)
+            isWeChatRedPacketDepositLine(lower) ||
+                isAlipayRedPacketDepositLine(lower) ||
                 RED_PACKET_PROGRESS_REGEX.containsMatchIn(line) ||
                 RED_PACKET_COUNT_TOTAL_REGEX.containsMatchIn(line) ||
                 RED_PACKET_GROUP_SUMMARY_REGEX.containsMatchIn(line) ||
@@ -1981,11 +2464,30 @@ class ScreenBillParser(
         }
         val listStartIdx = if (summaryIdx >= 0 && summaryIdx + 1 < lines.size) summaryIdx + 1 else 0
 
-        // 群红包收到场景优先匹配与本人实得金额相邻的领取时间 HH:mm
+        // 收到红包场景优先匹配领取记录中与本人实得金额相邻的领取时间（含 今天/昨天 HH:mm(:ss) 与完整日期时间）
         if (preferredAmountMicros != null && preferredAmountMicros > 0L) {
             for (idx in listStartIdx until lines.size) {
                 val trimmed = lines[idx].trim()
-                if (!isStandaloneAmountLine(trimmed)) continue
+                if (!isStandaloneAmountLine(trimmed)) {
+                    if (RED_PACKET_PROGRESS_REGEX.containsMatchIn(trimmed) ||
+                        RED_PACKET_COUNT_TOTAL_REGEX.containsMatchIn(trimmed) ||
+                        RED_PACKET_TOTAL_AMOUNT_REGEX.containsMatchIn(trimmed)
+                    ) {
+                        continue
+                    }
+                    val inlineCandidates = extractCandidatesFromText(
+                        text = trimmed,
+                        role = AmountRole.GENERIC,
+                        lineIndex = idx,
+                        allowBareDecimal = false,
+                        allowBareInteger = false
+                    )
+                    if (inlineCandidates.any { it.amountMicros == preferredAmountMicros }) {
+                        parseDateTimeMillis(trimmed, fallbackMillis)?.let { return it }
+                        parseInlineTimeOnlyMillis(trimmed, fallbackMillis)?.let { return it }
+                    }
+                    continue
+                }
                 val found = extractCandidatesFromText(
                     text = trimmed,
                     role = AmountRole.GENERIC,
@@ -1994,16 +2496,30 @@ class ScreenBillParser(
                     allowBareInteger = false
                 )
                 if (found.any { it.amountMicros == preferredAmountMicros }) {
-                    for (offset in intArrayOf(-1, -2, 1)) {
+                    val nextLine = lines.getOrNull(idx + 1)?.trim().orEmpty()
+                    val offsets = if (nextLine.contains("手气最佳")) {
+                        intArrayOf(-1, 1, 2, -2)
+                    } else {
+                        intArrayOf(-1, 1, -2, 2)
+                    }
+                    for (offset in offsets) {
                         val neighborIdx = idx + offset
                         if (neighborIdx in listStartIdx until lines.size) {
-                            parseTimeOnlyMillis(lines[neighborIdx].trim(), fallbackMillis)?.let { return it }
+                            val neighbor = lines[neighborIdx].trim()
+                            parseDateTimeMillis(neighbor, fallbackMillis)?.let { return it }
+                            parseTimeOnlyMillis(neighbor, fallbackMillis)?.let { return it }
                         }
                     }
                 }
             }
         }
 
+        for (idx in listStartIdx until lines.size) {
+            parseDateTimeMillis(lines[idx], fallbackMillis)?.let { return it }
+        }
+        for (idx in 0 until listStartIdx) {
+            parseDateTimeMillis(lines[idx], fallbackMillis)?.let { return it }
+        }
         for (idx in listStartIdx until lines.size) {
             parseTimeOnlyMillis(lines[idx].trim(), fallbackMillis)?.let { return it }
         }
@@ -2019,6 +2535,25 @@ class ScreenBillParser(
         val hour = m.groupValues.getOrNull(2)?.toIntOrNull() ?: return null
         val minute = m.groupValues.getOrNull(3)?.toIntOrNull() ?: return null
         val second = m.groupValues.getOrNull(4)?.toIntOrNull() ?: 0
+        return resolveTimeOnlyMillis(dayPrefix, hour, minute, second, fallbackMillis)
+    }
+
+    private fun parseInlineTimeOnlyMillis(text: String, fallbackMillis: Long): Long? {
+        val m = TIME_ONLY_INLINE_REGEX.find(text.trim()) ?: return null
+        val dayPrefix = m.groupValues.getOrNull(1).orEmpty()
+        val hour = m.groupValues.getOrNull(2)?.toIntOrNull() ?: return null
+        val minute = m.groupValues.getOrNull(3)?.toIntOrNull() ?: return null
+        val second = m.groupValues.getOrNull(4)?.toIntOrNull() ?: 0
+        return resolveTimeOnlyMillis(dayPrefix, hour, minute, second, fallbackMillis)
+    }
+
+    private fun resolveTimeOnlyMillis(
+        dayPrefix: String,
+        hour: Int,
+        minute: Int,
+        second: Int,
+        fallbackMillis: Long
+    ): Long? {
         if (hour !in 0..23 || minute !in 0..59 || second !in 0..59) return null
         val fallbackDateTime = Instant.ofEpochMilli(fallbackMillis).atZone(zoneId).toLocalDateTime()
         if (dayPrefix == "昨天") {
@@ -2033,6 +2568,7 @@ class ScreenBillParser(
             minute,
             second
         ) ?: return null
+        if (dayPrefix == "今天") return sameDayMillis
         return if (sameDayMillis > fallbackMillis + 5 * 60_000L) {
             val yesterday = fallbackDateTime.minusDays(1)
             toEpochMillis(yesterday.year, yesterday.monthValue, yesterday.dayOfMonth, hour, minute, second)
@@ -2285,9 +2821,23 @@ class ScreenBillParser(
         return lower.startsWith("网页由") || lower.startsWith("该网页由") || lower.startsWith("此网页由")
     }
 
+    private fun matchesChatBubbleMarker(lowerLine: String, marker: String): Boolean {
+        if (!lowerLine.contains(marker)) return false
+        if (marker == "查看红包" &&
+            (lowerLine.contains("查看红包记录") || lowerLine.contains("查看红包详情"))
+        ) {
+            return false
+        }
+        return true
+    }
+
     private fun addOrCoalesceLine(merged: MutableList<NormalizedLine>, item: NormalizedLine) {
         val last = merged.lastOrNull()
-        if (last != null && last.text == item.text) {
+        val isSingleDigit = item.text.length == 1 && item.text[0].isDigit()
+        if (last != null &&
+            (!isSingleDigit || last.isContentDesc != item.isContentDesc) &&
+            last.text == item.text
+        ) {
             merged[merged.lastIndex] = combineNormalizedLines(item.text, listOf(last, item))
         } else {
             merged.add(item)
@@ -2611,6 +3161,9 @@ class ScreenBillParser(
         if (normalized in UI_STOP_WORDS || UI_STOP_PREFIXES.any { normalized.startsWith(it) }) return false
         if (PAY_SUCCESS_PHRASES.any { normalized == it } || IGNORED_STATUS_KEYWORDS.any { normalized == it }) return false
         if (CHAT_BUBBLE_MARKERS.any { normalized.contains(it) }) return false
+        if (RED_PACKET_OWNER_TITLE_REGEX.matches(normalized) || RED_PACKET_FROM_SENDER_REGEX.matches(normalized)) {
+            return false
+        }
         if (INACTIVE_DISCOUNT_SELECTOR_FIELD_EXCLUSION_REGEX.containsMatchIn(normalized)) return false
         return IGNORED_FIELD_LABEL_REGEX.containsMatchIn(normalized)
     }
@@ -2766,6 +3319,31 @@ class ScreenBillParser(
             return ScreenPageKind.UNKNOWN to ""
         }
 
+        if (isUnopenedAlipayRedPacketWindow(packageName, className, lines, lowerLines, fields)) {
+            return ScreenPageKind.UNKNOWN to "未拆开或发红包准备弹窗，不触发记账"
+        }
+
+        if (isAlipayMarketingRedPacketPage(packageName, className, lowerLines, fields)) {
+            return ScreenPageKind.UNKNOWN to "支付宝营销领券或活动红包页，不触发记账"
+        }
+
+        val isAlipayRedPacket = isAlipayRedPacketDetail(
+            packageName = packageName,
+            className = className,
+            lines = lines,
+            lowerLines = lowerLines,
+            fields = fields
+        )
+        if (isAlipayRedPacket) {
+            if (hasUnopenedRedPacketButton(lines)) {
+                return ScreenPageKind.UNKNOWN to "未拆开的支付宝红包封面，不触发记账"
+            }
+            if (hasSubstantiveAlipayRedPacketDetailContent(lines, lowerLines, fields, ignoredLineIndices)) {
+                return ScreenPageKind.BILL_DETAIL to ""
+            }
+            return ScreenPageKind.UNKNOWN to ""
+        }
+
         val distinctDetailKeys = fields
             .map { it.key }
             .filter { it in DETAIL_SIGNAL_KEYS }
@@ -2815,7 +3393,7 @@ class ScreenBillParser(
         // 聊天红包 / 转账消息气泡强特征（排除带完整账单服务锚点的真实详情页）
         if (!hasDetailAnchorMarker &&
             strongDetailOnlyCount < 2 &&
-            CHAT_BUBBLE_MARKERS.any { marker -> lowerLines.any { it.contains(marker) } }
+            CHAT_BUBBLE_MARKERS.any { marker -> lowerLines.any { matchesChatBubbleMarker(it, marker) } }
         ) {
             return ScreenPageKind.UNKNOWN to "聊天或服务号对话框不触发"
         }
@@ -3432,7 +4010,7 @@ class ScreenBillParser(
             return true
         }
         if (!hasDetailAnchorMarker && strongDetailOnlyCount < 2 &&
-            CHAT_BUBBLE_MARKERS.any { marker -> lowerLines.any { it.contains(marker) } }
+            CHAT_BUBBLE_MARKERS.any { marker -> lowerLines.any { matchesChatBubbleMarker(it, marker) } }
         ) {
             return true
         }
@@ -5322,9 +5900,12 @@ class ScreenBillParser(
                 if (matched) return alias.accountId
             }
 
-            accounts.firstOrNull { acc ->
-                acc.name.length >= 2 && paymentMethodText.contains(acc.name, ignoreCase = true)
-            }?.let { return it.id }
+            accounts
+                .filter { acc ->
+                    acc.name.length >= 2 && paymentMethodText.contains(acc.name, ignoreCase = true)
+                }
+                .maxByOrNull { it.name.length }
+                ?.let { return it.id }
 
             val instrumentCore = paymentMethodText
                 .replace(PAYMENT_INSTRUMENT_SUFFIX_STRIP_REGEX, "")
@@ -6686,17 +7267,162 @@ class ScreenBillParser(
             "查看我的红包记录",
             "红包记录"
         )
-        private val RED_PACKET_OWNER_TITLE_REGEX = Regex(
-            "^(.{1,24}?)(?:发出的|的(?:拼手气|普通|专属|拜年|群)?)红包(?:[,，\\s]*(?:拼手气红包|拼手气|专属红包|拼|专))?$"
+        private val ALIPAY_RED_PACKET_DEPOSIT_CUES = listOf(
+            "领取成功，已存入余额",
+            "领取成功,已存入余额",
+            "已存入余额",
+            "已存入支付宝余额",
+            "已存入余额宝",
+            "已转入余额",
+            "已转入支付宝余额",
+            "已转入余额宝",
+            "已入账余额",
+            "已入账支付宝余额",
+            "已入账余额宝"
         )
-        private val RED_PACKET_FROM_SENDER_REGEX = Regex("^来自(.{1,24}?)的红包$")
+
+        private val ALIPAY_RED_PACKET_DEPOSIT_EXCLUSIONS = listOf(
+            "未领",
+            "未被领",
+            "自动到账",
+            "收款后",
+            "退回",
+            "退款",
+            "将于",
+            "若24小时",
+            "24小时内"
+        )
+
+        private val ALIPAY_FORMAL_BILL_ANCHORS = listOf(
+            "交易单号",
+            "商户单号",
+            "商家订单号",
+            "订单号",
+            "账单详情",
+            "交易详情",
+            "账单分类",
+            "账单管理",
+            "服务详情",
+            "创建时间",
+            "付款方式",
+            "收款方式",
+            "商品说明",
+            "红包说明"
+        )
+
+        private val ALIPAY_RED_PACKET_UNOPENED_MARKERS = listOf(
+            "拆红包",
+            "开红包",
+            "输入口令",
+            "请输入口令",
+            "输入红包口令",
+            "复制口令",
+            "立即领取红包",
+            "马上抢"
+        )
+
+        private val ALIPAY_RED_PACKET_SEND_PREP_STRONG_MARKERS = listOf(
+            "塞钱进红包",
+            "塞入红包",
+            "填写口令",
+            "设置口令"
+        )
+
+        private val ALIPAY_RED_PACKET_SEND_PREP_SOFT_MARKERS = listOf(
+            "总金额",
+            "单个金额",
+            "红包总金额"
+        )
+
+        private val ALIPAY_RED_PACKET_MARKETING_MARKERS = listOf(
+            "天天领红包",
+            "天天抢红包",
+            "扫码领红包",
+            "到店付款红包",
+            "实体店红包",
+            "线下消费红包",
+            "通用消费红包",
+            "余额宝消费红包",
+            "消费红包",
+            "红包码",
+            "赚赏金",
+            "邀好友领红包",
+            "分享赚红包",
+            "领红包抵现",
+            "付款时抵扣",
+            "到店付款可用",
+            "消费抵扣",
+            "满减红包",
+            "扫一扫使用",
+            "去使用红包",
+            "有效期至"
+        )
+
+        private val ALIPAY_RED_PACKET_DETAIL_EXCLUSIVE_CUES = listOf(
+            "查看红包记录",
+            "查看我的红包记录",
+            "红包记录",
+            "手气最佳",
+            "红包答谢",
+            "未领取的红包",
+            "查看领取详情"
+        )
+
+        private val ALIPAY_RED_PACKET_SELF_SENT_CUES = listOf(
+            "我发出的红包",
+            "我发的红包",
+            "我发的口令红包",
+            "我发出的口令红包",
+            "未领取的红包，将于24小时后",
+            "未领取的红包,将于24小时后",
+            "未领取的红包将于24小时后",
+            "未领取的红包",
+            "等待对方领取",
+            "对方已领取",
+            "发出时间",
+            "发红包时间"
+        )
+
+        private val ALIPAY_RED_PACKET_EXPIRED_OR_MISSED_MARKERS = listOf(
+            "手慢了，红包派完了",
+            "手慢了,红包派完了",
+            "手慢了，红包已领完",
+            "手慢了,红包已领完",
+            "手慢了",
+            "红包派完了",
+            "该红包已超过24小时",
+            "红包已超过24小时",
+            "红包已过期",
+            "已过期",
+            "红包已失效",
+            "已失效",
+            "已退回"
+        )
+
+        private val ALIPAY_RED_PACKET_EXHAUSTED_MARKERS = listOf(
+            "红包已领完",
+            "红包已被领完",
+            "已领完",
+            "已被领完",
+            "已被抢光",
+            "已抢光"
+        )
+
+        private val RED_PACKET_OWNER_TITLE_REGEX = Regex(
+            "^(.{1,24}?)(?:发出的|发的|的)(?:拼手气|普通|专属|拜年|群|口令)?红包(?:[,，\\s]*(?:拼手气红包|口令红包|拼手气|专属红包|口令|拼|专))?$"
+        )
+        private val RED_PACKET_FROM_SENDER_REGEX = Regex(
+            "^来自(.{1,24}?)的(?:拼手气|普通|专属|拜年|群|口令)?红包$"
+        )
         private val SPLIT_RED_PACKET_NODE_REGEX = Regex("^[¥￥0-9.,元]+$")
         private val SPLIT_ALREADY_DECIMAL_REGEX = Regex("\\d+\\.\\d+")
         private val INVALID_RED_PACKET_SENDER_NAMES = setOf(
             "我", "本人", "未领取", "已领取", "收到", "发出", "我发出",
-            "微信", "支付宝", "qq", "拼手气", "普通", "专属", "拜年", "群"
+            "微信", "支付宝", "qq", "拼手气", "普通", "专属", "拜年", "群",
+            "口令", "答谢", "消费"
         )
         private val TIME_ONLY_CAPTURE_REGEX = Regex("^(?:(昨天|今天)\\s*)?(\\d{1,2}):(\\d{2})(?::(\\d{2}))?$")
+        private val TIME_ONLY_INLINE_REGEX = Regex("(?:^|\\s)(?:(昨天|今天)\\s*)?(\\d{1,2}):(\\d{2})(?::(\\d{2}))?(?=$|\\s)")
 
         private val WECHAT_BLOCKED_WINDOW_TOKENS = listOf(
             "launcherui",
@@ -8376,7 +9102,9 @@ class ScreenBillParser(
         private val WEBVIEW_CHROME_ONLY_WORDS = setOf(
             "返回", "关闭", "更多", "分享", "刷新", "投诉",
             "账单详情", "交易详情", "收支详情", "转账详情", "收款详情", "退款详情", "订单详情",
-            "微信支付", "支付宝", "全部账单"
+            "微信支付", "支付宝", "全部账单",
+            "下拉查看封面", "关闭小程序", "退出小程序", "小程序菜单", "更多选项", "更多菜单", "菜单",
+            "红包详情", "口令红包", "支付宝红包", "红包", "···", "..."
         )
 
         private val CASHIER_PACKAGES = setOf(
@@ -8488,7 +9216,8 @@ class ScreenBillParser(
             "淘宝闪购", "等待商家接单", "待商家接单", "商家已接单", "商家备餐中",
             "骑士", "骑手", "预计送达", "查看订单", "订单详情", "实付", "实付款",
             "点击去查看订单详情", "查看订单详情", "去查看订单",
-            "扣款方式", "付款方式", "花呗", "支付宝支付", "免密支付"
+            "扣款方式", "付款方式", "花呗", "支付宝支付", "免密支付",
+            "领取成功", "已存入余额", "已存入支付宝余额", "已存入余额宝", "查看红包记录"
         )
 
         private val CASHIER_PAY_BUTTON_AMOUNT_REGEX = Regex(
