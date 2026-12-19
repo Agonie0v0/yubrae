@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -41,6 +42,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Backspace
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -181,6 +183,56 @@ internal fun CaptureCategoryPickerDialog(
             onSelectCategory = { id -> categories.firstOrNull { it.id == id }?.let(onSelect) },
             confirmParent = true,
             compactMode = true
+        )
+    }
+}
+
+/** 用于智能记账草稿等弹窗场景的分组账户选择器，支持搜索与多账户流畅滚动。 */
+@Composable
+internal fun CaptureAccountPickerDialog(
+    accounts: List<AccountEntity>,
+    selectedAccountId: Long?,
+    onSelect: (AccountEntity) -> Unit,
+    onDismiss: () -> Unit,
+    title: String = "选择账户",
+    excludedAccountId: Long? = null
+) {
+    val selectedAccount = remember(accounts, selectedAccountId, excludedAccountId) {
+        accounts.firstOrNull { it.id == selectedAccountId && it.id != excludedAccountId }
+    }
+    val subtitle = remember(selectedAccount) {
+        if (selectedAccount != null) {
+            "当前已选：${selectedAccount.name} · ${selectedAccount.currencyCode}"
+        } else {
+            "按分组浏览或搜索快速定位"
+        }
+    }
+    YubraeDialog(
+        onDismissRequest = onDismiss,
+        title = title,
+        subtitle = subtitle,
+        icon = Icons.Rounded.AccountBalanceWallet,
+        confirmButton = {
+            TextButton(
+                onClick = onDismiss,
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text("关闭")
+            }
+        }
+    ) {
+        GroupedAccountPickerPanel(
+            accounts = accounts,
+            selectedAccountId = selectedAccountId,
+            onSelect = { acc ->
+                onSelect(acc)
+                onDismiss()
+            },
+            excludedAccountId = excludedAccountId,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 400.dp),
+            showSearch = true
         )
     }
 }
@@ -1721,7 +1773,7 @@ internal fun GroupedTagPickerPanel(
 }
 
 /**
- * 纯内嵌按分组账户列表（使用品牌卡通账户图标，支持排除账户与快捷回调）。
+ * 纯内嵌按分组账户列表（使用品牌卡通账户图标，支持排除账户、可选搜索与快捷回调）。
  */
 @Composable
 internal fun GroupedAccountPickerPanel(
@@ -1729,14 +1781,45 @@ internal fun GroupedAccountPickerPanel(
     selectedAccountId: Long?,
     onSelect: (AccountEntity) -> Unit,
     excludedAccountId: Long? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showSearch: Boolean = false,
+    onRequestImeFocus: () -> Unit = {},
+    onReleaseImeFocus: () -> Unit = {}
 ) {
+    val focusManager = LocalFocusManager.current
+    var searchQuery by remember(excludedAccountId) { mutableStateOf("") }
+    val listState = rememberLazyListState()
+
     val visibleAccounts = remember(accounts, excludedAccountId) {
         accounts.filter { it.id != excludedAccountId }
             .sortedWith(compareBy<AccountEntity> { it.sortOrder }.thenBy { it.id })
     }
-    val grouped = remember(visibleAccounts) {
-        val byGroup = visibleAccounts.groupBy { it.groupType }
+    val normalizedQuery = remember(showSearch, searchQuery) {
+        if (showSearch) searchQuery.trim().lowercase(Locale.ROOT) else ""
+    }
+    val filteredAccounts = remember(visibleAccounts, normalizedQuery) {
+        if (normalizedQuery.isEmpty()) {
+            visibleAccounts
+        } else {
+            val tokens = normalizedQuery.split(Regex("\\s+")).filter { it.isNotEmpty() }
+            visibleAccounts.filter { acc ->
+                val nameLower = acc.name.lowercase(Locale.ROOT)
+                val codeLower = acc.currencyCode.lowercase(Locale.ROOT)
+                val currencyNameLower = CurrencyCatalog.find(acc.currencyCode).nameZh.lowercase(Locale.ROOT)
+                val groupLabelLower = AccountGroup.labelZh(acc.groupType).lowercase(Locale.ROOT)
+                val noteLower = acc.note.lowercase(Locale.ROOT)
+                tokens.all { token ->
+                    nameLower.contains(token) ||
+                        codeLower.contains(token) ||
+                        currencyNameLower.contains(token) ||
+                        groupLabelLower.contains(token) ||
+                        noteLower.contains(token)
+                }
+            }
+        }
+    }
+    val grouped = remember(filteredAccounts) {
+        val byGroup = filteredAccounts.groupBy { it.groupType }
         val result = mutableListOf<Pair<String, List<AccountEntity>>>()
         AccountGroup.all.forEach { grp ->
             val list = byGroup[grp]
@@ -1768,154 +1851,271 @@ internal fun GroupedAccountPickerPanel(
         return
     }
 
-    LazyColumn(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        grouped.forEach { (groupLabel, groupAccounts) ->
-            item(key = "acc_hdr_$groupLabel") {
+    LaunchedEffect(normalizedQuery) {
+        if (showSearch && grouped.isNotEmpty()) {
+            listState.scrollToItem(0)
+        }
+    }
+
+    val accountList: @Composable (Modifier) -> Unit = { listModifier ->
+        if (grouped.isEmpty()) {
+            Box(
+                modifier = listModifier
+                    .fillMaxWidth()
+                    .padding(vertical = 24.dp),
+                contentAlignment = Alignment.Center
+            ) {
                 Text(
-                    text = groupLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(top = 4.dp, bottom = 2.dp, start = 2.dp)
+                    text = "未找到匹配账户",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            items(groupAccounts, key = { "acc_${it.id}" }) { acc ->
-                val isSelected = acc.id == selectedAccountId
-                val accColor = Color(acc.colorHex)
-                GlassAdaptiveSurface(
-                    shape = RoundedCornerShape(12.dp),
-                    elevated = isSelected,
-                    tintColor = if (isSelected) accColor.copy(alpha = 0.14f) else null,
-                    fallbackColor = if (isSelected) {
-                        accColor.copy(alpha = 0.12f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerLow
-                    },
-                    fallbackBorder = if (isSelected) {
-                        BorderStroke(1.dp, accColor.copy(alpha = 0.7f))
-                    } else {
-                        BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-                    },
-                    onClick = { onSelect(acc) },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 11.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        CartoonAccountIcon(
-                            iconKey = acc.icon,
-                            accountName = acc.name,
-                            colorHex = acc.colorHex,
-                            size = 32.dp
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = listModifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                grouped.forEachIndexed { idx, (groupLabel, groupAccounts) ->
+                    item(key = "acc_hdr_${idx}_$groupLabel") {
+                        Text(
+                            text = groupLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(top = 4.dp, bottom = 2.dp, start = 2.dp)
                         )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = acc.name,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = if (isSelected) accColor else MaterialTheme.colorScheme.onSurface,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${acc.currencyCode} · 余额 ${MoneyAmount.format(acc.balanceMicros, acc.currencyCode)}",
-                                style = MaterialTheme.typography.bodySmall.tabular(),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (isSelected) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = "已选中",
-                                tint = accColor,
-                                modifier = Modifier.size(18.dp)
-                            )
+                    }
+                    items(groupAccounts, key = { "acc_${it.id}" }) { acc ->
+                        val isSelected = acc.id == selectedAccountId
+                        val accColor = Color(acc.colorHex)
+                        GlassAdaptiveSurface(
+                            shape = RoundedCornerShape(12.dp),
+                            elevated = isSelected,
+                            tintColor = if (isSelected) accColor.copy(alpha = 0.14f) else null,
+                            fallbackColor = if (isSelected) {
+                                accColor.copy(alpha = 0.12f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerLow
+                            },
+                            fallbackBorder = if (isSelected) {
+                                BorderStroke(1.dp, accColor.copy(alpha = 0.7f))
+                            } else {
+                                BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                            },
+                            onClick = {
+                                if (showSearch) {
+                                    focusManager.clearFocus()
+                                    onReleaseImeFocus()
+                                }
+                                onSelect(acc)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 11.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                CartoonAccountIcon(
+                                    iconKey = acc.icon,
+                                    accountName = acc.name,
+                                    colorHex = acc.colorHex,
+                                    size = 32.dp
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = acc.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = if (isSelected) accColor else MaterialTheme.colorScheme.onSurface,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${acc.currencyCode} · 余额 ${MoneyAmount.format(acc.balanceMicros, acc.currencyCode)}",
+                                        style = MaterialTheme.typography.bodySmall.tabular(),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = "已选中",
+                                        tint = accColor,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
         }
     }
+
+    if (showSearch) {
+        Column(
+            modifier = modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            InlineSearchInputBar(
+                query = searchQuery,
+                onQueryChange = { searchQuery = it },
+                placeholder = "搜索账户名、币种或分组",
+                onFocusGained = onRequestImeFocus,
+                onFocusLost = onReleaseImeFocus,
+                onDone = {
+                    focusManager.clearFocus()
+                    onReleaseImeFocus()
+                },
+                height = 36.dp,
+                modifier = Modifier.fillMaxWidth()
+            )
+            accountList(Modifier.weight(1f, fill = false))
+        }
+    } else {
+        accountList(modifier)
+    }
 }
 
 /**
- * 纯内嵌币种选择器（适用于无 Dialog 权限的悬浮窗及需要快速切换的场景）。
+ * 纯内嵌币种选择器（适用于无 Dialog 权限的悬浮窗及需要快速切换的场景，支持可选实时搜索）。
  */
 @Composable
 internal fun CurrencyInlinePickerPanel(
     selectedCode: String,
     pinnedCodes: List<String>,
     onSelect: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showSearch: Boolean = false,
+    onRequestImeFocus: () -> Unit = {},
+    onReleaseImeFocus: () -> Unit = {}
 ) {
-    val ordered = remember(pinnedCodes) { CurrencyCatalog.orderedCodes(pinnedCodes) }
-    LazyColumn(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        items(ordered, key = { "cur_$it" }) { code ->
-            val info = CurrencyCatalog.find(code)
-            val isSelected = code.equals(selectedCode, ignoreCase = true)
-            GlassAdaptiveSurface(
-                shape = RoundedCornerShape(12.dp),
-                elevated = isSelected,
-                tintColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else null,
-                fallbackColor = if (isSelected) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerLow
-                },
-                fallbackBorder = if (isSelected) {
-                    BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
-                } else {
-                    BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-                },
-                onClick = { onSelect(info.code) },
-                modifier = Modifier.fillMaxWidth()
+    val focusManager = LocalFocusManager.current
+    var searchQuery by remember { mutableStateOf("") }
+    val listState = rememberLazyListState()
+    val effectiveQuery = if (showSearch) searchQuery else ""
+    val currencies = remember(effectiveQuery, pinnedCodes) {
+        CurrencyCatalog.search(effectiveQuery, pinnedCodes)
+    }
+
+    LaunchedEffect(effectiveQuery) {
+        if (showSearch && currencies.isNotEmpty()) {
+            listState.scrollToItem(0)
+        }
+    }
+
+    val currencyList: @Composable (Modifier) -> Unit = { listModifier ->
+        if (currencies.isEmpty()) {
+            Box(
+                modifier = listModifier
+                    .fillMaxWidth()
+                    .padding(vertical = 24.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(text = info.flag, fontSize = 18.sp)
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "${info.code} · ${info.nameZh}",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isSelected) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
+                Text(
+                    text = "未找到匹配币种",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = listModifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                items(currencies, key = { "cur_${it.code}" }) { info ->
+                    val isSelected = info.code.equals(selectedCode, ignoreCase = true)
+                    GlassAdaptiveSurface(
+                        shape = RoundedCornerShape(12.dp),
+                        elevated = isSelected,
+                        tintColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else null,
+                        fallbackColor = if (isSelected) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        },
+                        fallbackBorder = if (isSelected) {
+                            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
+                        } else {
+                            BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                        },
+                        onClick = {
+                            if (showSearch) {
+                                focusManager.clearFocus()
+                                onReleaseImeFocus()
                             }
-                        )
-                        Text(
-                            text = "符号 ${info.symbol} · 小数位 ${info.minorDigits}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    if (isSelected) {
-                        Icon(
-                            imageVector = Icons.Rounded.Check,
-                            contentDescription = "已选中",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
-                        )
+                            onSelect(info.code)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(text = info.flag, fontSize = 18.sp)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${info.code} · ${info.nameZh}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    }
+                                )
+                                Text(
+                                    text = "符号 ${info.symbol} · 小数位 ${info.minorDigits}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "已选中",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+
+    if (showSearch) {
+        Column(
+            modifier = modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            InlineSearchInputBar(
+                query = searchQuery,
+                onQueryChange = { searchQuery = it },
+                placeholder = "搜索币种代码或名称，如 TRY / 里拉",
+                onFocusGained = onRequestImeFocus,
+                onFocusLost = onReleaseImeFocus,
+                onDone = {
+                    focusManager.clearFocus()
+                    onReleaseImeFocus()
+                },
+                height = 35.dp,
+                modifier = Modifier.fillMaxWidth()
+            )
+            currencyList(Modifier.weight(1f, fill = false))
+        }
+    } else {
+        currencyList(modifier)
     }
 }
 

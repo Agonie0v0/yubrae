@@ -390,7 +390,7 @@ object DefaultSeedData {
             name = "银行外币消费通用规则(USD/EUR/GBP)",
             sourcePackage = "*",
             channelType = "ANY",
-            regexPattern = "(?:尾号|信用卡|储蓄卡|借记卡|贷记卡|银行卡)(\\d{4})(?!\\d|\\.|元|块).*?(?:消费|支出|扣款|支付|spent|charged)\\s*(USD|EUR|GBP|HKD|JPY|SGD|AUD|CAD|CHF|TWD|KRW|US\\$|HK\\$|NT\\$|S\\$|A\\$|C\\$|JP¥|美元|美金|欧元|英镑|港币|港元|日元|新加坡元|新元|澳元|加元|瑞士法郎|瑞郎|新台币|韩元|\\$|€|£)\\s*([0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?)",
+            regexPattern = "(?:尾号|信用卡|储蓄卡|借记卡|贷记卡|银行卡)(\\d{4})(?!\\d|\\.|元|块).*?(?:消费|支出|扣款|支付|spent|charged)\\s*(${CurrencyCatalog.PREFIX_FOREIGN_CURRENCY_REGEX_PATTERN})\\s*([0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?)",
             transactionType = TransactionType.EXPENSE,
             amountGroup = 3,
             currencyGroup = 2,
@@ -430,7 +430,7 @@ object DefaultSeedData {
             name = "英文境外卡/Wise/Revolut扣款通知",
             sourcePackage = "*",
             channelType = "ANY",
-            regexPattern = "(?:You spent|Paid|Charged|Payment of)\\s*(US\\$|HK\\$|NT\\$|S\\$|A\\$|C\\$|JP¥|\\$|€|£|USD|EUR|GBP|HKD|JPY|SGD|AUD|CAD|CHF|TWD|KRW|CNY)\\s*([0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?)\\s*(?:at|to)\\s+([^.\\n]+)",
+            regexPattern = "(?:You spent|Paid|Charged|Payment of)\\s*(${CurrencyCatalog.PREFIX_CURRENCY_REGEX_PATTERN})\\s*([0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?)\\s*(?:at|to)\\s+([^.\\n]+)",
             transactionType = TransactionType.EXPENSE,
             amountGroup = 2,
             currencyGroup = 1,
@@ -1164,15 +1164,19 @@ object DefaultSeedData {
         "${matchType.trim().uppercase(Locale.ROOT)}::${pattern.trim().lowercase(Locale.ROOT)}"
 
     suspend fun ensureFallbackRates(exchangeRateDao: ExchangeRateDao) {
-        if (exchangeRateDao.getAll().isNotEmpty()) return
+        val existingPairs = exchangeRateDao.getAll().mapTo(HashSet()) { rate ->
+            "${rate.baseCurrency.trim().uppercase(Locale.ROOT)}->${rate.targetCurrency.trim().uppercase(Locale.ROOT)}"
+        }
         val today = LocalDate.now(ZoneId.systemDefault()).toString()
         val now = System.currentTimeMillis()
-        val rates = CurrencyCatalog.all
-            .filter { it.code != CurrencyCatalog.DEFAULT_BASE_CURRENCY }
-            .flatMap { info ->
-                val toCny = info.fallbackRateToCnyMicros
-                val fromCny = MoneyAmount.invertRate(toCny)
-                listOf(
+        val missingRates = mutableListOf<ExchangeRateEntity>()
+        for (info in CurrencyCatalog.all) {
+            if (info.code == CurrencyCatalog.DEFAULT_BASE_CURRENCY) continue
+            val toCny = info.fallbackRateToCnyMicros
+            val fromCny = MoneyAmount.invertRate(toCny)
+            val forwardKey = "${info.code}->${CurrencyCatalog.DEFAULT_BASE_CURRENCY}"
+            if (existingPairs.add(forwardKey)) {
+                missingRates.add(
                     ExchangeRateEntity(
                         baseCurrency = info.code,
                         targetCurrency = CurrencyCatalog.DEFAULT_BASE_CURRENCY,
@@ -1180,7 +1184,12 @@ object DefaultSeedData {
                         date = today,
                         source = "BUILTIN",
                         updatedAt = now
-                    ),
+                    )
+                )
+            }
+            val reverseKey = "${CurrencyCatalog.DEFAULT_BASE_CURRENCY}->${info.code}"
+            if (existingPairs.add(reverseKey)) {
+                missingRates.add(
                     ExchangeRateEntity(
                         baseCurrency = CurrencyCatalog.DEFAULT_BASE_CURRENCY,
                         targetCurrency = info.code,
@@ -1191,7 +1200,10 @@ object DefaultSeedData {
                     )
                 )
             }
-        exchangeRateDao.upsertAll(rates)
+        }
+        if (missingRates.isNotEmpty()) {
+            exchangeRateDao.upsertAll(missingRates)
+        }
     }
 
     suspend fun ensurePresetParseRules(db: KairoDatabase) {

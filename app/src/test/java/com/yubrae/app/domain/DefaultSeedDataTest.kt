@@ -5,6 +5,7 @@ import com.yubrae.app.capture.FakeAccountAliasDao
 import com.yubrae.app.capture.FakeParseRuleDao
 import com.yubrae.app.capture.LocalRuleParser
 import com.yubrae.app.core.contract.CaptureInput
+import com.yubrae.app.core.model.CurrencyCatalog
 import com.yubrae.app.core.model.MoneyAmount
 import com.yubrae.app.data.db.AccountAliasEntity
 import com.yubrae.app.data.db.AccountEntity
@@ -14,6 +15,7 @@ import com.yubrae.app.data.db.BudgetEntity
 import com.yubrae.app.data.db.CaptureChannel
 import com.yubrae.app.data.db.CategoryEntity
 import com.yubrae.app.data.db.DefaultSeedData
+import com.yubrae.app.data.db.ExchangeRateEntity
 import com.yubrae.app.data.db.InstallmentPlanEntity
 import com.yubrae.app.data.db.LedgerEntity
 import com.yubrae.app.data.db.ParseRuleEntity
@@ -596,6 +598,8 @@ class DefaultSeedDataTest {
         val upgradedFx = all.first { it.id == legacyFxId }
         assertFalse("Foreign rule must not match CNY", upgradedFx.regexPattern.contains("CNY"))
         assertFalse("Foreign rule must not match RMB", upgradedFx.regexPattern.contains("RMB"))
+        assertTrue(upgradedFx.regexPattern.contains("TRY"))
+        assertTrue(upgradedFx.regexPattern.contains("土耳其里拉"))
         assertEquals("其他支出", upgradedFx.defaultCategoryName)
         assertFalse("User disabled state must be preserved", upgradedFx.enabled)
 
@@ -1026,5 +1030,54 @@ class DefaultSeedDataTest {
         assertTrue(settings.dismissedPresetTags.isEmpty())
         assertFalse(categoryDao.getAll().any { it.name == "三餐外食" })
         assertTrue("EXPENSE::三餐外食" in settings.dismissedPresetCategories)
+    }
+
+    @Test
+    fun ensureFallbackRates_idempotentlyBackfillsMissingGlobalCurrenciesWithoutOverwritingExistingRates() = runTest {
+        val rateDao = FakeExchangeRateDao()
+        rateDao.upsertAll(
+            listOf(
+                ExchangeRateEntity(
+                    baseCurrency = "USD",
+                    targetCurrency = "CNY",
+                    rateMicros = 7_500_000L,
+                    date = "2026-12-18",
+                    source = "CUSTOM",
+                    updatedAt = 1_000L
+                ),
+                ExchangeRateEntity(
+                    baseCurrency = "EUR",
+                    targetCurrency = "CNY",
+                    rateMicros = 7_800_000L,
+                    date = "2026-12-18",
+                    source = "FRANKFURTER",
+                    updatedAt = 2_000L
+                )
+            )
+        )
+
+        DefaultSeedData.ensureFallbackRates(rateDao)
+        val afterFirst = rateDao.getAll()
+        val expectedPairs = (CurrencyCatalog.all.size - 1) * 2
+        assertEquals(expectedPairs, afterFirst.size)
+
+        // 原有自定义汇率与在线汇率必须原样保留，绝不覆盖
+        val usdToCny = afterFirst.single { it.baseCurrency == "USD" && it.targetCurrency == "CNY" }
+        assertEquals(7_500_000L, usdToCny.rateMicros)
+        assertEquals("CUSTOM", usdToCny.source)
+        val eurToCny = afterFirst.single { it.baseCurrency == "EUR" && it.targetCurrency == "CNY" }
+        assertEquals(7_800_000L, eurToCny.rateMicros)
+        assertEquals("FRANKFURTER", eurToCny.source)
+
+        // 缺失币种（如 TRY 与反方向 CNY->USD）被完整补齐
+        val tryToCny = afterFirst.single { it.baseCurrency == "TRY" && it.targetCurrency == "CNY" }
+        assertEquals(CurrencyCatalog.find("TRY").fallbackRateToCnyMicros, tryToCny.rateMicros)
+        assertEquals("BUILTIN", tryToCny.source)
+        assertNotNull(afterFirst.firstOrNull { it.baseCurrency == "CNY" && it.targetCurrency == "TRY" })
+        assertNotNull(afterFirst.firstOrNull { it.baseCurrency == "CNY" && it.targetCurrency == "USD" })
+
+        // 再次调用保持幂等
+        DefaultSeedData.ensureFallbackRates(rateDao)
+        assertEquals(afterFirst, rateDao.getAll())
     }
 }

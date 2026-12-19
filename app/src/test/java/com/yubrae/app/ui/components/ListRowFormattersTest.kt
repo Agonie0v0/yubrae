@@ -169,7 +169,8 @@ class ListRowFormattersTest {
         assertEquals("-\u00A0JP¥\u20091,200", KairoFormats.formatPlainSignedAmount(-12_000_000L, "JPY", "CNY"))
         assertEquals("-\u00A012.00 CHF", KairoFormats.formatPlainSignedAmount(-120_000L, "CHF", "CNY"))
         assertEquals("12.00 CHF", KairoFormats.formatPlainSignedAmount(120_000L, "CHF", "CNY", showSign = false))
-        assertEquals("+\u00A050.00 THB", KairoFormats.formatPlainSignedAmount(500_000L, "THB", "CNY"))
+        assertEquals("+\u00A0฿\u200950.00", KairoFormats.formatPlainSignedAmount(500_000L, "THB", "CNY"))
+        assertEquals("+\u00A050.00 OMR", KairoFormats.formatPlainSignedAmount(500_000L, "OMR", "CNY"))
 
         assertEquals("-\u00A0$\u200910.00", KairoFormats.formatPlainSignedAmount(-100_000L, "USD", "USD"))
         assertEquals("+\u00A0$\u200910.00", KairoFormats.formatPlainSignedAmount(100_000L, "USD", "USD"))
@@ -187,6 +188,7 @@ class ListRowFormattersTest {
                 Triple("JPY", 14_400_000L, 0L),
                 Triple("SGD", 0L, 3_800L),
                 Triple("THB", 0L, 500_000L),
+                Triple("OMR", 0L, 500_000L),
                 Triple("GBP", 0L, 0L)
             ),
             privacyMasked = false
@@ -197,7 +199,8 @@ class ListRowFormattersTest {
                 HeaderForeignCurrencyPillModel("EUR", "🇪🇺", "-14.80", null, masked = false),
                 HeaderForeignCurrencyPillModel("JPY", "🇯🇵", "-1,440", null, masked = false),
                 HeaderForeignCurrencyPillModel("SGD", "🇸🇬", null, "+0.38", masked = false),
-                HeaderForeignCurrencyPillModel("THB", "🌐", null, "+50.00", masked = false)
+                HeaderForeignCurrencyPillModel("THB", "🇹🇭", null, "+50.00", masked = false),
+                HeaderForeignCurrencyPillModel("OMR", "🌐", null, "+50.00", masked = false)
             ),
             pills
         )
