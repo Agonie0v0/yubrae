@@ -13,6 +13,7 @@ import com.yubrae.app.data.db.TransactionType
 import com.yubrae.app.data.prefs.AppSettings
 import com.yubrae.app.domain.PresetCatalog
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Locale
 
@@ -76,11 +77,12 @@ class SmartInputParser(
         if (cleanText.isEmpty()) return emptyList()
 
         val activeAccounts = accounts.filter { !it.archived }
-        // 粘贴多条通知时逐行检查状态，单条内的原消费和实退金额属于同一笔退款。
+        // 粘贴多条通知时逐行检查状态，单条内的原消费和实退金额属于同一笔退款；结构化银行/支付短信保持整行不按逗号切碎。
         val rawSegments = cleanText.lines().flatMap { line ->
             when {
                 localRuleParser.isIncompletePayment("", line) -> emptyList()
                 localRuleParser.isSingleRefundNotice(line) -> listOf(line)
+                isStructuredBankOrPaymentNotice(line) -> listOf(line)
                 else -> splitClauses(line)
             }
         }
@@ -207,6 +209,38 @@ class SmartInputParser(
             cat?.id to (cat?.name ?: defaultCat)
         }
 
+        val autoTags = if (txType == TransactionType.TRANSFER) {
+            ""
+        } else {
+            localRuleParser.inferAutoTags(
+                sourcePackage = "smart_input",
+                merchant = merchant,
+                fullText = normalizedClause,
+                categoryName = resolvedCategoryName,
+                currency = currency
+            )
+        }
+        val settledAccountAmountMicros = if (txType == TransactionType.TRANSFER) {
+            null
+        } else {
+            localRuleParser.resolveSettledAccountAmountMicros(
+                text = normalizedClause,
+                origCurrency = currency,
+                accountId = accountId,
+                accounts = accounts
+            )
+        }
+        val cleanNote = if (isStructuredBankOrPaymentNotice(clause)) {
+            LocalRuleParser.cleanSingleChannelNote(
+                rawNote = clause,
+                merchant = merchant,
+                accountHint = accountHint,
+                maxLength = 80
+            )
+        } else {
+            clause.trim().take(80)
+        }
+
         return ParsedBillDraft(
             type = txType,
             origAmountMicros = amountMicros,
@@ -218,10 +252,12 @@ class SmartInputParser(
             categoryId = resolvedCategoryId,
             categoryName = resolvedCategoryName,
             merchant = merchant,
-            note = clause.trim().take(80),
+            note = cleanNote,
             timestamp = clauseTimestamp,
             confidence = 0.86f,
-            parserUsed = "LOCAL_SMART_INPUT"
+            parserUsed = "LOCAL_SMART_INPUT",
+            manualAccountAmountMicros = settledAccountAmountMicros,
+            tags = autoTags
         )
     }
 
@@ -472,7 +508,13 @@ class SmartInputParser(
         dayOffset: Int,
         nowMillis: Long
     ): Long {
-        var zdt = Instant.ofEpochMilli(nowMillis).atZone(zoneId).plusDays(dayOffset.toLong())
+        val nowZdt = Instant.ofEpochMilli(nowMillis).atZone(zoneId)
+        val explicitDate = parseExplicitDate(clause, nowZdt.toLocalDate())
+        var zdt = if (explicitDate != null) {
+            nowZdt.with(explicitDate)
+        } else {
+            nowZdt.plusDays(dayOffset.toLong())
+        }
 
         EXPLICIT_CLOCK_REGEX.find(clause)?.let { match ->
             val hour = match.groupValues[1].toIntOrNull()
@@ -500,8 +542,52 @@ class SmartInputParser(
         return zdt.toInstant().toEpochMilli()
     }
 
+    private fun parseExplicitDate(clause: String, today: LocalDate): LocalDate? {
+        EXPLICIT_FULL_DATE_REGEX.find(clause)?.let { match ->
+            val year = match.groupValues[1].toIntOrNull()
+            val month = match.groupValues[2].toIntOrNull()
+            val day = match.groupValues[3].toIntOrNull()
+            if (year != null && month != null && day != null &&
+                year in 1970..2100 && month in 1..12 && day in 1..31
+            ) {
+                runCatching { LocalDate.of(year, month, day) }.getOrNull()?.let { return it }
+            }
+        }
+
+        EXPLICIT_MONTH_DAY_REGEX.find(clause)?.let { match ->
+            val month = match.groupValues[1].toIntOrNull()
+            val day = match.groupValues[2].toIntOrNull()
+            if (month != null && day != null && month in 1..12 && day in 1..31) {
+                val thisYearDate = runCatching { LocalDate.of(today.year, month, day) }.getOrNull()
+                if (thisYearDate != null) {
+                    return if (thisYearDate.isAfter(today.plusDays(1))) {
+                        runCatching { LocalDate.of(today.year - 1, month, day) }.getOrNull() ?: thisYearDate
+                    } else {
+                        thisYearDate
+                    }
+                }
+                // 例如非闰年出现 2月29日：安全回退检查上一年
+                runCatching { LocalDate.of(today.year - 1, month, day) }.getOrNull()?.let { return it }
+            }
+        }
+
+        return null
+    }
+
+    private fun isStructuredBankOrPaymentNotice(line: String): Boolean {
+        val trimmed = line.trim()
+        if (trimmed.isEmpty()) return false
+        if (SMS_SIGNATURE_BRACKET_REGEX.containsMatchIn(trimmed)) return true
+        if (SMS_BOILERPLATE_CUES_REGEX.containsMatchIn(trimmed)) return true
+        if (URL_REGEX.containsMatchIn(trimmed) && BANK_OR_CARD_CUE_REGEX.containsMatchIn(trimmed)) return true
+        if (STRUCTURED_CARD_HEADER_REGEX.containsMatchIn(trimmed)) return true
+        return false
+    }
+
     private fun stripNonAmountTokens(text: String, accounts: List<AccountEntity>): String {
         var s = text
+            .replace(URL_REGEX, " ")
+            .replace(LocalRuleParser.BALANCE_CLAUSE_REGEX, " ")
             .replace(EXPLICIT_DATE_REGEX, " ")
             .replace(EXPLICIT_CLOCK_REGEX, " ")
             .replace(CARD_LAST4_STRIP_REGEX, " ")
@@ -526,7 +612,13 @@ class SmartInputParser(
             if (prefixCur.isNotBlank() || suffixCur.isNotBlank()) {
                 val micros = MoneyAmount.parseToMicros(numStr) ?: continue
                 if (micros <= 0L) continue
-                val rawCur = prefixCur.ifBlank { suffixCur }
+                val rawCur = if (suffixCur == "元" &&
+                    prefixCur.trim().uppercase(Locale.ROOT) in CurrencyCatalog.AMBIGUOUS_ASCII_CODES
+                ) {
+                    suffixCur
+                } else {
+                    prefixCur.ifBlank { suffixCur }
+                }
                 val currency = localRuleParser.normalizeCurrencyToken(rawCur, CurrencyCatalog.DEFAULT_BASE_CURRENCY)
                 return Triple(micros, currency, match.value)
             }
@@ -620,17 +712,39 @@ class SmartInputParser(
             accounts.firstOrNull { it.name.contains(accountHint) }?.let { return it.id }
         }
 
-        // 3. 常见口语账户词映射（如 "微信" -> "微信零钱", "信用卡" -> CREDIT 账户）
-        val matches = accounts.filter { matchesCommonAccountKeyword(clause, it) }
-        if (allowFallback || matches.size == 1) matches.firstOrNull()?.let { return it.id }
-
-        // 4. 复用 LocalRuleParser 完整路由（Alias + 币种兜底）
+        // 3. 优先委托 LocalRuleParser 精确路由（尾号别名/银行机构识别如【浦发银行】->浦发银行信用卡/非泛化别名），先不走兜底
         val input = CaptureInput(
             channel = CaptureChannel.SHARE,
             sourcePackage = "smart_input",
             title = "",
             content = clause
         )
+        localRuleParser.resolveAccountId(
+            input = input,
+            fullText = clause,
+            accountHint = accountHint,
+            currency = currency,
+            aliases = aliases,
+            accounts = accounts,
+            allowFallback = false
+        )?.let { return it }
+
+        // 4. 常见口语账户词映射（如 "微信" -> "微信零钱", "信用卡" -> 真实银行 CREDIT 账户，严禁误落白条/花呗等消费信贷）
+        val detectedBanks = LocalRuleParser.detectBankIdentities("", clause)
+        val hasDedicatedHuabei = accounts.any { it.name.contains("花呗", ignoreCase = true) }
+        val matches = accounts.filter {
+            matchesCommonAccountKeyword(
+                text = clause,
+                account = it,
+                hasDedicatedHuabei = hasDedicatedHuabei,
+                hasDetectedBank = detectedBanks.isNotEmpty()
+            )
+        }
+        if (allowFallback || matches.size == 1) matches.firstOrNull()?.let { return it.id }
+
+        if (!allowFallback) return null
+
+        // 5. 最终安全兜底（外币同币种 / 真实银行卡 / 默认账户）
         return localRuleParser.resolveAccountId(
             input = input,
             fullText = clause,
@@ -638,7 +752,7 @@ class SmartInputParser(
             currency = currency,
             aliases = aliases,
             accounts = accounts,
-            allowFallback = allowFallback
+            allowFallback = true
         )
     }
 
@@ -652,16 +766,26 @@ class SmartInputParser(
         return null
     }
 
-    private fun matchesCommonAccountKeyword(text: String, account: AccountEntity): Boolean {
+    private fun matchesCommonAccountKeyword(
+        text: String,
+        account: AccountEntity,
+        hasDedicatedHuabei: Boolean = false,
+        hasDetectedBank: Boolean = false
+    ): Boolean {
         val lowerText = text.lowercase(Locale.ROOT)
         val lowerName = account.name.lowercase(Locale.ROOT)
         return when {
             lowerText.contains("微信") && lowerName.contains("微信") -> true
-            (lowerText.contains("支付宝") || lowerText.contains("花呗") || lowerText.contains("余额宝")) &&
+            lowerText.contains("花呗") && lowerName.contains("花呗") -> true
+            lowerText.contains("白条") && lowerName.contains("白条") -> true
+            (lowerText.contains("支付宝") ||
+                (!hasDedicatedHuabei && lowerText.contains("花呗")) ||
+                lowerText.contains("余额宝")) &&
                 lowerName.contains("支付宝") -> true
-            lowerText.contains("信用卡") &&
+            !hasDetectedBank && lowerText.contains("信用卡") &&
+                !LocalRuleParser.isConsumerCreditAccount(account) &&
                 (account.groupType == AccountGroup.CREDIT || lowerName.contains("信用卡")) -> true
-            (lowerText.contains("储蓄卡") || lowerText.contains("借记卡") || lowerText.contains("工资卡")) &&
+            !hasDetectedBank && (lowerText.contains("储蓄卡") || lowerText.contains("借记卡") || lowerText.contains("工资卡")) &&
                 (account.groupType == AccountGroup.DEBIT || lowerName.contains("储蓄卡")) -> true
             lowerText.contains("现金") && lowerName.contains("现金") -> true
             (lowerText.contains("美元账户") || lowerText.contains("美金账户")) &&
@@ -703,11 +827,22 @@ class SmartInputParser(
             if (transferTargetName.isNotBlank()) return "转入$transferTargetName".take(32)
         }
 
+        if (isStructuredBankOrPaymentNotice(clause)) {
+            val extracted = localRuleParser.extractMerchant("", clause).trim()
+            if (extracted.isNotBlank()) return extracted.take(36)
+        }
+
         var s = clause
         if (matchedAmountToken.isNotBlank()) {
             s = s.replace(matchedAmountToken, " ")
         }
-        s = s.replace(EXPLICIT_DATE_REGEX, " ")
+        s = s.replace(URL_REGEX, " ")
+            .replace(LocalRuleParser.BALANCE_CLAUSE_REGEX, " ")
+            .replace(SMS_DISCLAIMER_NOISE_REGEX, " ")
+            .replace(SMS_SIGNATURE_BRACKET_REGEX, " ")
+            .replace(CARD_TAIL_NOISE_REGEX, " ")
+            .replace(CARD_NETWORK_NOISE_REGEX, " ")
+            .replace(EXPLICIT_DATE_REGEX, " ")
             .replace(EXPLICIT_CLOCK_REGEX, " ")
             .replace(RELATIVE_DATE_WORDS_REGEX, " ")
             .replace(TIME_PERIOD_WORDS_REGEX, " ")
@@ -718,6 +853,11 @@ class SmartInputParser(
             .replace(TRAILING_ACTION_FILLER_REGEX, "")
             .replace(WHITESPACE_RUN_REGEX, " ")
             .trim(' ', '，', ',', '。', '；', ';', '：', ':')
+
+        if (s.isBlank()) {
+            val fallback = localRuleParser.extractMerchant("", clause).trim()
+            if (fallback.isNotBlank()) return fallback.take(36)
+        }
 
         return s.take(36)
     }
@@ -737,7 +877,7 @@ class SmartInputParser(
         private const val CN_NUM_BODY = "[${CN_DIGITS}十拾百佰千仟万萬半]+(?:点[${CN_DIGITS}半]+)?"
         private val ARABIC_YUAN_JIAO_REGEX = Regex("(\\d+)块(\\d)(\\d)?(?:[毛角]钱?|钱)?(?![0-9.])")
         private val ARABIC_YUAN_ONLY_REGEX = Regex("(\\d+(?:\\.\\d+)?)块钱?(?![0-9.])")
-        private val CN_FX_REGEX = Regex("($CN_NUM_BODY)(美元|美金|港币|港元|欧元|日元|英镑|韩元|新台币|台币|泰铢|加元|澳元|新币|瑞士法郎)")
+        private val CN_FX_REGEX = Regex("($CN_NUM_BODY)(${CurrencyCatalog.CHINESE_FOREIGN_CURRENCY_REGEX_PATTERN})")
         private val CN_YUAN_FRAC_REGEX = Regex("(花了|花费|消费了?|付款|支付了?|一共|共|合计|收了|收到|入账|发了|转了|充了|充值了?|扣了|交了|给了|)?($CN_NUM_BODY)(块|元|圆)(半|零[${CN_DIGITS}]分?|([${CN_DIGITS}])(?:[毛角](?:([${CN_DIGITS}])分?)?)?)(钱)?(?=$|[\\s,，.。!！?？;；、)）多左右整了呢吧啊])")
         private val CN_YUAN_REGEX = Regex("(花了|花费|消费了?|付款|支付了?|一共|共|合计|收了|收到|入账|发了|转了|充了|充值了?|扣了|交了|给了|)?($CN_NUM_BODY)(块钱|块|元钱?|圆钱?)")
         private val CN_BARELY_KUAI_AFTER_REGEX = Regex("^(?:多|左右|整|以内|吧|啊|呢|了|的)?(?=$|[\\s,，.。!！?？;；、)）])")
@@ -745,18 +885,45 @@ class SmartInputParser(
         private val VERB_ANCHORED_CN_REGEX = Regex("(花了|花费|消费了?|付款|支付了?|一共|共|合计|收了|收到|入账|发了|转了|充了|充值了?|扣了|交了|给了)($CN_NUM_BODY)")
         private val NON_MONEY_CLASSIFIER_AFTER_REGEX = Regex("^(?:[个只条件张杯瓶碗盘份盒包袋斤两克次遍趟天日周月年时分秒号楼层线路岁倍成折%点块元圆毛角分])")
 
-        private val EXPLICIT_DATE_REGEX = Regex("\\d{4}[-/.年]\\d{1,2}[-/.月]\\d{1,2}日?|\\d{1,2}[-/.月]\\d{1,2}日")
+        private val EXPLICIT_FULL_DATE_REGEX = Regex("(?<!\\d)(\\d{4})[-/.年](\\d{1,2})[-/.月](\\d{1,2})(?:[日号]|(?!\\d))")
+        private val EXPLICIT_MONTH_DAY_REGEX = Regex("(?<!\\d)(\\d{1,2})[-/.月](\\d{1,2})[日号]")
+        private val EXPLICIT_DATE_REGEX = Regex("\\d{4}[-/.年]\\d{1,2}[-/.月]\\d{1,2}[日号]?|\\d{1,2}[-/.月]\\d{1,2}[日号]")
         private val EXPLICIT_CLOCK_REGEX = Regex("(?<!\\d)(\\d{1,2}):(\\d{2})(?::\\d{2})?(?!\\d)")
+        private val URL_REGEX = Regex(
+            "(?:https?://\\S+|www\\.\\S+|\\b(?:pf1|t|dwz|url|u|mrw)\\.cn/\\S+)",
+            RegexOption.IGNORE_CASE
+        )
+        private val SMS_SIGNATURE_BRACKET_REGEX = Regex("【[^】\\n]{2,16}】")
+        private val SMS_BOILERPLATE_CUES_REGEX = Regex(
+            "(?:记账金额以账单显示为准|以账单显示为准|当前余额|可用余额|账户余额|卡内余额|卡余额|剩余余额|可用额度|剩余额度|折合人民币|回\\s*TD\\s*退订|通过\\s*(?:MASTER(?:CARD)?|VISA|JCB|AMEX|UNIONPAY|银联|万事达|运通)\\s*线路)",
+            RegexOption.IGNORE_CASE
+        )
+        private val BANK_OR_CARD_CUE_REGEX = Regex("(?:银行|信用卡|储蓄卡|借记卡|贷记卡|尾号\\s*\\d{4}|消费|扣款|支付|入账)")
+        private val STRUCTURED_CARD_HEADER_REGEX = Regex(
+            "^(?:您)?(?:尾号|信用卡|储蓄卡|借记卡|贷记卡|银行卡)\\s*\\d{4}(?:于|\\s*\\d{1,2}月|消费|支出|扣款|入账|转入|转出)"
+        )
+        private val SMS_DISCLAIMER_NOISE_REGEX = Regex(
+            "(?:记账金额以账单显示为准|以账单显示为准|回[复]?\\s*(?:td|t|n|r)\\s*退订|退订\\s*回[复]?\\s*(?:td|t|n|r)|点击查看详情[>》]*|查看详情[>》]*|详情请(?:查|见|登录|点击)[^，,。;；\\n]*|详情[:：]?|谨防诈骗[^。\\n]*|详询\\d{4,12}[^。\\n]*|如有疑问[^。\\n]*)",
+            RegexOption.IGNORE_CASE
+        )
+        private val CARD_TAIL_NOISE_REGEX = Regex(
+            "(?:您)?(?:尾号|末四位|卡号[*xX]*|信用卡|储蓄卡|借记卡|贷记卡|银行卡|账户|账号)\\s*\\d{4}(?:\\s*于)?",
+            RegexOption.IGNORE_CASE
+        )
+        private val CARD_NETWORK_NOISE_REGEX = Regex(
+            "(?:通过|经由)?\\s*(?:MASTER(?:CARD)?|VISA|JCB|AMEX|UNIONPAY|银联|万事达|运通)\\s*(?:线路|渠道|通道|网络)?",
+            RegexOption.IGNORE_CASE
+        )
         private val CARD_LAST4_STRIP_REGEX = Regex(
-            "(?:(?:尾号|末四位|卡号[*xX]*)\\s*\\d{4}|[(（]\\s*\\d{4}\\s*[)）]|(?:信用卡|储蓄卡|借记卡)\\s*\\d{4}(?!\\s*(?:\\.|元|块|人民币|美元|美金|欧元|英镑|港币|港元|日元|新元|新加坡元|澳元|加元|瑞郎|新台币|韩元|USD|EUR|GBP|HKD|JPY|SGD|AUD|CAD|CHF|TWD|KRW|CNY|RMB)))",
+            "(?:(?:尾号|末四位|卡号[*xX]*)\\s*\\d{4}|[(（]\\s*\\d{4}\\s*[)）]|(?:信用卡|储蓄卡|借记卡|贷记卡|银行卡|账户|账号)\\s*\\d{4}(?!\\d|\\.|\\s*(?:元|块|人民币|${CurrencyCatalog.SUFFIX_CURRENCY_REGEX_PATTERN})))",
             RegexOption.IGNORE_CASE
         )
         private val HYPHENATED_BRAND_REGEX = Regex("\\b(?:7-11|7-eleven)\\b", RegexOption.IGNORE_CASE)
 
         private val CURRENCY_AMOUNT_REGEX = Regex(
-            "(US\\$|HK\\$|NT\\$|S\\$|A\\$|C\\$|JP¥|USD|EUR|GBP|HKD|JPY|SGD|AUD|CAD|CHF|TWD|KRW|CNY|RMB|人民币|美元|美金|欧元|英镑|港币|港元|日元|新元|新加坡元|澳元|加元|瑞郎|新台币|韩元|\\$|€|£|¥|￥|₩)?\\s*" +
+            "(${CurrencyCatalog.PREFIX_CURRENCY_REGEX_PATTERN})?\\s*" +
                 "([0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?)\\s*" +
-                "(元|美元|美金|欧元|英镑|港币|港元|日元|新元|新加坡元|澳元|加元|瑞郎|新台币|韩元|USD|EUR|GBP|HKD|JPY|SGD|AUD|CAD|CHF|TWD|KRW|CNY|RMB)?",
+                "(${CurrencyCatalog.SUFFIX_CURRENCY_REGEX_PATTERN})?",
             RegexOption.IGNORE_CASE
         )
         private val BARE_NUMBER_REGEX = Regex("[0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?")

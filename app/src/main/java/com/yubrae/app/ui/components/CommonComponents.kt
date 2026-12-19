@@ -40,6 +40,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Assignment
 import androidx.compose.material.icons.automirrored.rounded.Chat
@@ -153,6 +155,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.contentColorFor
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -175,8 +178,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -185,6 +190,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.yubrae.app.core.model.CurrencyCatalog
+import com.yubrae.app.core.model.CurrencyInfo
 import com.yubrae.app.core.model.MoneyAmount
 import com.yubrae.app.data.db.CaptureChannel
 import com.yubrae.app.data.db.ParseStatus
@@ -1297,11 +1303,40 @@ fun CurrencyPickerDialog(
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val ordered = CurrencyCatalog.orderedCodes(pinnedCodes)
+    val focusManager = LocalFocusManager.current
+    var searchQuery by remember { mutableStateOf("") }
+    val listState = rememberLazyListState()
+    val selectedInfo = remember(selectedCode) { CurrencyCatalog.find(selectedCode) }
+    val normalizedPinnedSet = remember(pinnedCodes) {
+        pinnedCodes.map { it.trim().uppercase(Locale.ROOT) }.filter { it.isNotEmpty() }.toSet()
+    }
+    val filteredCurrencies = remember(searchQuery, pinnedCodes) {
+        CurrencyCatalog.search(searchQuery, pinnedCodes)
+    }
+    val isSearching = searchQuery.isNotBlank()
+    val pinnedCurrencies = remember(filteredCurrencies, normalizedPinnedSet, isSearching) {
+        if (isSearching) emptyList()
+        else filteredCurrencies.filter { it.code.uppercase(Locale.ROOT) in normalizedPinnedSet }
+    }
+    val moreCurrencies = remember(filteredCurrencies, normalizedPinnedSet, isSearching) {
+        if (isSearching) emptyList()
+        else filteredCurrencies.filterNot { it.code.uppercase(Locale.ROOT) in normalizedPinnedSet }
+    }
+
+    LaunchedEffect(searchQuery) {
+        if (filteredCurrencies.isNotEmpty()) {
+            listState.scrollToItem(0)
+        }
+    }
+
+    val semantic = KairoTheme.semantic
+    val isGlass = semantic.isLiquidGlass
+    val glass = semantic.glass
+
     YubraeDialog(
         onDismissRequest = onDismiss,
         title = "选择币种",
-        subtitle = "当前已选 ${selectedCode.uppercase(Locale.ROOT)}",
+        subtitle = "当前已选 ${selectedInfo.code} · ${selectedInfo.nameZh}",
         icon = Icons.Rounded.CurrencyExchange,
         confirmButton = {
             TextButton(
@@ -1312,80 +1347,244 @@ fun CurrencyPickerDialog(
             }
         }
     ) {
-        LazyColumn(
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = if (isGlass && glass != null) {
+                glass.inputFill
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerLow
+            },
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            border = BorderStroke(
+                width = if (isGlass) 0.75.dp else 0.6.dp,
+                color = if (isGlass && glass != null) {
+                    glass.rimMid
+                } else {
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                }
+            ),
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 380.dp),
-            contentPadding = PaddingValues(vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .height(40.dp)
         ) {
-            items(ordered, key = { it }) { code ->
-                val info = CurrencyCatalog.find(code)
-                val isSelected = code.equals(selectedCode, ignoreCase = true)
-                val isGlass = KairoTheme.semantic.isLiquidGlass
-                val itemShape = RoundedCornerShape(14.dp)
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .then(
-                            if (isGlass) {
-                                Modifier.liquidGlassSurface(
-                                    shape = itemShape,
-                                    tintColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else null
-                                )
-                            } else {
-                                Modifier
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (searchQuery.isEmpty()) {
+                        Text(
+                            text = "搜索币种代码或名称，如 TRY / 里拉",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            color = MaterialTheme.colorScheme.onSurface
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (searchQuery.isNotEmpty()) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "清空搜索",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clip(CircleShape)
+                            .clickable { searchQuery = "" }
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        if (filteredCurrencies.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 28.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "未找到匹配币种",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .heightIn(max = 380.dp),
+                contentPadding = PaddingValues(vertical = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (isSearching) {
+                    items(filteredCurrencies, key = { "search_${it.code}" }) { info ->
+                        CurrencyPickerOptionRow(
+                            info = info,
+                            isSelected = info.code.equals(selectedCode, ignoreCase = true),
+                            isGlass = isGlass,
+                            onClick = {
+                                focusManager.clearFocus()
+                                onSelect(info.code)
+                                onDismiss()
                             }
                         )
-                        .clickable {
-                            onSelect(info.code)
-                            onDismiss()
-                        },
-                    shape = itemShape,
-                    color = when {
-                        isGlass -> Color.Transparent
-                        isSelected -> MaterialTheme.colorScheme.primaryContainer
-                        else -> MaterialTheme.colorScheme.surfaceContainerLow
-                    },
-                    contentColor = if (isSelected) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
                     }
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(text = info.flag, style = MaterialTheme.typography.titleLarge)
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
+                } else {
+                    if (pinnedCurrencies.isNotEmpty()) {
+                        item(key = "hdr_pinned") {
                             Text(
-                                text = "${info.code} · ${info.nameZh}",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = if (isSelected) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                }
-                            )
-                            Text(
-                                text = "符号 ${info.symbol} · 小数位 ${info.minorDigits}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = "常用币种",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(top = 2.dp, bottom = 2.dp, start = 4.dp)
                             )
                         }
-                        if (isSelected) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = "已选中",
-                                tint = MaterialTheme.colorScheme.primary
+                        items(pinnedCurrencies, key = { "pinned_${it.code}" }) { info ->
+                            CurrencyPickerOptionRow(
+                                info = info,
+                                isSelected = info.code.equals(selectedCode, ignoreCase = true),
+                                isGlass = isGlass,
+                                onClick = {
+                                    focusManager.clearFocus()
+                                    onSelect(info.code)
+                                    onDismiss()
+                                }
+                            )
+                        }
+                    }
+                    if (moreCurrencies.isNotEmpty()) {
+                        if (pinnedCurrencies.isNotEmpty()) {
+                            item(key = "hdr_more") {
+                                Text(
+                                    text = "更多国际币种",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(top = 6.dp, bottom = 2.dp, start = 4.dp)
+                                )
+                            }
+                        }
+                        items(moreCurrencies, key = { "more_${it.code}" }) { info ->
+                            CurrencyPickerOptionRow(
+                                info = info,
+                                isSelected = info.code.equals(selectedCode, ignoreCase = true),
+                                isGlass = isGlass,
+                                onClick = {
+                                    focusManager.clearFocus()
+                                    onSelect(info.code)
+                                    onDismiss()
+                                }
                             )
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CurrencyPickerOptionRow(
+    info: CurrencyInfo,
+    isSelected: Boolean,
+    isGlass: Boolean,
+    onClick: () -> Unit
+) {
+    val itemShape = RoundedCornerShape(14.dp)
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (isGlass) {
+                    Modifier.liquidGlassSurface(
+                        shape = itemShape,
+                        elevated = isSelected,
+                        tintColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else null
+                    )
+                } else {
+                    Modifier
+                }
+            )
+            .clip(itemShape)
+            .clickable(onClick = onClick),
+        shape = itemShape,
+        color = when {
+            isGlass -> Color.Transparent
+            isSelected -> MaterialTheme.colorScheme.primaryContainer
+            else -> MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        border = if (!isGlass && isSelected) {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+        } else {
+            null
+        },
+        contentColor = if (isSelected) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        }
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(text = info.flag, style = MaterialTheme.typography.titleLarge)
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "${info.code} · ${info.nameZh}",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                    color = if (isSelected) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    }
+                )
+                Text(
+                    text = "符号 ${info.symbol} · 小数位 ${info.minorDigits}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (isSelected) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = "已选中",
+                    tint = MaterialTheme.colorScheme.primary
+                )
             }
         }
     }

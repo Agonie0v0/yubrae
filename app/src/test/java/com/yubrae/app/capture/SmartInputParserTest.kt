@@ -3,8 +3,10 @@ package com.yubrae.app.capture
 import com.yubrae.app.core.model.MoneyAmount
 import com.yubrae.app.data.db.AccountAliasEntity
 import com.yubrae.app.data.db.AccountEntity
+import com.yubrae.app.data.db.AccountGroup
 import com.yubrae.app.data.db.CategoryEntity
 import com.yubrae.app.data.db.DefaultSeedData
+import com.yubrae.app.data.db.TagTextCodec
 import com.yubrae.app.data.db.TransactionType
 import com.yubrae.app.data.prefs.AppSettings
 import com.yubrae.app.testutil.TestHttpServer
@@ -21,6 +23,7 @@ import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -523,5 +526,139 @@ class SmartInputParserTest {
 
         val nonMoney = smartParser.parseLocalBatch("今天加班花了三个小时", accounts, categories, aliases)
         assertTrue(nonMoney.isEmpty())
+    }
+
+    @Test
+    fun parsesSpdbTurkishLiraSmsIntactWithExplicitDateBankAccountAndCleanMerchant() {
+        val spdbSms =
+            "信用卡1277于12月19日21:59通过MASTER线路消费土耳其里拉75.00,记账金额以账单显示为准，详情 https://pf1.cn/A/DcU7Q【浦发银行】"
+        val nowMillis = LocalDateTime.of(2026, 12, 20, 0, 5, 0)
+            .atZone(testZone)
+            .toInstant()
+            .toEpochMilli()
+
+        val wechat = AccountEntity(id = 1L, name = "微信零钱", groupType = AccountGroup.WALLET, currencyCode = "CNY", sortOrder = 10)
+        val baitiao = AccountEntity(id = 2L, name = "白条", groupType = AccountGroup.CREDIT, currencyCode = "CNY", sortOrder = 20)
+        val huabei = AccountEntity(id = 3L, name = "花呗", groupType = AccountGroup.CREDIT, currencyCode = "CNY", sortOrder = 25)
+        val cmbCredit = AccountEntity(id = 4L, name = "招商银行信用卡", groupType = AccountGroup.CREDIT, currencyCode = "CNY", sortOrder = 30)
+        val spdbCredit = AccountEntity(id = 5L, name = "浦发银行信用卡", groupType = AccountGroup.CREDIT, currencyCode = "CNY", sortOrder = 40)
+        val customAccounts = listOf(wechat, baitiao, huabei, cmbCredit, spdbCredit)
+
+        val drafts = smartParser.parseLocalBatch(
+            text = spdbSms,
+            accounts = customAccounts,
+            categories = categories,
+            aliases = emptyList(),
+            nowMillis = nowMillis
+        )
+        assertEquals(1, drafts.size)
+        val draft = drafts.single()
+        assertEquals(TransactionType.EXPENSE, draft.type)
+        assertEquals("TRY", draft.origCurrency)
+        assertEquals(MoneyAmount.parseToMicros("75.00"), draft.origAmountMicros)
+        assertEquals(spdbCredit.id, draft.accountId)
+        assertEquals("浦发银行", draft.merchant)
+        assertEquals(
+            LocalDateTime.of(2026, 12, 19, 21, 59, 0),
+            Instant.ofEpochMilli(draft.timestamp).atZone(testZone).toLocalDateTime()
+        )
+        assertTrue(TagTextCodec.parse(draft.tags).contains("跨境"))
+        assertFalse(draft.note.contains("https://"))
+        assertFalse(draft.note.contains("记账金额以账单显示为准"))
+
+        // 跨年回卷：2027-01-01 00:05 解析 12月19日21:59 -> 2026-12-19 21:59
+        val newYearMillis = LocalDateTime.of(2027, 1, 1, 0, 5, 0)
+            .atZone(testZone)
+            .toInstant()
+            .toEpochMilli()
+        val rolledDraft = smartParser.parseLocalBatch(
+            text = spdbSms,
+            accounts = customAccounts,
+            categories = categories,
+            aliases = emptyList(),
+            nowMillis = newYearMillis
+        ).single()
+        assertEquals(
+            LocalDateTime.of(2026, 12, 19, 21, 59, 0),
+            Instant.ofEpochMilli(rolledDraft.timestamp).atZone(testZone).toLocalDateTime()
+        )
+
+        // 完整显式年月日（含紧凑无空格连接时间）与非法日历日期容错
+        val fullDateDraft = smartParser.parseLocalBatch(
+            text = "2026-11-05 14:30 买书 45元",
+            accounts = customAccounts,
+            categories = categories,
+            aliases = emptyList(),
+            nowMillis = nowMillis
+        ).single()
+        assertEquals(
+            LocalDateTime.of(2026, 11, 5, 14, 30, 0),
+            Instant.ofEpochMilli(fullDateDraft.timestamp).atZone(testZone).toLocalDateTime()
+        )
+        val compactFullDateDraft = smartParser.parseLocalBatch(
+            text = "2026年12月19日21:59 消费 45元",
+            accounts = customAccounts,
+            categories = categories,
+            aliases = emptyList(),
+            nowMillis = nowMillis
+        ).single()
+        assertEquals(
+            LocalDateTime.of(2026, 12, 19, 21, 59, 0),
+            Instant.ofEpochMilli(compactFullDateDraft.timestamp).atZone(testZone).toLocalDateTime()
+        )
+        val invalidCalendarDraft = smartParser.parseLocalBatch(
+            text = "2026年02月30日 买书 45元",
+            accounts = customAccounts,
+            categories = categories,
+            aliases = emptyList(),
+            nowMillis = nowMillis
+        ).single()
+        assertEquals(MoneyAmount.parseToMicros("45.00"), invalidCalendarDraft.origAmountMicros)
+
+        // 无浦发信用卡时兜底真实银行信用卡，绝不误落白条/花呗
+        val fallbackDraft = smartParser.parseLocalBatch(
+            text = spdbSms,
+            accounts = listOf(wechat, baitiao, huabei, cmbCredit),
+            categories = categories,
+            aliases = emptyList(),
+            nowMillis = nowMillis
+        ).single()
+        assertEquals(cmbCredit.id, fallbackDraft.accountId)
+
+        // 显式花呗 / 白条口语仍准确命中消费信贷账户
+        val huabeiDraft = smartParser.parseLocalBatch(
+            text = "用花呗买奶茶 25元",
+            accounts = customAccounts,
+            categories = categories,
+            aliases = emptyList(),
+            nowMillis = nowMillis
+        ).single()
+        assertEquals(huabei.id, huabeiDraft.accountId)
+
+        val baitiaoDraft = smartParser.parseLocalBatch(
+            text = "京东白条买耳机 199元",
+            accounts = customAccounts,
+            categories = categories,
+            aliases = emptyList(),
+            nowMillis = nowMillis
+        ).single()
+        assertEquals(baitiao.id, baitiaoDraft.accountId)
+
+        // 短英文词防误判币种 + 扩展外币口语支持
+        val applePen = smartParser.parseLocalBatch("买Apple Pen 899元", customAccounts, categories).single()
+        assertEquals("CNY", applePen.origCurrency)
+        assertEquals(MoneyAmount.parseToMicros("899.00"), applePen.origAmountMicros)
+
+        val phpBook = smartParser.parseLocalBatch("买PHP 99元", customAccounts, categories).single()
+        assertEquals("CNY", phpBook.origCurrency)
+        assertEquals(MoneyAmount.parseToMicros("99.00"), phpBook.origAmountMicros)
+
+        val trySpoken = smartParser.parseLocalBatch("伊斯坦布尔买纪念品 七十五土耳其里拉", customAccounts, categories).single()
+        assertEquals("TRY", trySpoken.origCurrency)
+        assertEquals(MoneyAmount.parseToMicros("75.00"), trySpoken.origAmountMicros)
+
+        val myrDraft = smartParser.parseLocalBatch("马来西亚吃肉骨茶 RM 35.50", customAccounts, categories).single()
+        assertEquals("MYR", myrDraft.origCurrency)
+        assertEquals(MoneyAmount.parseToMicros("35.50"), myrDraft.origAmountMicros)
     }
 }

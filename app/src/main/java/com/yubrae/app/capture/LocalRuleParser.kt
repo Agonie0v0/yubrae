@@ -339,8 +339,8 @@ class LocalRuleParser {
         // 若规则未配置 currencyGroup，检查金额紧邻上下文是否出现明确外币单位（如 "消费15.00美元"）
         val amountMatchGroup = match.groups[amountGroup]
         if (amountMatchGroup != null) {
-            val start = (amountMatchGroup.range.first - 8).coerceAtLeast(0)
-            val end = (amountMatchGroup.range.last + 8).coerceAtMost(targetText.length - 1)
+            val start = (amountMatchGroup.range.first - 10).coerceAtLeast(0)
+            val end = (amountMatchGroup.range.last + 10).coerceAtMost(targetText.length - 1)
             if (start <= end) {
                 val snippet = targetText.substring(start, end + 1)
                 val detected = CurrencyCatalog.detectCurrencyFromText(snippet, defaultCode = "")
@@ -748,32 +748,21 @@ class LocalRuleParser {
         suffixCur: String,
         fullText: String
     ): String {
-        val rawToken = prefixCur.ifBlank { suffixCur }
+        val rawToken = if (suffixCur == "元" &&
+            prefixCur.trim().uppercase(Locale.ROOT) in CurrencyCatalog.AMBIGUOUS_ASCII_CODES
+        ) {
+            suffixCur
+        } else {
+            prefixCur.ifBlank { suffixCur }
+        }
         if (rawToken.isNotBlank()) {
             return normalizeCurrencyToken(rawToken, CurrencyCatalog.DEFAULT_BASE_CURRENCY)
         }
         return CurrencyCatalog.detectCurrencyFromText(fullText, CurrencyCatalog.DEFAULT_BASE_CURRENCY)
     }
 
-    internal fun normalizeCurrencyToken(raw: String, defaultCode: String): String {
-        val trimmed = raw.trim()
-        val upper = trimmed.uppercase(Locale.ROOT)
-        return when {
-            upper in setOf("CNY", "RMB", "人民币", "元", "¥", "￥") -> "CNY"
-            upper in setOf("USD", "US$", "$", "美元", "美金") -> "USD"
-            upper in setOf("EUR", "€", "欧元") -> "EUR"
-            upper in setOf("GBP", "£", "英镑") -> "GBP"
-            upper in setOf("HKD", "HK$", "港币", "港元") -> "HKD"
-            upper in setOf("JPY", "JP¥", "日元") -> "JPY"
-            upper in setOf("SGD", "S$", "新元", "新加坡元") -> "SGD"
-            upper in setOf("AUD", "A$", "澳元") -> "AUD"
-            upper in setOf("CAD", "C$", "加元") -> "CAD"
-            upper in setOf("CHF", "瑞郎", "瑞士法郎") -> "CHF"
-            upper in setOf("TWD", "NT$", "新台币", "台币") -> "TWD"
-            upper in setOf("KRW", "₩", "韩元") -> "KRW"
-            else -> CurrencyCatalog.detectCurrencyFromText(trimmed, defaultCode)
-        }
-    }
+    internal fun normalizeCurrencyToken(raw: String, defaultCode: String): String =
+        CurrencyCatalog.normalizeCurrencyToken(raw, defaultCode)
 
     /**
      * 严格币种规范化：仅返回 CurrencyCatalog 中合法的 ISO 4217 币种代码；无法识别时返回 null，避免造出脏币种。
@@ -1068,10 +1057,7 @@ class LocalRuleParser {
         s = s.replace(Regex("^[：:，,。\\-—\\s向在给于]+"), "")
         s = s.replace(Regex("[：:，,。.;；\\s]+$"), "")
         // 截断后半句常见连接词及余额/扣费残余
-        s = s.replace(
-            Regex("\\s*(?:卡内余额|卡余额|卡上余额|剩余金额|剩余余额|当前余额|可用余额|账户余额|本次扣费|本次消费|本次扣款|出站扣费|乘车扣费|刷卡消费|刷卡扣费|刷卡成功|消费|付款|支付|扣款|扣费|实扣|车费|金额|人民币|USD|EUR|GBP|CNY|折合).*$"),
-            ""
-        ).trim()
+        s = MERCHANT_TRAILING_NOISE_REGEX.replace(s, "").trim()
         s = s.replace(Regex("^[：:，,。\\-—\\s向在给于]+"), "")
         s = s.replace(Regex("[：:，,。.;；\\s]+$"), "")
         return s.take(40)
@@ -1377,13 +1363,15 @@ class LocalRuleParser {
         private const val CARD_LAST4_PREFIX_PATTERN =
             "(?:尾号|末四位|卡号[*xX]*|卡[（(]|ending\\s+in|card\\s*[*xX]*|\\([*]{2,}|(?:信用|储蓄|借记|贷记|银行)卡(?:尾号)?|(?:账户|账号)(?:尾号)?)"
 
-        private const val PREFIX_CURRENCY_PATTERN =
-            "USD|EUR|GBP|HKD|JPY|SGD|AUD|CAD|CHF|TWD|KRW|CNY|RMB|US\\$|HK\\$|NT\\$|S\\$|A\\$|C\\$|JP¥|人民币|美元|美金|欧元|英镑|港币|港元|日元|新加坡元|新元|澳元|加元|瑞士法郎|瑞郎|新台币|韩元|\\$|€|£|¥|￥"
+        private val PREFIX_CURRENCY_PATTERN: String = CurrencyCatalog.PREFIX_CURRENCY_REGEX_PATTERN
 
-        private const val SUFFIX_CURRENCY_PATTERN =
-            "元|美元|美金|欧元|英镑|港币|港元|日元|新加坡元|新元|澳元|加元|瑞士法郎|瑞郎|新台币|韩元|USD|EUR|GBP|HKD|JPY|SGD|AUD|CAD|CHF|TWD|KRW|CNY|RMB"
+        private val SUFFIX_CURRENCY_PATTERN: String = CurrencyCatalog.SUFFIX_CURRENCY_REGEX_PATTERN
 
-        private const val CARD_LAST4_LOOKAHEAD_PATTERN =
+        private val MERCHANT_TRAILING_NOISE_REGEX = Regex(
+            "\\s*(?:卡内余额|卡余额|卡上余额|剩余金额|剩余余额|当前余额|可用余额|账户余额|本次扣费|本次消费|本次扣款|出站扣费|乘车扣费|刷卡消费|刷卡扣费|刷卡成功|消费|付款|支付|扣款|扣费|实扣|车费|金额|人民币|USD|EUR|GBP|CNY|折合|(?:$PREFIX_CURRENCY_PATTERN)\\s*[0-9]).*$"
+        )
+
+        private val CARD_LAST4_LOOKAHEAD_PATTERN: String =
             "(?!\\d|\\.|\\s*(?:元|块|(?:人民币|$SUFFIX_CURRENCY_PATTERN)(?!\\s*(?:消费|支出|扣款|入账|[0-9]))))"
 
         private const val AMOUNT_NUMBER_PATTERN =
@@ -1401,12 +1389,12 @@ class LocalRuleParser {
             RegexOption.IGNORE_CASE
         )
 
-        private val BALANCE_CLAUSE_REGEX = Regex(
-            "(?:当前余额|可用余额|账户余额|卡内余额|卡余额|卡上余额|剩余金额|剩余余额|余额|可用额度|剩余额度)(?:为|：|:|\\s)*(?:人民币|RMB|CNY|USD|EUR|GBP|HKD|JPY|SGD|AUD|CAD|CHF|TWD|KRW|US\\$|HK\\$|NT\\$|S\\$|A\\$|C\\$|JP¥|美元|美金|欧元|英镑|港币|港元|日元|新加坡元|新元|澳元|加元|瑞士法郎|瑞郎|新台币|韩元|[¥￥$€£])?\\s*[0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?\\s*(?:$SUFFIX_CURRENCY_PATTERN)?",
+        internal val BALANCE_CLAUSE_REGEX = Regex(
+            "(?:当前余额|可用余额|账户余额|卡内余额|卡余额|卡上余额|剩余金额|剩余余额|余额|可用额度|剩余额度)(?:为|：|:|\\s)*(?:$PREFIX_CURRENCY_PATTERN)?\\s*[0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?\\s*(?:$SUFFIX_CURRENCY_PATTERN)?",
             RegexOption.IGNORE_CASE
         )
 
-        private val KNOWN_CURRENCY_CODES: Set<String> = CurrencyCatalog.all.mapTo(HashSet()) { it.code }
+        private val KNOWN_CURRENCY_CODES: Set<String> = CurrencyCatalog.KNOWN_CODES
 
         private val BANK_ACCOUNT_CUES = listOf(
             "银行", "尾号", "储蓄卡", "信用卡", "借记卡", "贷记卡", "银行卡", "一卡通", "账户", "账号", "农信", "农商"

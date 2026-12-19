@@ -1196,4 +1196,67 @@ class LocalRuleParserTest {
         assertNotNull(draftFallbackBankCredit)
         assertEquals(cmbCredit.id, draftFallbackBankCredit!!.accountId)
     }
+
+    @Test
+    fun parsesSpdbTurkishLiraSmsViaBuiltInForeignRuleAndHeuristicRoutingToSpdbNotBaitiao() = runTest {
+        val catDao = FakeCategoryDao()
+        val ruleDao = FakeParseRuleDao()
+        DefaultSeedData.ensurePresetCategories(catDao)
+        DefaultSeedData.ensurePresetParseRules(ruleDao)
+        val fullCategories = catDao.getAll()
+        val fullRules = ruleDao.getEnabled()
+
+        val wechat = AccountEntity(id = 1L, name = "微信零钱", groupType = AccountGroup.WALLET, currencyCode = "CNY", sortOrder = 10)
+        val baitiao = AccountEntity(id = 2L, name = "白条", groupType = AccountGroup.CREDIT, currencyCode = "CNY", sortOrder = 20)
+        val huabei = AccountEntity(id = 3L, name = "花呗", groupType = AccountGroup.CREDIT, currencyCode = "CNY", sortOrder = 25)
+        val cmbCredit = AccountEntity(id = 4L, name = "招商银行信用卡", groupType = AccountGroup.CREDIT, currencyCode = "CNY", sortOrder = 30)
+        val spdbCredit = AccountEntity(id = 5L, name = "浦发银行信用卡", groupType = AccountGroup.CREDIT, currencyCode = "CNY", sortOrder = 40)
+        val customAccounts = listOf(wechat, baitiao, huabei, cmbCredit, spdbCredit)
+
+        val smsInput = CaptureInput(
+            channel = CaptureChannel.SMS,
+            sourcePackage = "95528",
+            title = "短信 (95528)",
+            content = "信用卡1277于12月19日21:59通过MASTER线路消费土耳其里拉75.00,记账金额以账单显示为准，详情 https://pf1.cn/A/DcU7Q【浦发银行】"
+        )
+
+        for ((label, ruleSet) in listOf("fullRules" to fullRules, "heuristic" to emptyList())) {
+            val draft = parser.parse(smsInput, ruleSet, emptyList(), customAccounts, fullCategories)
+            assertNotNull("Expected draft for $label", draft)
+            assertEquals(TransactionType.EXPENSE, draft!!.type)
+            assertEquals("TRY", draft.origCurrency)
+            assertEquals(MoneyAmount.parseToMicros("75.00"), draft.origAmountMicros)
+            assertEquals("1277", draft.accountHint)
+            assertEquals(spdbCredit.id, draft.accountId)
+            assertEquals("浦发银行", draft.merchant)
+            assertTrue("Expected 跨境 tag in ${draft.tags}", TagTextCodec.parse(draft.tags).contains("跨境"))
+        }
+
+        // Wise / 境外通知支持 TRY / ₺ / RM 等扩展国际币种
+        val wiseTry = CaptureInput(
+            channel = CaptureChannel.NOTIFICATION,
+            sourcePackage = "com.transferwise.android",
+            title = "Wise",
+            content = "You spent TRY 75.00 at Istanbul Cafe"
+        )
+        val wiseMyr = CaptureInput(
+            channel = CaptureChannel.NOTIFICATION,
+            sourcePackage = "com.transferwise.android",
+            title = "Wise",
+            content = "You spent RM 35.50 at Kuala Lumpur"
+        )
+        for (ruleSet in listOf(fullRules, emptyList())) {
+            val tryDraft = parser.parse(wiseTry, ruleSet, emptyList(), customAccounts, fullCategories)
+            assertNotNull(tryDraft)
+            assertEquals("TRY", tryDraft!!.origCurrency)
+            assertEquals(MoneyAmount.parseToMicros("75.00"), tryDraft.origAmountMicros)
+            assertEquals("Istanbul Cafe", tryDraft.merchant)
+
+            val myrDraft = parser.parse(wiseMyr, ruleSet, emptyList(), customAccounts, fullCategories)
+            assertNotNull(myrDraft)
+            assertEquals("MYR", myrDraft!!.origCurrency)
+            assertEquals(MoneyAmount.parseToMicros("35.50"), myrDraft.origAmountMicros)
+            assertEquals("Kuala Lumpur", myrDraft.merchant)
+        }
+    }
 }

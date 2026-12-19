@@ -2,6 +2,7 @@ package com.yubrae.app.core.model
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MoneyAmountTest {
@@ -66,5 +67,95 @@ class MoneyAmountTest {
         assertEquals("EUR", CurrencyCatalog.detectCurrencyFromText("Payment of EUR 24.50 to Hetzner"))
         assertEquals("GBP", CurrencyCatalog.detectCurrencyFromText("Card charged £18.00 at Sainsbury"))
         assertEquals("CNY", CurrencyCatalog.detectCurrencyFromText("微信支付向星巴克付款32.00元"))
+    }
+
+    @Test
+    fun currencyCatalog_coversGlobalCurrenciesNormalizesDetectsSafelyAndSupportsSearch() {
+        // 原 12 币种顺序零回归，并扩展至 47 种常见国际币种
+        assertEquals(47, CurrencyCatalog.all.size)
+        assertEquals(
+            listOf("CNY", "USD", "EUR", "GBP", "HKD", "JPY", "SGD", "AUD", "CAD", "CHF", "TWD", "KRW"),
+            CurrencyCatalog.all.take(12).map { it.code }
+        )
+        assertTrue(CurrencyCatalog.all.all { it.fallbackRateToCnyMicros > 0L })
+        assertTrue(
+            CurrencyCatalog.KNOWN_CODES.containsAll(
+                listOf(
+                    "TRY", "THB", "MYR", "MOP", "NZD", "RUB", "INR", "VND", "IDR", "PHP",
+                    "BRL", "MXN", "AED", "SAR", "PLN", "SEK", "NOK", "DKK", "ZAR", "ARS",
+                    "NGN", "EGP", "UAH", "CZK", "HUF", "ILS", "CLP", "COP", "PEN", "PKR",
+                    "KZT", "RON", "ISK", "QAR", "KWD"
+                )
+            )
+        )
+        val tryInfo = CurrencyCatalog.find("TRY")
+        assertEquals("土耳其里拉", tryInfo.nameZh)
+        assertEquals("₺", tryInfo.symbol)
+        assertEquals("🇹🇷", tryInfo.flag)
+        assertEquals(2, tryInfo.minorDigits)
+
+        // normalizeCurrencyToken
+        assertEquals("TRY", CurrencyCatalog.normalizeCurrencyToken("TRY"))
+        assertEquals("TRY", CurrencyCatalog.normalizeCurrencyToken("try"))
+        assertEquals("TRY", CurrencyCatalog.normalizeCurrencyToken("土耳其里拉"))
+        assertEquals("TRY", CurrencyCatalog.normalizeCurrencyToken("新土耳其里拉"))
+        assertEquals("TRY", CurrencyCatalog.normalizeCurrencyToken("里拉"))
+        assertEquals("TRY", CurrencyCatalog.normalizeCurrencyToken("₺"))
+        assertEquals("TRY", CurrencyCatalog.normalizeCurrencyToken("TL"))
+        assertEquals("THB", CurrencyCatalog.normalizeCurrencyToken("泰铢"))
+        assertEquals("THB", CurrencyCatalog.normalizeCurrencyToken("฿"))
+        assertEquals("MYR", CurrencyCatalog.normalizeCurrencyToken("马来西亚林吉特"))
+        assertEquals("MYR", CurrencyCatalog.normalizeCurrencyToken("RM"))
+        assertEquals("IDR", CurrencyCatalog.normalizeCurrencyToken("印尼盾"))
+        assertEquals("IDR", CurrencyCatalog.normalizeCurrencyToken("Rp"))
+        assertEquals("PEN", CurrencyCatalog.normalizeCurrencyToken("S/"))
+        assertEquals("HUF", CurrencyCatalog.normalizeCurrencyToken("Ft"))
+        assertEquals("PLN", CurrencyCatalog.normalizeCurrencyToken("zł"))
+        assertEquals("CZK", CurrencyCatalog.normalizeCurrencyToken("Kč"))
+        assertEquals("MOP", CurrencyCatalog.normalizeCurrencyToken("MOP$"))
+
+        // detectCurrencyFromText：真实外币样本
+        assertEquals(
+            "TRY",
+            CurrencyCatalog.detectCurrencyFromText(
+                "信用卡1277于12月19日21:59通过MASTER线路消费土耳其里拉75.00,记账金额以账单显示为准，详情 https://pf1.cn/A/DcU7Q【浦发银行】"
+            )
+        )
+        assertEquals("TRY", CurrencyCatalog.detectCurrencyFromText("You spent TRY 75.00 at Istanbul"))
+        assertEquals("TRY", CurrencyCatalog.detectCurrencyFromText("消费 75.00 TRY"))
+        assertEquals("TRY", CurrencyCatalog.detectCurrencyFromText("花了 ₺75.00"))
+        assertEquals("TRY", CurrencyCatalog.detectCurrencyFromText("土耳其消费 75 TL"))
+        assertEquals("MYR", CurrencyCatalog.detectCurrencyFromText("马来西亚吃饭 RM 35.50"))
+        assertEquals("IDR", CurrencyCatalog.detectCurrencyFromText("印尼买水 Rp 15,000"))
+        assertEquals("PEN", CurrencyCatalog.detectCurrencyFromText("秘鲁买票 S/ 45.00"))
+        assertEquals("HUF", CurrencyCatalog.detectCurrencyFromText("布达佩斯晚餐 2500 Ft"))
+        assertEquals("SGD", CurrencyCatalog.detectCurrencyFromText("新加坡买水 S$3.50"))
+        assertEquals("MOP", CurrencyCatalog.detectCurrencyFromText("澳门买蛋挞 MOP$28"))
+
+        // detectCurrencyFromText：防短词/英文单词/URL 短链误判
+        assertEquals("CNY", CurrencyCatalog.detectCurrencyFromText("Please try again later"))
+        assertEquals("CNY", CurrencyCatalog.detectCurrencyFromText("try"))
+        assertEquals("CNY", CurrencyCatalog.detectCurrencyFromText("Apple Pen 899元"))
+        assertEquals("CNY", CurrencyCatalog.detectCurrencyFromText("PHP课程 99元"))
+        assertEquals("CNY", CurrencyCatalog.detectCurrencyFromText("cop car 50元"))
+        assertEquals("CNY", CurrencyCatalog.detectCurrencyFromText("Ron 咖啡 20元"))
+        assertEquals("CNY", CurrencyCatalog.detectCurrencyFromText("rub 10元"))
+        assertEquals("CNY", CurrencyCatalog.detectCurrencyFromText("mop 30元"))
+        assertEquals("CNY", CurrencyCatalog.detectCurrencyFromText("rm -rf /tmp"))
+        assertEquals("CNY", CurrencyCatalog.detectCurrencyFromText("gift 100元"))
+        assertEquals("CNY", CurrencyCatalog.detectCurrencyFromText("详情 https://pf1.cn/A/TRY7Q 消费50元"))
+        assertEquals("CNY", CurrencyCatalog.detectCurrencyFromText("详情 https://example.com/S/123 消费50元"))
+
+        // search：空查询按置顶排序返回全量，按代码/中文名/别名/符号过滤
+        val idle = CurrencyCatalog.search("")
+        assertEquals(47, idle.size)
+        assertEquals(listOf("CNY", "USD", "EUR", "GBP"), idle.take(4).map { it.code })
+        assertTrue(CurrencyCatalog.search("TRY").any { it.code == "TRY" })
+        assertTrue(CurrencyCatalog.search("土耳其").any { it.code == "TRY" })
+        assertTrue(CurrencyCatalog.search("里拉").any { it.code == "TRY" })
+        assertTrue(CurrencyCatalog.search("₺").any { it.code == "TRY" })
+        assertTrue(CurrencyCatalog.search("林吉特").any { it.code == "MYR" })
+        assertTrue(CurrencyCatalog.search("纽币").any { it.code == "NZD" })
+        assertTrue(CurrencyCatalog.search("不存在的币种XYZ").isEmpty())
     }
 }

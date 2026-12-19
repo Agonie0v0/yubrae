@@ -61,8 +61,6 @@ import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -1892,40 +1890,50 @@ private fun DraftAccountChip(
     direction: String,
     onSelect: (AccountEntity) -> Unit
 ) {
-    var expanded by remember { mutableStateOf(false) }
-    Box {
-        FilterChip(
-            selected = selected != null,
-            onClick = { expanded = true },
-            enabled = accounts.isNotEmpty(),
-            colors = kairoFilterChipColors(),
-            border = kairoFilterChipBorder(selected = selected != null),
-            leadingIcon = { Icon(Icons.Rounded.AccountBalanceWallet, null, modifier = Modifier.size(16.dp)) },
-            trailingIcon = { Icon(Icons.Rounded.ArrowDropDown, null, modifier = Modifier.size(16.dp)) },
-            label = {
-                val label = selected?.let { "${it.name} (${it.currencyCode})" }
-                Text(
-                    text = when {
-                        label == null -> "选择${direction}账户"
-                        direction.isEmpty() -> label
-                        else -> "$direction · $label"
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+    var showPicker by remember(direction) { mutableStateOf(false) }
+    FilterChip(
+        selected = selected != null,
+        onClick = { showPicker = true },
+        enabled = accounts.isNotEmpty(),
+        colors = kairoFilterChipColors(),
+        border = kairoFilterChipBorder(selected = selected != null),
+        leadingIcon = {
+            if (selected != null) {
+                CartoonAccountIcon(
+                    iconKey = selected.icon,
+                    accountName = selected.name,
+                    colorHex = selected.colorHex,
+                    size = 18.dp
                 )
+            } else {
+                Icon(Icons.Rounded.AccountBalanceWallet, null, modifier = Modifier.size(16.dp))
             }
-        )
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            accounts.forEach { account ->
-                DropdownMenuItem(
-                    text = { Text("${account.name} (${account.currencyCode})") },
-                    onClick = {
-                        onSelect(account)
-                        expanded = false
-                    }
-                )
-            }
+        },
+        trailingIcon = { Icon(Icons.Rounded.ArrowDropDown, null, modifier = Modifier.size(16.dp)) },
+        label = {
+            val label = selected?.let { "${it.name} (${it.currencyCode})" }
+            Text(
+                text = when {
+                    label == null -> "选择${direction}账户"
+                    direction.isEmpty() -> label
+                    else -> "$direction · $label"
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
+    )
+    if (showPicker) {
+        CaptureAccountPickerDialog(
+            accounts = accounts,
+            selectedAccountId = selected?.id,
+            title = if (direction.isEmpty()) "选择账户" else "选择${direction}账户",
+            onSelect = { account ->
+                onSelect(account)
+                showPicker = false
+            },
+            onDismiss = { showPicker = false }
+        )
     }
 }
 
