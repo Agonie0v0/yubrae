@@ -721,7 +721,7 @@ class LocalRuleParserTest {
                 assertEquals("SGD", draft.origCurrency)
                 assertEquals("1277", draft.accountHint)
                 assertEquals(spdbCreditId, draft.accountId)
-                assertEquals("浦发银行", draft.merchant)
+                assertEquals("", draft.merchant)
                 assertTrue(
                     "Expected 跨境 tag in ${draft.tags}",
                     TagTextCodec.parse(draft.tags).contains("跨境")
@@ -779,7 +779,7 @@ class LocalRuleParserTest {
             assertEquals("USD", usdDraft.origCurrency)
             assertEquals("1277", usdDraft.accountHint)
             assertEquals(spdbCreditId, usdDraft.accountId)
-            assertEquals("浦发银行", usdDraft.merchant)
+            assertEquals("", usdDraft.merchant)
             assertTrue(TagTextCodec.parse(usdDraft.tags).contains("跨境"))
 
             val hkdDraft = parser.parse(hkdInput, ruleSet, fullAliases, fullAccounts, fullCategories)
@@ -789,7 +789,7 @@ class LocalRuleParserTest {
             assertEquals("HKD", hkdDraft.origCurrency)
             assertEquals("8899", hkdDraft.accountHint)
             assertEquals(cmbDebitId, hkdDraft.accountId)
-            assertEquals("招商银行", hkdDraft.merchant)
+            assertEquals("", hkdDraft.merchant)
             assertTrue(TagTextCodec.parse(hkdDraft.tags).contains("跨境"))
         }
 
@@ -799,7 +799,7 @@ class LocalRuleParserTest {
         assertEquals("4567", parser.extractAccountHint("银行卡4567消费10元"))
         assertEquals("5678", parser.extractAccountHint("账户5678消费10元"))
         assertEquals("6789", parser.extractAccountHint("账号6789消费10元"))
-        assertEquals("浦发银行", parser.extractMerchant("95528", "[温馨提示] 信用卡1277消费新台币300【浦发银行】"))
+        assertEquals("", parser.extractMerchant("95528", "[温馨提示] 信用卡1277消费新台币300【浦发银行】"))
         assertEquals("", parser.extractMerchant("10690000", "消费瑞士法郎50"))
     }
 
@@ -847,7 +847,7 @@ class LocalRuleParserTest {
             // 不误命中尾号 1277 专属卡，且因包含“信用卡”短信上下文优先落通用信用卡账户而非微信零钱
             assertEquals(generalCreditId, draft.accountId)
             assertTrue(draft.accountId != credit1277Id && draft.accountId != walletId)
-            assertEquals("浦发银行", draft.merchant)
+            assertEquals("", draft.merchant)
         }
 
         val mixedInput = CaptureInput(
@@ -1228,8 +1228,9 @@ class LocalRuleParserTest {
             assertEquals(MoneyAmount.parseToMicros("75.00"), draft.origAmountMicros)
             assertEquals("1277", draft.accountHint)
             assertEquals(spdbCredit.id, draft.accountId)
-            assertEquals("浦发银行", draft.merchant)
+            assertEquals("", draft.merchant)
             assertTrue("Expected 跨境 tag in ${draft.tags}", TagTextCodec.parse(draft.tags).contains("跨境"))
+            assertFalse("Note should not start with punctuation: ${draft.note}", draft.note.startsWith("，") || draft.note.startsWith(","))
         }
 
         // Wise / 境外通知支持 TRY / ₺ / RM 等扩展国际币种
@@ -1257,6 +1258,96 @@ class LocalRuleParserTest {
             assertEquals("MYR", myrDraft!!.origCurrency)
             assertEquals(MoneyAmount.parseToMicros("35.50"), myrDraft.origAmountMicros)
             assertEquals("Kuala Lumpur", myrDraft.merchant)
+        }
+    }
+
+    @Test
+    fun sanitizesBankAndPlatformShellMerchantsWhileKeepingRealPayeesAndTransitCards() = runTest {
+        // 1. 共享助手校验：发卡行 / 账户 / 支付平台壳全部清空
+        val shells = listOf(
+            "浦发银行", "招商银行", "招商银行信用卡", "浦发信用卡1277", "招商银行(6688)",
+            "重庆农村商业银行", "重庆农商行", "微众银行", "网商银行", "银行信用卡中心", "招商银行一卡通",
+            "HSBC", "Citi", "SPDB", "Wise", "Revolut", "PayPal",
+            "微信", "微信支付", "微信零钱", "零钱通", "支付宝", "支付宝余额", "余额宝",
+            "云闪付", "银联", "花呗", "蚂蚁花呗", "白条", "京东白条", "美团月付",
+            "京东支付", "京东金融", "美团支付", "抖音支付", "Apple Pay", "华为钱包", "小米钱包", "现金", "信用卡"
+        )
+        for (shell in shells) {
+            assertTrue("Expected shell: $shell", LocalRuleParser.isAccountOrPlatformShellMerchant(shell))
+            assertEquals("Expected blank for shell: $shell", "", LocalRuleParser.sanitizeCounterpartyMerchant(shell))
+        }
+        assertEquals("", LocalRuleParser.sanitizeCounterpartyMerchant("私房储蓄卡", resolvedAccountName = "私房储蓄卡"))
+
+        // 2. 真实商户与品牌前缀商户绝不误伤
+        val realMerchants = listOf(
+            "美团", "美团外卖", "京东", "京东商城", "京东超市", "Apple", "Apple.com/bill", "Apple Store",
+            "滴滴出行", "淘宝", "拼多多", "星巴克", "Starbucks", "银行街餐馆", "微信红包", "支付宝红包", "QQ红包"
+        )
+        for (real in realMerchants) {
+            assertFalse("Must not strip real merchant: $real", LocalRuleParser.isAccountOrPlatformShellMerchant(real))
+            assertEquals(real, LocalRuleParser.sanitizeCounterpartyMerchant(real, resolvedAccountName = "招商银行信用卡"))
+        }
+
+        // 3. 公交/交通卡始终豁免保留
+        val transitCards = listOf("岭南通", "上海交通卡", "北京一卡通", "重庆畅通卡", "公交卡", "小米钱包NFC公交卡")
+        for (card in transitCards) {
+            assertTrue("Expected transit card: $card", LocalRuleParser.isTransitCardMerchant(card))
+            assertFalse("Transit card must not be stripped: $card", LocalRuleParser.isAccountOrPlatformShellMerchant(card, card))
+            assertEquals(card, LocalRuleParser.sanitizeCounterpartyMerchant(card, card))
+        }
+        assertFalse(LocalRuleParser.isTransitCardMerchant("招商银行一卡通"))
+
+        // 4. 端到端短信/通知解析：含明确交易方保留，无交易方银行短信（含利息/年费/标题为银行名）merchant 置空
+        val catDao = FakeCategoryDao()
+        val ruleDao = FakeParseRuleDao()
+        DefaultSeedData.ensurePresetCategories(catDao)
+        DefaultSeedData.ensurePresetParseRules(ruleDao)
+        val fullCategories = catDao.getAll()
+        val fullRules = ruleDao.getEnabled()
+
+        val starbucksBankSms = CaptureInput(
+            channel = CaptureChannel.SMS,
+            sourcePackage = "95528",
+            title = "浦发银行",
+            content = "【浦发银行】信用卡1277于12月19日在Starbucks消费35.00元"
+        )
+        val meituanBankSms = CaptureInput(
+            channel = CaptureChannel.SMS,
+            sourcePackage = "95555",
+            title = "招商银行",
+            content = "【招商银行】您尾号6688向美团付款28.00元"
+        )
+        assertEquals("Starbucks", parser.parse(starbucksBankSms, fullRules, aliases, accounts, fullCategories)?.merchant)
+        assertEquals("美团", parser.parse(meituanBankSms, fullRules, aliases, accounts, fullCategories)?.merchant)
+
+        val noPayeeBankNotices = listOf(
+            CaptureInput(CaptureChannel.NOTIFICATION, "com.android.mms", "招商银行", "您尾号6688信用卡消费人民币88.00元"),
+            CaptureInput(CaptureChannel.SMS, "95555", "短信 (95555)", "【招商银行】您尾号6688账户入账利息12.34元"),
+            CaptureInput(CaptureChannel.SMS, "95555", "短信 (95555)", "【招商银行】您尾号6688信用卡扣款年费300.00元")
+        )
+        for (sample in noPayeeBankNotices) {
+            val parsed = parser.parse(sample, fullRules, aliases, accounts, fullCategories)
+            assertNotNull("Expected parsed draft for ${sample.content}", parsed)
+            assertEquals("Expected empty merchant for ${sample.content}", "", parsed!!.merchant)
+        }
+
+        // 5. 公交卡通知完整保留交通卡名
+        val transitSamples = listOf(
+            "岭南通" to "刷卡消费2.00元，卡内余额28.00元",
+            "上海交通卡" to "本次扣费4.00元，卡内余额50.00元",
+            "北京一卡通" to "刷卡消费3.00元，卡内余额40.00元",
+            "小米钱包NFC公交卡" to "出站扣费2.00元，卡内余额38.00元"
+        )
+        for ((cardName, body) in transitSamples) {
+            val draft = parser.parse(
+                CaptureInput(CaptureChannel.NOTIFICATION, "com.miui.tsmclient", cardName, body),
+                fullRules,
+                aliases,
+                accounts,
+                fullCategories
+            )
+            assertNotNull("Expected transit draft for $cardName", draft)
+            assertEquals(cardName, draft!!.merchant)
         }
     }
 }

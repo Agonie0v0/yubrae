@@ -204,7 +204,7 @@ class SmsNotificationFallbackTest {
         assertEquals("SGD", savedTx.origCurrency)
         assertEquals(MoneyAmount.parseToMicros("0.38"), savedTx.origAmountMicros)
         assertEquals(spdbCardId, savedTx.accountId)
-        assertEquals("浦发银行", savedTx.merchant)
+        assertEquals("", savedTx.merchant)
     }
 
     @Test
@@ -266,7 +266,7 @@ class SmsNotificationFallbackTest {
         assertEquals("SGD", savedTx.origCurrency)
         assertEquals(MoneyAmount.parseToMicros("0.38"), savedTx.origAmountMicros)
         assertEquals(spdbCardId, savedTx.accountId)
-        assertEquals("浦发银行", savedTx.merchant)
+        assertEquals("", savedTx.merchant)
     }
 
     @Test

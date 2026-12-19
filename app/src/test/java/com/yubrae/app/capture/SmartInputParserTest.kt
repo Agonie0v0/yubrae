@@ -557,7 +557,7 @@ class SmartInputParserTest {
         assertEquals("TRY", draft.origCurrency)
         assertEquals(MoneyAmount.parseToMicros("75.00"), draft.origAmountMicros)
         assertEquals(spdbCredit.id, draft.accountId)
-        assertEquals("浦发银行", draft.merchant)
+        assertEquals("", draft.merchant)
         assertEquals(
             LocalDateTime.of(2026, 12, 19, 21, 59, 0),
             Instant.ofEpochMilli(draft.timestamp).atZone(testZone).toLocalDateTime()
@@ -660,5 +660,22 @@ class SmartInputParserTest {
         val myrDraft = smartParser.parseLocalBatch("马来西亚吃肉骨茶 RM 35.50", customAccounts, categories).single()
         assertEquals("MYR", myrDraft.origCurrency)
         assertEquals(MoneyAmount.parseToMicros("35.50"), myrDraft.origAmountMicros)
+
+        // 含具体商户的银行短信保留真实商户；公交卡保留卡名；纯银行/平台壳口语清空 merchant
+        val bankWithPayee = smartParser.parseLocalBatch(
+            text = "【浦发银行】信用卡1277于12月19日21:59在Starbucks消费35.00元",
+            accounts = customAccounts,
+            categories = categories,
+            aliases = emptyList(),
+            nowMillis = nowMillis
+        ).single()
+        assertEquals("Starbucks", bankWithPayee.merchant)
+        assertEquals(spdbCredit.id, bankWithPayee.accountId)
+
+        val transitSpoken = smartParser.parseLocalBatch("上海交通卡 4元", customAccounts, categories).single()
+        assertEquals("上海交通卡", transitSpoken.merchant)
+
+        val bankShellSpoken = smartParser.parseLocalBatch("浦发银行 50元", customAccounts, categories).single()
+        assertEquals("", bankShellSpoken.merchant)
     }
 }

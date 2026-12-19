@@ -2341,11 +2341,8 @@ class CaptureOrchestrator(
             return null
         }
 
-        val isQqPackage = sourcePackage.equals("com.tencent.mobileqq", ignoreCase = true) ||
-            sourcePackage.equals("com.tencent.tim", ignoreCase = true)
         val incomingSender = extractRedPacketSender(finalDraft.note, rawText).ifBlank {
-            if (isQqPackage &&
-                finalDraft.merchant.isNotBlank() &&
+            if (finalDraft.merchant.isNotBlank() &&
                 !CaptureDeduplicator.isGenericPlatformMerchant(finalDraft.merchant)
             ) {
                 finalDraft.merchant.trim()
@@ -2642,8 +2639,9 @@ class CaptureOrchestrator(
         val incomingTrimmed = incomingMerchant.trim()
         if (existingTrimmed.isBlank() && incomingTrimmed.isNotBlank()) return incomingTrimmed
         if (incomingTrimmed.isBlank()) return existingTrimmed
-        if (CaptureDeduplicator.isGenericPlatformMerchant(existingTrimmed) &&
-            !CaptureDeduplicator.isGenericPlatformMerchant(incomingTrimmed)
+        if ((CaptureDeduplicator.isGenericPlatformMerchant(existingTrimmed) || isBankIssuerShellMerchant(existingTrimmed)) &&
+            !CaptureDeduplicator.isGenericPlatformMerchant(incomingTrimmed) &&
+            !isBankIssuerShellMerchant(incomingTrimmed)
         ) {
             return incomingTrimmed
         }

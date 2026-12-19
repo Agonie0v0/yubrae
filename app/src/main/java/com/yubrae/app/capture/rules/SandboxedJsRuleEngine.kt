@@ -363,7 +363,15 @@ class SandboxedJsRuleEngine(
         val ruleLabel = raw.matchedRuleChineseName.ifBlank { raw.matchedRuleName }.ifBlank { "JS_RULE" }
         val isWeChatRedPacketRule = input.sourcePackage.equals("com.tencent.mm", ignoreCase = true) &&
             (raw.channel.contains("红包") || ruleLabel.contains("红包"))
-        val merchant = raw.shopName.trim().ifBlank { raw.shopItem.trim().take(40) }
+        val rawMerchant = raw.shopName.trim().ifBlank { raw.shopItem.trim().take(40) }
+        val resolvedAccountName = accountId?.let { id ->
+            activeAccounts.firstOrNull { it.id == id }?.name
+        }.orEmpty()
+        val merchant = if (mappedType == TransactionType.TRANSFER) {
+            rawMerchant
+        } else {
+            LocalRuleParser.sanitizeCounterpartyMerchant(rawMerchant, resolvedAccountName)
+        }
         val categoryHaystack = listOf(raw.channel, ruleLabel, raw.shopName, raw.shopItem, input.title, input.content)
             .filter { it.isNotBlank() }
             .joinToString(" ")
@@ -404,7 +412,7 @@ class SandboxedJsRuleEngine(
 
         val autoTags = localRuleParser.inferAutoTags(
             sourcePackage = input.sourcePackage,
-            merchant = merchant,
+            merchant = if (isWeChatRedPacketRule) "微信红包" else merchant,
             fullText = categoryHaystack,
             categoryName = resolvedCategoryName,
             currency = currency

@@ -2900,8 +2900,8 @@ class CaptureOrchestratorPaySuccessTest {
                 accountId = alipayWallet.id,
                 categoryId = receivedRpCat.id,
                 categoryName = receivedRpCat.name,
-                merchant = "支付宝红包",
-                note = "来自锅王胡师傅的红包",
+                merchant = "锅王胡师傅",
+                note = "",
                 timestamp = claimTime,
                 parserUsed = "SCREEN_BILL_DETAIL"
             ),
@@ -2911,6 +2911,8 @@ class CaptureOrchestratorPaySuccessTest {
         assertEquals(ParseStatus.MATCHED_LOCAL, r1.status)
         assertFalse(r1.mergedIntoExisting)
         assertNotNull(r1.transactionId)
+        assertEquals("锅王胡师傅", transactionDao.getById(r1.transactionId!!)!!.merchant)
+        assertEquals("", transactionDao.getById(r1.transactionId!!)!!.note)
         assertEquals(1, transactionDao.getAll().size)
         assertEquals(1, promptTriggerCount)
 
@@ -2924,10 +2926,12 @@ class CaptureOrchestratorPaySuccessTest {
         assertEquals(ParseStatus.MERGED_DEDUP, r2.status)
         assertTrue(r2.mergedIntoExisting)
         assertEquals(r1.transactionId, r2.transactionId)
+        assertEquals("锅王胡师傅", transactionDao.getById(r1.transactionId!!)!!.merchant)
+        assertEquals("", transactionDao.getById(r1.transactionId!!)!!.note)
         assertEquals(1, transactionDao.getAll().size)
         assertEquals(1, promptTriggerCount)
 
-        // 3. 随后打开支付宝正式账单详情页（带交易单号、无发送者）-> 合并补齐单号并保留发送者与「收到红包」分类
+        // 3. 随后打开支付宝正式账单详情页（merchant="支付宝红包", 带交易单号、无发送者）-> 合并补齐单号并保留发送者商户与「收到红包」分类
         val formalOrderNo = "202612192200148899001122"
         val formalTexts = listOf(
             "账单详情",
@@ -2956,7 +2960,7 @@ class CaptureOrchestratorPaySuccessTest {
                 categoryId = otherIncome.id,
                 categoryName = otherIncome.name,
                 merchant = "支付宝红包",
-                note = "收到口令红包 · 单号:$formalOrderNo",
+                note = "",
                 timestamp = claimTime,
                 parserUsed = "SCREEN_BILL_DETAIL",
                 externalOrderNo = formalOrderNo
@@ -2970,8 +2974,8 @@ class CaptureOrchestratorPaySuccessTest {
         assertEquals(1, transactionDao.getAll().size)
         assertEquals(1, promptTriggerCount)
         val txAfterFormal = transactionDao.getById(r1.transactionId!!)!!
-        assertTrue("Expected sender note preserved: ${txAfterFormal.note}", txAfterFormal.note.contains("来自锅王胡师傅的红包"))
-        assertTrue("Expected orderNo merged: ${txAfterFormal.note}", txAfterFormal.note.contains(formalOrderNo))
+        assertEquals("锅王胡师傅", txAfterFormal.merchant)
+        assertEquals("单号:$formalOrderNo", txAfterFormal.note)
         assertEquals(receivedRpCat.id, txAfterFormal.categoryId)
 
         // 4. 5 天后重开该历史红包，页面仅含裸时间「19:30:57」（无日期）-> 30 天回溯按同发送者 + 同本地时间防重且保留原时间戳
@@ -3087,8 +3091,8 @@ class CaptureOrchestratorPaySuccessTest {
                 accountId = yuebaoId,
                 categoryId = receivedRpCat.id,
                 categoryName = receivedRpCat.name,
-                merchant = "支付宝红包",
-                note = "来自王老板的红包",
+                merchant = "王老板",
+                note = "",
                 timestamp = notifTime + 5_000L,
                 parserUsed = "SCREEN_BILL_DETAIL"
             ),
@@ -3102,9 +3106,9 @@ class CaptureOrchestratorPaySuccessTest {
         assertEquals(1, promptTriggerCount)
         val mergedYuebaoTx = transactionDao.getById(notifTxId)!!
         assertEquals(yuebaoId, mergedYuebaoTx.accountId)
-        assertEquals("支付宝红包", mergedYuebaoTx.merchant)
+        assertEquals("王老板", mergedYuebaoTx.merchant)
         assertEquals(receivedRpCat.id, mergedYuebaoTx.categoryId)
-        assertEquals("来自王老板的红包", mergedYuebaoTx.note)
+        assertFalse(mergedYuebaoTx.note.contains("来自"))
     }
 
     @Test
@@ -3120,7 +3124,7 @@ class CaptureOrchestratorPaySuccessTest {
         val day1Claim = LocalDateTime.of(2026, 12, 19, 19, 30, 57)
             .atZone(testZone).toInstant().toEpochMilli()
 
-        // 1. 基准支付宝红包：2026-12-19 19:30:57 锅王胡师傅 ¥30.00
+        // 1. 基准支付宝红包：2026-12-19 19:30:57 锅王胡师傅 ¥30.00（统一契约：merchant=发送者, note=""）
         val baseTexts = listOf(
             "锅王胡师傅发的红包",
             "口令红包",
@@ -3146,8 +3150,8 @@ class CaptureOrchestratorPaySuccessTest {
                 accountId = alipayWallet.id,
                 categoryId = receivedRpCat.id,
                 categoryName = receivedRpCat.name,
-                merchant = "支付宝红包",
-                note = "来自锅王胡师傅的红包",
+                merchant = "锅王胡师傅",
+                note = "",
                 timestamp = day1Claim,
                 parserUsed = "SCREEN_BILL_DETAIL"
             ),
@@ -3157,12 +3161,12 @@ class CaptureOrchestratorPaySuccessTest {
         assertEquals(ParseStatus.MATCHED_LOCAL, r1.status)
         assertFalse(r1.mergedIntoExisting)
 
-        // 2. 不同发送者（李师傅发的红包，同金额 ¥30.00，紧邻 15 秒，无时间行）-> 独立新记一笔
+        // 2. 不同发送者（李师傅发的红包，同金额 ¥30.00，note=""，紧邻 15 秒，无时间行）-> 独立新记一笔
         val diffSenderTexts = listOf("李师傅发的红包", "口令红包", "30.00元", "领取成功，已存入余额")
         val r2 = orchestrator.handleScreenCapture(
             baseSnap.copy(texts = diffSenderTexts, capturedAtMillis = day1Claim + 15_000L),
             baseOutcome.copy(
-                draft = baseOutcome.draft!!.copy(note = "来自李师傅的红包", timestamp = day1Claim + 15_000L),
+                draft = baseOutcome.draft!!.copy(merchant = "李师傅", note = "", timestamp = day1Claim + 15_000L),
                 summaryText = diffSenderTexts.joinToString("\n")
             )
         )
@@ -3209,7 +3213,7 @@ class CaptureOrchestratorPaySuccessTest {
         assertFalse(r5.mergedIntoExisting)
         assertNotEquals(r1.transactionId, r5.transactionId)
 
-        // 6. 跨钱包红包（微信红包来自锅王胡师傅 ¥30.00，同分钟内）-> 绝不与支付宝红包误合并
+        // 6. 跨钱包红包（微信红包来自锅王胡师傅 ¥30.00，merchant=发送者, note=""，同分钟内）-> 绝不与支付宝红包误合并
         val wechatTexts = listOf("锅王胡师傅的红包", "30.00元", "已存入零钱，可直接消费", "19:31")
         val wechatSnap = ScreenSnapshot(
             packageName = "com.tencent.mm",
@@ -3226,8 +3230,8 @@ class CaptureOrchestratorPaySuccessTest {
                 accountId = wechatWallet.id,
                 categoryId = receivedRpCat.id,
                 categoryName = receivedRpCat.name,
-                merchant = "微信红包",
-                note = "来自锅王胡师傅的红包",
+                merchant = "锅王胡师傅",
+                note = "",
                 timestamp = day1Claim + 5_000L,
                 parserUsed = "SCREEN_BILL_DETAIL"
             ),
@@ -3711,5 +3715,195 @@ class CaptureOrchestratorPaySuccessTest {
         assertEquals(8, allIds.size)
         assertEquals(9, transactionDao.getAll().size)
         assertEquals(8, promptTriggerCount)
+    }
+
+    @Test
+    fun supportsUnifiedWeChatAlipayRedPacketHistoryDedupAndBlankMerchantOrNicknameCategoryMemoryIsolation() = runTest {
+        val testZone = ZoneId.of("Asia/Shanghai")
+        val orchestrator = buildOrchestrator(zoneId = testZone)
+        val wechatWallet = accountDao.getByName("微信零钱")!!
+        val alipayWallet = accountDao.getByName("支付宝")!!
+        val cmbCard = accountDao.getByName("招商信用卡6688")!!
+        val receivedRpCat = categoryDao.findByNameAndType("收到红包", TransactionType.INCOME)!!
+        val otherIncome = categoryDao.findByNameAndType("其他收入", TransactionType.INCOME)!!
+        val threeMeals = categoryDao.findByNameAndType("三餐外食", TransactionType.EXPENSE)!!
+        val otherExpense = categoryDao.findByNameAndType("其他支出", TransactionType.EXPENSE)!!
+
+        val fiveDaysAgo = LocalDateTime.of(2026, 12, 15, 14, 20, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val nowMillis = LocalDateTime.of(2026, 12, 20, 14, 20, 0)
+            .atZone(testZone).toInstant().toEpochMilli()
+        val amount888 = MoneyAmount.parseToMicros("8.88")!!
+
+        // 1. 历史无日志微信收红包（merchant="张三", note="", category="收到红包", account="微信零钱"）
+        //    5 天后重开且页面文本缺失发送者行（仅依靠 4 钱包统一 incomingSender 回退到 finalDraft.merchant）-> 精准防重并保留原时间戳与空备注
+        val loglessWeChatId = transactionDao.insert(
+            TransactionEntity(
+                type = TransactionType.INCOME,
+                timestamp = fiveDaysAgo,
+                origAmountMicros = amount888,
+                origCurrency = "CNY",
+                accountId = wechatWallet.id,
+                accountAmountMicros = amount888,
+                accountCurrency = "CNY",
+                categoryId = receivedRpCat.id,
+                merchant = "张三",
+                note = "",
+                sourceType = CaptureChannel.SCREEN,
+                status = TransactionStatus.CONFIRMED
+            )
+        )
+        val truncatedWeChatTexts = listOf("微信红包", "8.88元", "已存入零钱")
+        val wechatReopen = orchestrator.handleScreenCapture(
+            ScreenSnapshot(
+                packageName = "com.tencent.mm",
+                className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyNewDetailUI",
+                texts = truncatedWeChatTexts,
+                capturedAtMillis = nowMillis
+            ),
+            ScreenParseOutcome(
+                pageKind = ScreenPageKind.BILL_DETAIL,
+                draft = ParsedBillDraft(
+                    type = TransactionType.INCOME,
+                    origAmountMicros = amount888,
+                    origCurrency = "CNY",
+                    accountId = wechatWallet.id,
+                    categoryId = receivedRpCat.id,
+                    categoryName = receivedRpCat.name,
+                    merchant = "张三",
+                    note = "",
+                    timestamp = nowMillis,
+                    parserUsed = "SCREEN_BILL_DETAIL"
+                ),
+                summaryText = truncatedWeChatTexts.joinToString("\n")
+            )
+        )
+        assertEquals(ParseStatus.MERGED_DEDUP, wechatReopen.status)
+        assertTrue(wechatReopen.mergedIntoExisting)
+        assertEquals(loglessWeChatId, wechatReopen.transactionId)
+        assertEquals(fiveDaysAgo, transactionDao.getById(loglessWeChatId)!!.timestamp)
+        assertEquals("张三", transactionDao.getById(loglessWeChatId)!!.merchant)
+        assertEquals("", transactionDao.getById(loglessWeChatId)!!.note)
+
+        // 2. 跨钱包隔离（existingLog == null）：同发送者「张三」同金额支付宝红包（无日期）绝不与微信零钱历史记录误合并
+        val alipaySameSender = orchestrator.handleScreenCapture(
+            ScreenSnapshot(
+                packageName = "com.eg.android.AlipayGphone",
+                className = "com.alipay.mobile.nebulax.integration.mpaas.activity.NebulaActivity",
+                texts = listOf("张三发的红包", "8.88元", "领取成功，已存入余额"),
+                capturedAtMillis = nowMillis + 10_000L
+            ),
+            ScreenParseOutcome(
+                pageKind = ScreenPageKind.BILL_DETAIL,
+                draft = ParsedBillDraft(
+                    type = TransactionType.INCOME,
+                    origAmountMicros = amount888,
+                    origCurrency = "CNY",
+                    accountId = alipayWallet.id,
+                    categoryId = receivedRpCat.id,
+                    categoryName = receivedRpCat.name,
+                    merchant = "张三",
+                    note = "",
+                    timestamp = nowMillis + 10_000L,
+                    parserUsed = "SCREEN_BILL_DETAIL"
+                ),
+                summaryText = "张三发的红包\n8.88元\n领取成功，已存入余额"
+            )
+        )
+        assertEquals(ParseStatus.MATCHED_LOCAL, alipaySameSender.status)
+        assertFalse(alipaySameSender.mergedIntoExisting)
+        assertNotEquals(loglessWeChatId, alipaySameSender.transactionId)
+
+        // 3. 空商户（merchant=""）历史交易绝不触发错误的空商户分类记忆
+        for (i in 1..2) {
+            transactionDao.insert(
+                TransactionEntity(
+                    type = TransactionType.EXPENSE,
+                    timestamp = nowMillis - i * 86_400_000L,
+                    origAmountMicros = MoneyAmount.parseToMicros("15.00")!!,
+                    origCurrency = "CNY",
+                    accountId = cmbCard.id,
+                    accountAmountMicros = MoneyAmount.parseToMicros("15.00")!!,
+                    accountCurrency = "CNY",
+                    categoryId = threeMeals.id,
+                    merchant = "",
+                    note = "手动记一笔",
+                    sourceType = CaptureChannel.MANUAL,
+                    status = TransactionStatus.CONFIRMED
+                )
+            )
+        }
+        val blankMerchantSms = orchestrator.handleIncomingCapture(
+            CaptureInput(
+                channel = CaptureChannel.SMS,
+                sourcePackage = "95555",
+                title = "短信 (95555)",
+                content = "【招商银行】您尾号6688信用卡消费人民币99.00元",
+                timestamp = nowMillis + 60_000L
+            )
+        )
+        assertEquals(ParseStatus.MATCHED_LOCAL, blankMerchantSms.status)
+        val savedBlankSms = transactionDao.getById(blankMerchantSms.transactionId!!)!!
+        assertEquals("", savedBlankSms.merchant)
+        assertEquals(otherExpense.id, savedBlankSms.categoryId)
+
+        // 4. 微信与支付宝好友昵称「麦当劳」（merchant="麦当劳", note="", 分类="收到红包"）不得污染后续非红包「麦当劳」入账/退款的分类记忆
+        transactionDao.insert(
+            TransactionEntity(
+                type = TransactionType.INCOME,
+                timestamp = nowMillis - 2 * 86_400_000L,
+                origAmountMicros = MoneyAmount.parseToMicros("6.66")!!,
+                origCurrency = "CNY",
+                accountId = wechatWallet.id,
+                accountAmountMicros = MoneyAmount.parseToMicros("6.66")!!,
+                accountCurrency = "CNY",
+                categoryId = receivedRpCat.id,
+                merchant = "麦当劳",
+                note = "",
+                sourceType = CaptureChannel.SCREEN,
+                status = TransactionStatus.CONFIRMED
+            )
+        )
+        transactionDao.insert(
+            TransactionEntity(
+                type = TransactionType.INCOME,
+                timestamp = nowMillis - 86_400_000L,
+                origAmountMicros = MoneyAmount.parseToMicros("8.88")!!,
+                origCurrency = "CNY",
+                accountId = alipayWallet.id,
+                accountAmountMicros = MoneyAmount.parseToMicros("8.88")!!,
+                accountCurrency = "CNY",
+                categoryId = receivedRpCat.id,
+                merchant = "麦当劳",
+                note = "",
+                sourceType = CaptureChannel.SCREEN,
+                status = TransactionStatus.CONFIRMED
+            )
+        )
+        val mcdRefundSnap = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.mobile.bill.detail.ui.BillDetailActivity",
+            texts = listOf("账单详情", "麦当劳", "+32.00", "交易成功"),
+            capturedAtMillis = nowMillis + 120_000L
+        )
+        val mcdRefundOutcome = ScreenParseOutcome(
+            pageKind = ScreenPageKind.BILL_DETAIL,
+            draft = ParsedBillDraft(
+                type = TransactionType.INCOME,
+                origAmountMicros = MoneyAmount.parseToMicros("32.00")!!,
+                origCurrency = "CNY",
+                accountId = alipayWallet.id,
+                categoryId = otherIncome.id,
+                categoryName = otherIncome.name,
+                merchant = "麦当劳",
+                note = "入账",
+                timestamp = nowMillis + 120_000L,
+                parserUsed = "SCREEN_BILL_DETAIL"
+            ),
+            summaryText = mcdRefundSnap.texts.joinToString("\n")
+        )
+        val mcdRefundRes = orchestrator.handleScreenCapture(mcdRefundSnap, mcdRefundOutcome)
+        assertEquals(ParseStatus.MATCHED_LOCAL, mcdRefundRes.status)
+        assertEquals(otherIncome.id, transactionDao.getById(mcdRefundRes.transactionId!!)!!.categoryId)
     }
 }

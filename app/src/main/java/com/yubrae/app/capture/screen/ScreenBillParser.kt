@@ -1,6 +1,7 @@
 package com.yubrae.app.capture.screen
 
 import com.yubrae.app.capture.LocalRuleParser
+import com.yubrae.app.capture.isBankIssuerShellMerchant
 import com.yubrae.app.core.contract.CaptureInput
 import com.yubrae.app.core.contract.ParsedBillDraft
 import com.yubrae.app.core.model.CurrencyCatalog
@@ -1639,6 +1640,7 @@ class ScreenBillParser(
 
         val txType: String
         val amountMicros: Long?
+        val merchant: String
         val goodsDesc: String
         val rawPaymentMethod = sanitizePaymentMethodText(extractFirstFieldValue(fields, FieldKey.PAYMENT_METHOD))
         val accountRoutingPaymentMethod: String
@@ -1647,7 +1649,8 @@ class ScreenBillParser(
             txType = TransactionType.INCOME
             amountMicros = extractReceivedWeChatRedPacketAmountMicros(lines, lowerLines, normalizedLines)
             val senderName = extractRedPacketSender(lines, maxScanLines = if (depositIdx > 0) depositIdx else 18)
-            goodsDesc = if (senderName.isNotBlank()) "来自${senderName}的红包" else extractGoods(fields)
+            merchant = senderName.ifBlank { "微信红包" }
+            goodsDesc = ""
             accountRoutingPaymentMethod = rawPaymentMethod.ifBlank { "微信零钱" }
         } else {
             if (hasExpiredOrMissed) {
@@ -1674,6 +1677,7 @@ class ScreenBillParser(
             }
             txType = TransactionType.EXPENSE
             amountMicros = extractSentRedPacketAmountMicros(lines, normalizedLines, fields, ignoredLineIndices)
+            merchant = "微信红包"
             goodsDesc = extractGoods(fields)
             accountRoutingPaymentMethod = rawPaymentMethod
         }
@@ -1690,7 +1694,7 @@ class ScreenBillParser(
             )
         }
 
-        val merchant = "微信红包"
+        val classificationMerchant = "微信红包"
         val origCurrency = CurrencyCatalog.DEFAULT_BASE_CURRENCY
         val timestamp = extractRedPacketTimestamp(
             fields = fields,
@@ -1712,12 +1716,12 @@ class ScreenBillParser(
 
         val preferredDefaultCat = if (txType == TransactionType.INCOME) "收到红包" else "红包礼金"
         val cleanSummary = buildCleanClassificationSummary(lines, ScreenPageKind.BILL_DETAIL, snapshot.packageName)
-        val categoryContext = listOf(merchant, goodsDesc)
+        val categoryContext = listOf(classificationMerchant, goodsDesc)
             .filter { it.isNotBlank() }
             .joinToString(" ")
         val resolvedCategory = localRuleParser.resolveCategory(
             type = txType,
-            merchant = merchant,
+            merchant = classificationMerchant,
             fullText = categoryContext,
             ruleDefaultCategoryName = preferredDefaultCat,
             categories = categories
@@ -1734,8 +1738,8 @@ class ScreenBillParser(
 
         val autoTags = localRuleParser.inferAutoTags(
             sourcePackage = snapshot.packageName,
-            merchant = merchant,
-            fullText = listOf(goodsDesc, note).filter { it.isNotBlank() }.distinct().joinToString(" "),
+            merchant = classificationMerchant,
+            fullText = listOf(classificationMerchant, goodsDesc).filter { it.isNotBlank() }.distinct().joinToString(" "),
             categoryName = resolvedCategoryName,
             currency = origCurrency
         )
@@ -2030,6 +2034,7 @@ class ScreenBillParser(
 
         val txType: String
         val amountMicros: Long?
+        val merchant: String
         val goodsDesc: String
         val accountRoutingPaymentMethod: String
 
@@ -2042,7 +2047,8 @@ class ScreenBillParser(
                 depositCues = ALIPAY_RED_PACKET_DEPOSIT_CUES
             )
             val senderName = extractRedPacketSender(lines, maxScanLines = if (depositIdx > 0) depositIdx else 18)
-            goodsDesc = if (senderName.isNotBlank()) "来自${senderName}的红包" else extractGoods(fields)
+            merchant = senderName.ifBlank { "支付宝红包" }
+            goodsDesc = ""
             val depositLine = lowerLines[depositIdx]
             val defaultAccountMethod = if (depositLine.contains("余额宝")) "余额宝" else "支付宝余额"
             accountRoutingPaymentMethod = rawPaymentMethod.ifBlank { defaultAccountMethod }
@@ -2101,6 +2107,7 @@ class ScreenBillParser(
 
             txType = TransactionType.EXPENSE
             amountMicros = extractSentRedPacketAmountMicros(lines, normalizedLines, fields, ignoredLineIndices)
+            merchant = "支付宝红包"
             goodsDesc = extractGoods(fields)
             accountRoutingPaymentMethod = rawPaymentMethod
         }
@@ -2117,7 +2124,7 @@ class ScreenBillParser(
             )
         }
 
-        val merchant = "支付宝红包"
+        val classificationMerchant = "支付宝红包"
         val origCurrency = CurrencyCatalog.DEFAULT_BASE_CURRENCY
         val timestamp = extractRedPacketTimestamp(
             fields = fields,
@@ -2143,12 +2150,12 @@ class ScreenBillParser(
         )
 
         val preferredDefaultCat = if (txType == TransactionType.INCOME) "收到红包" else "红包礼金"
-        val categoryContext = listOf(merchant, goodsDesc)
+        val categoryContext = listOf(classificationMerchant, goodsDesc)
             .filter { it.isNotBlank() }
             .joinToString(" ")
         val resolvedCategory = localRuleParser.resolveCategory(
             type = txType,
-            merchant = merchant,
+            merchant = classificationMerchant,
             fullText = categoryContext,
             ruleDefaultCategoryName = preferredDefaultCat,
             categories = categories
@@ -2165,8 +2172,8 @@ class ScreenBillParser(
 
         val autoTags = localRuleParser.inferAutoTags(
             sourcePackage = snapshot.packageName,
-            merchant = merchant,
-            fullText = listOf(goodsDesc, note).filter { it.isNotBlank() }.distinct().joinToString(" "),
+            merchant = classificationMerchant,
+            fullText = listOf(classificationMerchant, goodsDesc).filter { it.isNotBlank() }.distinct().joinToString(" "),
             categoryName = resolvedCategoryName,
             currency = origCurrency
         )
@@ -7227,8 +7234,10 @@ class ScreenBillParser(
         return COMMERCIAL_STORE_SUFFIX_REGEX.containsMatchIn(trimmed)
     }
 
-    private fun isGenericChannelMerchant(merchant: String): Boolean =
-        merchant.trim().lowercase(Locale.ROOT) in GENERIC_CHANNEL_MERCHANTS
+    private fun isGenericChannelMerchant(merchant: String): Boolean {
+        val lower = merchant.trim().lowercase(Locale.ROOT)
+        return lower in GENERIC_CHANNEL_MERCHANTS || isBankOrPaymentShellMerchant(merchant)
+    }
 
     private fun extractFirstFieldValue(fields: List<ExtractedField>, key: FieldKey): String =
         fields.firstOrNull { it.key == key }?.value?.trim().orEmpty()
@@ -7451,11 +7460,27 @@ class ScreenBillParser(
         fun isEcommerceOrDeliveryPackage(packageName: String): Boolean =
             packageName.trim().lowercase(Locale.ROOT) in ECOMMERCE_AND_DELIVERY_PACKAGES
 
+        private fun isBankOrPaymentShellMerchant(merchant: String): Boolean {
+            val trimmed = merchant.trim()
+            if (trimmed.isEmpty()) return false
+            val lower = trimmed.lowercase(Locale.ROOT)
+            if (lower in PAYMENT_ACCOUNT_SHELL_MERCHANTS) return true
+            val withoutLast4 = trimmed.replace(TRAILING_CARD_LAST4_PAREN_REGEX, "").trim()
+            if (withoutLast4.isNotEmpty() && withoutLast4 != trimmed) {
+                val lowerNoLast4 = withoutLast4.lowercase(Locale.ROOT)
+                if (lowerNoLast4 in GENERIC_CHANNEL_MERCHANTS || lowerNoLast4 in PAYMENT_ACCOUNT_SHELL_MERCHANTS) {
+                    return true
+                }
+            }
+            return isBankIssuerShellMerchant(withoutLast4.ifBlank { trimmed })
+        }
+
         internal fun isGenericCheckoutMerchant(merchant: String): Boolean {
             val trimmed = merchant.trim()
             val lower = trimmed.lowercase(Locale.ROOT)
             if (lower.length < 2) return true
             if (lower in GENERIC_CHANNEL_MERCHANTS) return true
+            if (isBankOrPaymentShellMerchant(trimmed)) return true
             if (lower in TAOBAO_SHELL_MERCHANTS_FOR_HERO) return true
             if (lower in PLATFORM_SHELL_MERCHANTS) return true
             if (PLATFORM_SHELL_SUBSTRINGS.any { lower.contains(it) }) return true
@@ -9407,7 +9432,22 @@ class ScreenBillParser(
 
         private val GENERIC_CHANNEL_MERCHANTS = setOf(
             "微信支付", "支付宝", "云闪付", "扫二维码付款", "二维码付款", "扫码付款", "二维码收款", "扫码收款",
-            "转账", "收款", "消费", "支付"
+            "转账", "收款", "消费", "支付",
+            "刷卡成功", "刷卡扣费", "出站扣费", "出站成功", "乘车扣费", "扣费成功"
+        )
+
+        private val TRAILING_CARD_LAST4_PAREN_REGEX = Regex("\\s*[(（]\\s*(?:尾号\\s*)?\\d{4}\\s*[)）]$")
+
+        private val PAYMENT_ACCOUNT_SHELL_MERCHANTS = setOf(
+            "微信", "微信支付", "微信零钱", "零钱", "零钱通",
+            "支付宝", "支付宝余额", "余额宝", "余利宝", "账户余额", "余额",
+            "云闪付", "银联", "银联云闪付", "财付通",
+            "qq钱包", "qq余额", "qq零钱",
+            "京东支付", "京东金融", "美团支付", "抖音支付",
+            "apple pay", "华为钱包", "荣耀钱包", "小米钱包", "小米智能卡", "oppo钱包", "vivo钱包", "三星智付", "手机钱包",
+            "花呗", "蚂蚁花呗", "花呗支付", "白条", "京东白条", "借呗", "月付", "分付", "先用后付", "信用购",
+            "银行信用卡中心", "现金", "信用卡", "储蓄卡", "借记卡", "银行卡",
+            "wise", "revolut", "paypal"
         )
 
         private val TAOBAO_SHELL_MERCHANTS_FOR_HERO = setOf(

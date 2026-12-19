@@ -566,4 +566,53 @@ class LlmBillParserTest {
         val batchTags = com.yubrae.app.data.db.TagTextCodec.parse(batchDraft.tags)
         assertTrue("Expected 出差报销 + 差旅, got $batchTags", batchTags.containsAll(listOf("出差报销", "差旅")))
     }
+
+    @Test
+    fun parseAndBatchAndVision_sanitizeBankAndPlatformShellMerchantsWhileKeepingRealMerchantsAndTransitCards() = runTest {
+        val spdbAccounts = accounts + listOf(
+            AccountEntity(id = 3L, name = "浦发银行信用卡", groupType = AccountGroup.CREDIT, currencyCode = "CNY"),
+            AccountEntity(id = 4L, name = "支付宝", groupType = AccountGroup.WALLET, currencyCode = "CNY")
+        )
+        val drafts = parser.extractBatchDraftsFromContent(
+            rawContent = """[
+                {"amount":"75.00","currency":"TRY","merchant":"浦发银行","accountId":3},
+                {"amount":"32.00","currency":"CNY","merchant":"支付宝","accountId":4},
+                {"amount":"68.00","currency":"CNY","merchant":"Apple","accountId":3},
+                {"amount":"4.00","currency":"CNY","merchant":"上海交通卡","accountId":1},
+                {"amount":"2.00","currency":"CNY","merchant":"小米钱包NFC公交卡","accountId":1},
+                {"amount":"500.00","type":"TRANSFER","merchant":"转入支付宝","accountId":1,"toAccountId":4}
+            ]""",
+            nowMillis = 1_798_500_000_000L,
+            accounts = spdbAccounts,
+            categories = categories
+        )
+        assertEquals("", drafts[0].merchant)
+        assertEquals("", drafts[1].merchant)
+        assertEquals("Apple", drafts[2].merchant)
+        assertEquals("上海交通卡", drafts[3].merchant)
+        assertEquals("小米钱包NFC公交卡", drafts[4].merchant)
+        assertEquals("转入支付宝", drafts[5].merchant)
+
+        // 验证三套 Prompt 均显式禁止把发卡行/支付平台填入 merchant
+        val settings = AppSettings(
+            llmEnabled = true,
+            llmBaseUrl = baseUrl(trailingSlash = false),
+            llmApiKey = "sk-prompt-check",
+            llmModel = "gpt-4o-mini"
+        )
+        nextStatusCode = 200
+        nextResponseBody = wrapAssistantReply(
+            """{"isTransaction":true,"type":"EXPENSE","amount":"75.00","currency":"TRY","accountId":3,"merchant":"浦发银行","note":"消费"}"""
+        )
+        val singleDraft = parser.parse(
+            CaptureInput(CaptureChannel.SMS, "95528", "短信", "信用卡1277消费土耳其里拉75.00【浦发银行】"),
+            settings,
+            spdbAccounts,
+            categories
+        ).getOrThrow()!!
+        assertEquals("", singleDraft.merchant)
+        val sysPrompt = Json.parseToJsonElement(lastRequestBody).jsonObject["messages"]!!
+            .jsonArray[0].jsonObject["content"]!!.jsonPrimitive.content
+        assertTrue(sysPrompt.contains("严禁填写发卡银行"))
+    }
 }

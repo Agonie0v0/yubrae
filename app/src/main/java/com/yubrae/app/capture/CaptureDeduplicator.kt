@@ -107,14 +107,39 @@ internal fun detectRedPacketWallet(
         merchant.contains("支付宝", ignoreCase = true) -> "ALIPAY"
         merchant.contains("qq红包", ignoreCase = true) ||
             merchant.contains("qq钱包", ignoreCase = true) ||
-            merchant.contains("qq余额", ignoreCase = true) -> "QQ"
+            merchant.contains("qq余额", ignoreCase = true) ||
+            merchant.contains("qq零钱", ignoreCase = true) -> "QQ"
         extraTexts.any {
             it.contains("QQ红包", ignoreCase = true) ||
-                it.contains("QQ钱包", ignoreCase = true) ||
-                it.contains("QQ余额", ignoreCase = true) ||
-                it.contains("QQ零钱", ignoreCase = true) ||
                 it.contains("收到的红包已存入余额")
         } -> "QQ"
+        extraTexts.any {
+            it.contains("微信红包", ignoreCase = true) ||
+                it.contains("已存入零钱")
+        } -> "WECHAT"
+        extraTexts.any {
+            it.contains("支付宝红包", ignoreCase = true) ||
+                it.contains("领取成功，已存入余额") ||
+                it.contains("已存入支付宝余额") ||
+                it.contains("已存入余额宝")
+        } -> "ALIPAY"
+        extraTexts.any {
+            it.contains("QQ钱包", ignoreCase = true) ||
+                it.contains("QQ余额", ignoreCase = true) ||
+                it.contains("QQ零钱", ignoreCase = true)
+        } -> "QQ"
+        extraTexts.any {
+            val trimmed = it.trim()
+            trimmed.equals("微信", ignoreCase = true) ||
+                trimmed.contains("微信零钱", ignoreCase = true) ||
+                trimmed.contains("微信支付", ignoreCase = true) ||
+                trimmed.contains("零钱通", ignoreCase = true)
+        } -> "WECHAT"
+        extraTexts.any {
+            it.contains("支付宝", ignoreCase = true) ||
+                it.contains("余额宝", ignoreCase = true) ||
+                it.contains("花呗", ignoreCase = true)
+        } -> "ALIPAY"
         else -> ""
     }
 }
@@ -503,12 +528,23 @@ class CaptureDeduplicator(
         if (hasConflictingOrderNo(existing, existingLog, incomingDraft, incomingSourcePackage)) {
             return false
         }
+        if (hasConflictingCardLast4(existing, existingLog, incomingDraft, incomingRawText)) {
+            return false
+        }
 
         val existingPkg = existingLog?.sourcePackage.orEmpty()
         val isDifferentChannel = !existing.sourceType.equals(incomingChannel, ignoreCase = true)
         val isDifferentPackage = existingPkg.isNotBlank() &&
             incomingSourcePackage.isNotBlank() &&
             !existingPkg.equals(incomingSourcePackage, ignoreCase = true)
+
+        // 来自不同银行短号的两条银行短信（即使均无明确商户）属于两家不同发卡行，绝不跨号合并
+        if (existing.sourceType.equals(CaptureChannel.SMS, ignoreCase = true) &&
+            incomingChannel.equals(CaptureChannel.SMS, ignoreCase = true) &&
+            isDifferentPackage
+        ) {
+            return false
+        }
 
         if (isDifferentChannel || isDifferentPackage) {
             // 跨渠道/跨应用：若双方都有明确且截然不同的商户或红包发送者冲突，避免误合并同一时间两笔不同消费
@@ -1309,6 +1345,26 @@ class CaptureDeduplicator(
         return if (combined.length <= 200) combined else combined.take(197) + "..."
     }
 
+    private fun hasConflictingCardLast4(
+        existing: TransactionEntity,
+        existingLog: RawCaptureLogEntity?,
+        incomingDraft: ParsedBillDraft,
+        incomingRawText: String
+    ): Boolean {
+        val existingLast4 = extractCardLast4FromNote(existing.note)
+            .ifBlank { existingLog?.let { extractCardLast4FromNote("${it.title} ${it.content}") }.orEmpty() }
+        if (existingLast4.isBlank()) return false
+        val trimmedHint = incomingDraft.accountHint.trim()
+        val incomingLast4 = trimmedHint.takeIf { it.length == 4 && it.all(Char::isDigit) }
+            ?: extractCardLast4FromNote(trimmedHint).ifBlank {
+                extractCardLast4FromNote(incomingDraft.note).ifBlank {
+                    extractCardLast4FromNote(incomingRawText)
+                }
+            }
+        if (incomingLast4.isBlank()) return false
+        return existingLast4 != incomingLast4
+    }
+
     private fun extractCardLast4FromNote(note: String): String {
         if (note.isBlank()) return ""
         return CARD_LAST4_CAPTURE_REGEX.find(note)?.groupValues?.getOrNull(1)?.trim().orEmpty()
@@ -1489,8 +1545,14 @@ class CaptureDeduplicator(
             return true
         }
 
+        val existingIsSms = existing.sourceType.equals(CaptureChannel.SMS, ignoreCase = true) ||
+            SmsNotificationFilter.isSmsNotificationPackage(existingPkgLower) ||
+            NUMERIC_SMS_SENDER_REGEX.matches(existingPkgLower)
         val sharedGenericPlatformTag = (existingTags intersect incomingTags).any { it in PLATFORM_MATCH_TAGS }
-        if (sharedGenericPlatformTag && !isBankIssuerShellMerchant(existing.merchant)) {
+        if (sharedGenericPlatformTag &&
+            !isBankIssuerShellMerchant(existing.merchant) &&
+            !(existingIsSms && existing.merchant.isBlank())
+        ) {
             return true
         }
         return false

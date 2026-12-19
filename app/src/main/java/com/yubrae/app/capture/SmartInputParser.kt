@@ -186,12 +186,16 @@ class SmartInputParser(
             allowFallback = txType != TransactionType.TRANSFER
         )
         val transferTarget = transferPair?.second
+        val resolvedAccountName = accountId?.let { id ->
+            accounts.firstOrNull { it.id == id }?.name
+        }.orEmpty()
 
         val merchant = extractCleanMerchant(
             clause = normalizedClause,
             matchedAmountToken = matchedToken,
             txType = txType,
-            transferTargetName = transferTarget?.name.orEmpty()
+            transferTargetName = transferTarget?.name.orEmpty(),
+            resolvedAccountName = resolvedAccountName
         )
 
         val (resolvedCategoryId, resolvedCategoryName) = if (txType == TransactionType.TRANSFER) {
@@ -818,7 +822,8 @@ class SmartInputParser(
         clause: String,
         matchedAmountToken: String,
         txType: String,
-        transferTargetName: String
+        transferTargetName: String,
+        resolvedAccountName: String = ""
     ): String {
         if (txType == TransactionType.TRANSFER) {
             val giveMatch = TRANSFER_TARGET_PERSON_REGEX.find(clause)
@@ -829,7 +834,7 @@ class SmartInputParser(
 
         if (isStructuredBankOrPaymentNotice(clause)) {
             val extracted = localRuleParser.extractMerchant("", clause).trim()
-            if (extracted.isNotBlank()) return extracted.take(36)
+            return LocalRuleParser.sanitizeCounterpartyMerchant(extracted, resolvedAccountName).take(36)
         }
 
         var s = clause
@@ -856,10 +861,11 @@ class SmartInputParser(
 
         if (s.isBlank()) {
             val fallback = localRuleParser.extractMerchant("", clause).trim()
-            if (fallback.isNotBlank()) return fallback.take(36)
+            val sanitizedFallback = LocalRuleParser.sanitizeCounterpartyMerchant(fallback, resolvedAccountName)
+            if (sanitizedFallback.isNotBlank()) return sanitizedFallback.take(36)
         }
 
-        return s.take(36)
+        return LocalRuleParser.sanitizeCounterpartyMerchant(s, resolvedAccountName).take(36)
     }
 
     private fun hasUsableLlmConfig(settings: AppSettings): Boolean {

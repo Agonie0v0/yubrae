@@ -186,9 +186,9 @@ class LocalRuleParser {
                 }
 
                 val rawMerchant = groupValueOrNull(match, rule.merchantGroup).orEmpty()
-                val cleanedMerchant = cleanMerchant(rawMerchant).ifBlank {
-                    extractMerchant(input.title, input.content)
-                }
+                val ruleMerchantCandidate = cleanMerchant(rawMerchant)
+                    .takeIf { it.isNotBlank() && !isAccountOrPlatformShellMerchant(it) }
+                    ?: extractMerchant(input.title, input.content)
 
                 val accountId = resolveAccountId(
                     input = input,
@@ -198,6 +198,14 @@ class LocalRuleParser {
                     aliases = aliases,
                     accounts = accounts
                 )
+                val resolvedAccountName = accountId?.let { id ->
+                    accounts.firstOrNull { it.id == id }?.name
+                }.orEmpty()
+                val cleanedMerchant = if (rule.transactionType.equals(TransactionType.TRANSFER, ignoreCase = true)) {
+                    ruleMerchantCandidate
+                } else {
+                    sanitizeCounterpartyMerchant(ruleMerchantCandidate, resolvedAccountName)
+                }
 
                 // 自建规则里明确指定的分类优先。内置规则的默认值和通用“其他”仍作为兜底。
                 val requested = rule.defaultCategoryName.trim()
@@ -275,7 +283,7 @@ class LocalRuleParser {
         if (amountMicros <= 0L) return null
 
         val accountHint = extractAccountHint(combinedText)
-        val merchant = extractMerchant(input.title, input.content)
+        val rawMerchant = extractMerchant(input.title, input.content)
         val accountId = resolveAccountId(
             input = input,
             fullText = combinedText,
@@ -284,6 +292,10 @@ class LocalRuleParser {
             aliases = aliases,
             accounts = accounts
         )
+        val resolvedAccountName = accountId?.let { id ->
+            accounts.firstOrNull { it.id == id }?.name
+        }.orEmpty()
+        val merchant = sanitizeCounterpartyMerchant(rawMerchant, resolvedAccountName)
         val defaultCat = fallbackCategoryName(type)
         val category = resolveCategory(
             type = type,
@@ -815,9 +827,12 @@ class LocalRuleParser {
         val candidates = listOf(content, title)
         for (text in candidates) {
             for (pattern in MERCHANT_EXTRACT_REGEXES) {
-                val match = pattern.find(text) ?: continue
-                val extracted = cleanMerchant(match.groupValues.getOrNull(1).orEmpty())
-                if (extracted.isNotBlank()) return extracted
+                for (match in pattern.findAll(text)) {
+                    val extracted = cleanMerchant(match.groupValues.getOrNull(1).orEmpty())
+                    if (extracted.isNotBlank() && !isAccountOrPlatformShellMerchant(extracted)) {
+                        return extracted
+                    }
+                }
             }
         }
         extractTransitCardName(content)?.let { return it }
@@ -826,7 +841,8 @@ class LocalRuleParser {
         val cleanTitle = cleanMerchant(title)
         if (cleanTitle.isNotBlank() &&
             !PURE_SHORTCODE_REGEX.matches(cleanTitle) &&
-            !GENERIC_TITLES.any { cleanTitle.equals(it, ignoreCase = true) || cleanTitle.startsWith("短信 (") }
+            !GENERIC_TITLES.any { cleanTitle.equals(it, ignoreCase = true) || cleanTitle.startsWith("短信 (") } &&
+            !isAccountOrPlatformShellMerchant(cleanTitle)
         ) {
             return cleanTitle
         }
@@ -839,7 +855,8 @@ class LocalRuleParser {
                 val cleaned = cleanMerchant(rawSig)
                 if (cleaned.isNotBlank() &&
                     !MEANINGLESS_SMS_SIGNATURES.any { cleaned.equals(it, ignoreCase = true) } &&
-                    !PURE_SHORTCODE_REGEX.matches(cleaned)
+                    !PURE_SHORTCODE_REGEX.matches(cleaned) &&
+                    !isAccountOrPlatformShellMerchant(cleaned)
                 ) {
                     return cleaned
                 }
@@ -1215,13 +1232,99 @@ class LocalRuleParser {
         )
 
         private val TRANSIT_CARD_NAMES = listOf(
-            "京津冀互联互通卡", "重庆畅通卡", "上海交通卡", "深圳通互联互通卡",
-            "广州羊城通", "羊城通", "岭南通", "深圳通", "长安通", "天府通",
+            "小米钱包NFC公交卡", "京津冀互联互通卡", "重庆畅通卡", "上海交通卡", "深圳通互联互通卡",
+            "市政交通一卡通", "北京一卡通", "广州羊城通", "羊城通", "岭南通", "深圳通", "长安通", "天府通",
             "金陵通", "江苏交通一卡通", "武汉通", "琴岛通", "燕赵通", "绿城通",
             "潇湘卡", "甬城通", "苏州市民卡", "合肥通", "洪城一卡通", "广西交通一卡通",
             "吉林通", "哈尔滨城市通", "八达通", "畅通卡", "交通一卡通", "交通联合卡",
             "公交卡", "交通卡", "地铁卡"
         )
+
+        private val TRANSIT_CARD_EXEMPT_KEYWORDS = listOf(
+            "公交卡", "交通卡", "地铁卡", "一卡通", "通卡", "八达通"
+        )
+
+        private val TRAILING_CARD_TAIL_SUFFIX_REGEX = Regex(
+            "(?:\\s*[（(]\\s*(?:尾号\\s*)?(?:[*xX]*\\d{4}|[A-Za-z]{3})\\s*[)）]|\\s*(?:尾号)?\\s*\\d{4})+$"
+        )
+
+        private val EXTENDED_BANK_ISSUER_SHELL_REGEX = Regex(
+            "^(?:中国)?[\\u4e00-\\u9fa5]{2,10}(?:银行|信用社|农信社?|农商行?|农商银行)(?:信用卡|储蓄卡|借记卡|贷记卡|银行卡|一卡通|龙卡|万事达|信用卡中心|账单|通知|电子银行|手机银行|网上银行|掌上银行|客服|服务|提醒)?$" +
+                "|^(?:工行|农行|中行|建行|交行|招行|浦发|中信|兴业|光大|民生|广发|平安|华夏|邮储|微众|网商|汇丰|渣打|花旗)(?:信用卡|储蓄卡|借记卡|贷记卡|银行卡|万事达|龙卡|一卡通|银行)?$" +
+                "|^(?:手机银行|网上银行|电子银行|掌上银行|银行通知|银行账单|发卡银行|银行信用卡中心|信用卡中心|全币种信用卡|银行储蓄卡|银行信用卡|默认账户)$" +
+                "|^(?:hsbc|citibank|citi|amex|american express|chase|standard chartered|monzo|starling|barclays|dbs|ocbc|uob|bank of america|boa|capital one|discover|visa|mastercard|unionpay|wise|revolut|paypal|spdb|cmb|icbc|ccb|abc|boc|psbc|citic|ceb|hxb|cmbc|cgb|pab|cib)(?:\\s+(?:bank|card|credit|debit|usd|eur|gbp|hkd|sgd|jpy|cny))?$",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val ACCOUNT_OR_PLATFORM_SHELL_MERCHANTS: Set<String> = setOf(
+            "微信", "微信支付", "微信零钱", "微信收款助手", "零钱", "零钱通",
+            "支付宝", "支付宝支付", "支付宝余额", "支付宝小荷包", "支付宝零花钱", "余额宝", "余利宝",
+            "云闪付", "银联", "银联云闪付", "财付通",
+            "qq钱包", "qq余额", "qq零钱",
+            "京东支付", "京东金融", "美团支付", "美团月付", "抖音支付", "拼多多支付",
+            "apple pay", "华为钱包", "小米钱包", "手机钱包", "钱包",
+            "花呗", "蚂蚁花呗", "白条", "京东白条", "借呗", "微粒贷", "月付", "分付", "先用后付", "信用购", "放心借", "任性付", "拿去花",
+            "现金", "信用卡", "储蓄卡", "借记卡", "贷记卡", "银行卡", "银行", "账户", "账号",
+            "wise", "revolut", "paypal"
+        )
+
+        private fun normalizeShellCandidate(raw: String): String {
+            val base = normalizeMerchantForMatch(raw)
+            if (base.isEmpty()) return ""
+            val strippedTail = TRAILING_CARD_TAIL_SUFFIX_REGEX.replace(base, "").trim()
+            return strippedTail.ifEmpty { base }
+        }
+
+        internal fun isTransitCardMerchant(candidate: String): Boolean {
+            val trimmed = candidate.trim()
+            if (trimmed.isEmpty()) return false
+            if (trimmed.contains("银行") &&
+                !trimmed.contains("公交卡") &&
+                !trimmed.contains("交通卡") &&
+                !trimmed.contains("地铁卡") &&
+                !trimmed.contains("交通一卡通") &&
+                !trimmed.contains("畅通卡")
+            ) {
+                return false
+            }
+            return TRANSIT_CARD_NAMES.any { trimmed.contains(it, ignoreCase = true) } ||
+                TRANSIT_CARD_EXEMPT_KEYWORDS.any { trimmed.contains(it, ignoreCase = true) }
+        }
+
+        internal fun isAccountOrPlatformShellMerchant(
+            candidate: String,
+            resolvedAccountName: String = ""
+        ): Boolean {
+            val trimmed = candidate.trim()
+            if (trimmed.isEmpty()) return false
+            if (isTransitCardMerchant(trimmed)) return false
+
+            val norm = normalizeMerchantForMatch(trimmed)
+            val stripped = normalizeShellCandidate(trimmed)
+
+            if (isBankIssuerShellMerchant(norm) || isBankIssuerShellMerchant(stripped)) return true
+            if (EXTENDED_BANK_ISSUER_SHELL_REGEX.matches(norm) || EXTENDED_BANK_ISSUER_SHELL_REGEX.matches(stripped)) return true
+            if (norm in ACCOUNT_OR_PLATFORM_SHELL_MERCHANTS || stripped in ACCOUNT_OR_PLATFORM_SHELL_MERCHANTS) return true
+
+            val cleanResolvedAcc = resolvedAccountName.trim()
+            if (cleanResolvedAcc.isNotEmpty() && !isTransitCardMerchant(cleanResolvedAcc)) {
+                val normAcc = normalizeMerchantForMatch(cleanResolvedAcc)
+                val strippedAcc = normalizeShellCandidate(cleanResolvedAcc)
+                if (norm == normAcc || (stripped.length >= 2 && stripped == strippedAcc)) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        internal fun sanitizeCounterpartyMerchant(
+            candidate: String,
+            resolvedAccountName: String = ""
+        ): String {
+            val trimmed = candidate.trim()
+            if (trimmed.isEmpty()) return ""
+            return if (isAccountOrPlatformShellMerchant(trimmed, resolvedAccountName)) "" else trimmed
+        }
 
         private val STRICT_TRANSIT_PACKAGES = setOf(
             "com.miui.tsmclient", "com.bmac.nfc", "com.sptcc.shanghai",

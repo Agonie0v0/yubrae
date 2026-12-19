@@ -1285,9 +1285,11 @@ class CaptureDeduplicatorTest {
         assertEquals(ParseStatus.MATCHED_LOCAL, spdbRes.status)
         assertFalse(spdbRes.mergedIntoExisting)
 
+        val cmbCard = accountDao.getByName("招商信用卡6688")!!
         val txs = transactionDao.getAll()
         assertEquals(2, txs.size)
-        assertEquals(setOf("招商银行", "浦发银行"), txs.map { it.merchant }.toSet())
+        assertEquals(setOf(cmbCard.id, spdb1277Id), txs.map { it.accountId }.toSet())
+        assertTrue("Bank SMS without explicit payee should leave merchant blank: ${txs.map { it.merchant }}", txs.all { it.merchant.isEmpty() })
     }
 
     @Test
@@ -2116,6 +2118,9 @@ class CaptureDeduplicatorTest {
         val yuebaoId = accountDao.insert(
             AccountEntity(name = "余额宝", groupType = AccountGroup.WALLET, currencyCode = "CNY")
         )
+        val qqWalletId = accountDao.insert(
+            AccountEntity(name = "QQ钱包", groupType = AccountGroup.WALLET, currencyCode = "CNY")
+        )
         val categoriesById = categoryDao.getAll().associateBy { it.id }
         val accountsById = accountDao.getAll().associateBy { it.id }
         val alipayWallet = accountDao.getByName("支付宝")!!
@@ -2127,7 +2132,7 @@ class CaptureDeduplicatorTest {
         val amount30 = MoneyAmount.parseToMicros("30.00")!!
         val amount3001 = MoneyAmount.parseToMicros("30.01")!!
 
-        // 1. 支付宝口令红包详情页 + 同包名支付宝正式账单详情页（补单号）-> 合并，保留「支付宝红包」与发送者备注
+        // 1. 支付宝口令红包详情页（统一契约：merchant=发送者, note=""）+ 同包名支付宝正式账单详情页（merchant="支付宝红包", 补单号）-> 保留发送者商户与干净备注
         val rpTx = TransactionEntity(
             id = 950L,
             type = TransactionType.INCOME,
@@ -2138,8 +2143,8 @@ class CaptureDeduplicatorTest {
             accountAmountMicros = amount30,
             accountCurrency = "CNY",
             categoryId = receivedRpCat.id,
-            merchant = "支付宝红包",
-            note = "来自锅王胡师傅的红包",
+            merchant = "锅王胡师傅",
+            note = "",
             sourceType = CaptureChannel.SCREEN,
             status = TransactionStatus.CONFIRMED
         )
@@ -2162,8 +2167,8 @@ class CaptureDeduplicatorTest {
             accountId = alipayWallet.id,
             categoryId = otherIncome.id,
             categoryName = otherIncome.name,
-            merchant = "",
-            note = "收到口令红包 · 单号:$formalBillOrderNo",
+            merchant = "支付宝红包",
+            note = "单号:$formalBillOrderNo",
             timestamp = baseTime + 20_000L,
             parserUsed = "SCREEN_BILL_DETAIL",
             externalOrderNo = formalBillOrderNo
@@ -2172,7 +2177,7 @@ class CaptureDeduplicatorTest {
             incomingDraft = formalBillDraft,
             incomingChannel = CaptureChannel.SCREEN,
             incomingSourcePackage = "com.eg.android.AlipayGphone",
-            incomingRawText = "支付宝账单详情页\n账单详情\n+30.00\n交易成功\n交易单号 $formalBillOrderNo",
+            incomingRawText = "支付宝账单详情页\n账单详情\n支付宝红包\n+30.00\n交易成功\n交易单号 $formalBillOrderNo",
             recentTransactions = listOf(rpTx),
             recentLogsByTxId = mapOf(rpTx.id to rpLog),
             accountsById = accountsById,
@@ -2182,12 +2187,13 @@ class CaptureDeduplicatorTest {
         )
         assertNotNull(formalMatch)
         assertEquals(rpTx.id, formalMatch!!.existingTransaction.id)
-        assertEquals("支付宝红包", formalMatch.mergedRequest.merchant)
+        assertEquals("锅王胡师傅", formalMatch.mergedRequest.merchant)
         assertEquals(receivedRpCat.id, formalMatch.mergedRequest.categoryId)
-        assertTrue(formalMatch.mergedRequest.note.contains("来自锅王胡师傅的红包"))
-        assertTrue(formalMatch.mergedRequest.note.contains(formalBillOrderNo))
+        assertEquals("单号:$formalBillOrderNo", formalMatch.mergedRequest.note)
+        assertFalse(formalMatch.mergedRequest.note.contains("来自"))
+        assertFalse(formalMatch.mergedRequest.note.contains("尾号"))
 
-        // 2. 支付宝推送通知（泛化账户「支付宝」）+ 支付宝红包详情页（具体账户「余额宝」）-> 跨渠道融合并升级账户/商户/备注
+        // 2. 支付宝推送通知（泛化账户「支付宝」，空商户）+ 支付宝红包详情页（具体账户「余额宝」，merchant=发送者, note=""）-> 跨渠道融合并升级账户与发送者商户
         val notifTx = TransactionEntity(
             id = 951L,
             type = TransactionType.INCOME,
@@ -2198,7 +2204,7 @@ class CaptureDeduplicatorTest {
             accountAmountMicros = amount30,
             accountCurrency = "CNY",
             categoryId = otherIncome.id,
-            merchant = "支付宝",
+            merchant = "",
             note = "支付宝交易提醒：收到红包30.00元",
             sourceType = CaptureChannel.NOTIFICATION,
             status = TransactionStatus.PENDING
@@ -2221,8 +2227,8 @@ class CaptureDeduplicatorTest {
             accountId = yuebaoId,
             categoryId = receivedRpCat.id,
             categoryName = receivedRpCat.name,
-            merchant = "支付宝红包",
-            note = "来自锅王胡师傅的红包",
+            merchant = "锅王胡师傅",
+            note = "",
             timestamp = baseTime + 310_000L,
             parserUsed = "SCREEN_BILL_DETAIL"
         )
@@ -2241,13 +2247,14 @@ class CaptureDeduplicatorTest {
         assertNotNull(crossChannelMatch)
         assertEquals(notifTx.id, crossChannelMatch!!.existingTransaction.id)
         assertEquals(yuebaoId, crossChannelMatch.mergedRequest.accountId)
-        assertEquals("支付宝红包", crossChannelMatch.mergedRequest.merchant)
+        assertEquals("锅王胡师傅", crossChannelMatch.mergedRequest.merchant)
         assertEquals(receivedRpCat.id, crossChannelMatch.mergedRequest.categoryId)
-        assertEquals("来自锅王胡师傅的红包", crossChannelMatch.mergedRequest.note)
+        assertEquals("支付宝交易提醒：收到红包30.00元", crossChannelMatch.mergedRequest.note)
 
-        // 3. 不同发送者（李四 vs 锅王胡师傅）同金额 -> 绝不误合并
+        // 3. 不同发送者（李四 vs 锅王胡师傅，均 note=""，无论有无 existingLog）同金额 -> 绝不误合并
         val diffSenderDraft = yuebaoRpDraft.copy(
-            note = "来自李四的红包",
+            merchant = "李四",
+            note = "",
             timestamp = baseTime + 25_000L
         )
         assertNull(
@@ -2258,6 +2265,20 @@ class CaptureDeduplicatorTest {
                 incomingRawText = "支付宝账单详情页\n李四发的红包\n30.00元\n领取成功，已存入余额",
                 recentTransactions = listOf(rpTx),
                 recentLogsByTxId = mapOf(rpTx.id to rpLog),
+                accountsById = accountsById,
+                categoriesById = categoriesById,
+                customWindowMillis = 180_000L,
+                allowPlatformShellMerge = true
+            )
+        )
+        assertNull(
+            deduplicator.findMatchAndMerge(
+                incomingDraft = diffSenderDraft,
+                incomingChannel = CaptureChannel.SCREEN,
+                incomingSourcePackage = "com.eg.android.AlipayGphone",
+                incomingRawText = "支付宝账单详情页\n李四发的红包\n30.00元\n领取成功，已存入余额",
+                recentTransactions = listOf(rpTx),
+                recentLogsByTxId = emptyMap(),
                 accountsById = accountsById,
                 categoriesById = categoriesById,
                 customWindowMillis = 180_000L,
@@ -2285,7 +2306,7 @@ class CaptureDeduplicatorTest {
             )
         )
 
-        // 5. 跨钱包红包（微信红包 vs 支付宝红包，即使同发送者同金额）-> 绝不误合并
+        // 5. 跨钱包红包（微信/QQ vs 支付宝，即便均 merchant=发送者、note=""、existingLog==null）-> 绝不误合并
         val wechatSameSenderDraft = ParsedBillDraft(
             type = TransactionType.INCOME,
             origAmountMicros = amount30,
@@ -2293,8 +2314,8 @@ class CaptureDeduplicatorTest {
             accountId = wechatWallet.id,
             categoryId = receivedRpCat.id,
             categoryName = receivedRpCat.name,
-            merchant = "微信红包",
-            note = "来自锅王胡师傅的红包",
+            merchant = "锅王胡师傅",
+            note = "",
             timestamp = baseTime + 20_000L,
             parserUsed = "SCREEN_BILL_DETAIL"
         )
@@ -2306,6 +2327,34 @@ class CaptureDeduplicatorTest {
                 incomingRawText = "微信账单详情页\n锅王胡师傅的红包\n30.00元\n已存入零钱",
                 recentTransactions = listOf(rpTx),
                 recentLogsByTxId = mapOf(rpTx.id to rpLog),
+                accountsById = accountsById,
+                categoriesById = categoriesById,
+                customWindowMillis = 180_000L,
+                allowPlatformShellMerge = true
+            )
+        )
+        assertNull(
+            deduplicator.findMatchAndMerge(
+                incomingDraft = wechatSameSenderDraft,
+                incomingChannel = CaptureChannel.SCREEN,
+                incomingSourcePackage = "com.tencent.mm",
+                incomingRawText = "微信账单详情页\n锅王胡师傅的红包\n30.00元\n已存入零钱",
+                recentTransactions = listOf(rpTx),
+                recentLogsByTxId = emptyMap(),
+                accountsById = accountsById,
+                categoriesById = categoriesById,
+                customWindowMillis = 180_000L,
+                allowPlatformShellMerge = true
+            )
+        )
+        assertNull(
+            deduplicator.findMatchAndMerge(
+                incomingDraft = wechatSameSenderDraft.copy(accountId = qqWalletId),
+                incomingChannel = CaptureChannel.SCREEN,
+                incomingSourcePackage = "com.tencent.mobileqq",
+                incomingRawText = "QQ账单详情页\nQQ红包\n锅王胡师傅发送的红包\n¥30.00\n收到的红包已存入余额",
+                recentTransactions = listOf(rpTx),
+                recentLogsByTxId = emptyMap(),
                 accountsById = accountsById,
                 categoriesById = categoriesById,
                 customWindowMillis = 180_000L,
@@ -2677,5 +2726,227 @@ class CaptureDeduplicatorTest {
                 allowPlatformShellMerge = true
             )
         )
+    }
+
+    @Test
+    fun supportsUnifiedWeChatAlipayRedPacketSenderMerchantAndBlankMerchantSmsCrossChannelMerge() = runTest {
+        DefaultSeedData.ensurePresetCategories(categoryDao)
+        val qqWalletId = accountDao.insert(
+            AccountEntity(name = "QQ钱包", groupType = AccountGroup.WALLET, currencyCode = "CNY")
+        )
+        val categoriesById = categoryDao.getAll().associateBy { it.id }
+        val accountsById = accountDao.getAll().associateBy { it.id }
+        val wechatWallet = accountDao.getByName("微信零钱")!!
+        val alipayWallet = accountDao.getByName("支付宝")!!
+        val cmbCard = accountDao.getByName("招商信用卡6688")!!
+        val receivedRpCat = categoryDao.findByNameAndType("收到红包", TransactionType.INCOME)!!
+        val diningCat = categoryDao.findByNameAndType("餐饮美食", TransactionType.EXPENSE)!!
+        val otherExpense = categoryDao.findByNameAndType("其他支出", TransactionType.EXPENSE)!!
+        val deduplicator = CaptureDeduplicator()
+        val baseTime = 1_734_620_000_000L
+
+        // 1. detectRedPacketWallet 覆盖账户名识别（无包名、无日志）且包名优先级最高（不被昵称干扰）
+        assertEquals("WECHAT", detectRedPacketWallet("张三", "", "", "", "微信零钱"))
+        assertEquals("WECHAT", detectRedPacketWallet("张三", "", "", "", "微信"))
+        assertEquals("WECHAT", detectRedPacketWallet("张三", "", "", "", "零钱通"))
+        assertEquals("ALIPAY", detectRedPacketWallet("锅王胡师傅", "", "", "", "支付宝"))
+        assertEquals("ALIPAY", detectRedPacketWallet("锅王胡师傅", "", "", "", "余额宝"))
+        assertEquals("ALIPAY", detectRedPacketWallet("锅王胡师傅", "", "", "", "花呗"))
+        assertEquals("QQ", detectRedPacketWallet("小香猪", "", "", "", "QQ钱包"))
+        assertEquals("QQ", detectRedPacketWallet("小香猪", "", "", "", "QQ余额"))
+        assertEquals("QQ", detectRedPacketWallet("小香猪", "", "", "", "QQ零钱"))
+        assertEquals("WECHAT", detectRedPacketWallet("支付宝小助手", "com.tencent.mm", "", "", "支付宝"))
+        assertEquals("ALIPAY", detectRedPacketWallet("微信客服", "com.eg.android.AlipayGphone", "", "", "微信零钱"))
+        assertEquals("QQ", detectRedPacketWallet("微信好友", "com.tencent.mobileqq", "", "", "微信零钱"))
+
+        // 2. 微信收红包统一契约（merchant="张三", note=""）：正式微信红包账单互融保留发送者与干净备注，无日志下跨钱包/异发送者均严格隔离
+        val amount888 = MoneyAmount.parseToMicros("8.88")!!
+        val wechatRpTx = TransactionEntity(
+            id = 970L,
+            type = TransactionType.INCOME,
+            timestamp = baseTime,
+            origAmountMicros = amount888,
+            origCurrency = "CNY",
+            accountId = wechatWallet.id,
+            accountAmountMicros = amount888,
+            accountCurrency = "CNY",
+            categoryId = receivedRpCat.id,
+            merchant = "张三",
+            note = "",
+            sourceType = CaptureChannel.SCREEN,
+            status = TransactionStatus.CONFIRMED
+        )
+        val wechatOrderNo = "42000020261220998877"
+        val formalWeChatBill = ParsedBillDraft(
+            type = TransactionType.INCOME,
+            origAmountMicros = amount888,
+            origCurrency = "CNY",
+            accountId = wechatWallet.id,
+            categoryId = receivedRpCat.id,
+            categoryName = receivedRpCat.name,
+            merchant = "微信红包",
+            note = "单号:$wechatOrderNo",
+            timestamp = baseTime + 20_000L,
+            parserUsed = "SCREEN_BILL_DETAIL",
+            externalOrderNo = wechatOrderNo
+        )
+        val formalWeChatMatch = deduplicator.findMatchAndMerge(
+            incomingDraft = formalWeChatBill,
+            incomingChannel = CaptureChannel.SCREEN,
+            incomingSourcePackage = "com.tencent.mm",
+            incomingRawText = "微信账单详情页\n账单详情\n微信红包\n+8.88\n交易单号 $wechatOrderNo",
+            recentTransactions = listOf(wechatRpTx),
+            recentLogsByTxId = emptyMap(),
+            accountsById = accountsById,
+            categoriesById = categoriesById,
+            customWindowMillis = 180_000L,
+            allowPlatformShellMerge = true
+        )
+        assertNotNull(formalWeChatMatch)
+        assertEquals("张三", formalWeChatMatch!!.mergedRequest.merchant)
+        assertEquals("单号:$wechatOrderNo", formalWeChatMatch.mergedRequest.note)
+        assertFalse(formalWeChatMatch.mergedRequest.note.contains("来自"))
+        assertFalse(formalWeChatMatch.mergedRequest.note.contains("尾号"))
+
+        // 无日志下不同发送者（李四 vs 张三）与跨钱包（支付宝/QQ 同发送者张三）均严禁合并
+        assertNull(
+            deduplicator.findMatchAndMerge(
+                incomingDraft = formalWeChatBill.copy(merchant = "李四", note = "", externalOrderNo = ""),
+                incomingChannel = CaptureChannel.SCREEN,
+                incomingSourcePackage = "com.tencent.mm",
+                incomingRawText = "微信账单详情页\n李四的红包\n8.88元\n已存入零钱",
+                recentTransactions = listOf(wechatRpTx),
+                recentLogsByTxId = emptyMap(),
+                accountsById = accountsById,
+                categoriesById = categoriesById,
+                customWindowMillis = 180_000L,
+                allowPlatformShellMerge = true
+            )
+        )
+        assertNull(
+            deduplicator.findMatchAndMerge(
+                incomingDraft = formalWeChatBill.copy(accountId = alipayWallet.id, merchant = "张三", note = "", externalOrderNo = ""),
+                incomingChannel = CaptureChannel.SCREEN,
+                incomingSourcePackage = "com.eg.android.AlipayGphone",
+                incomingRawText = "支付宝账单详情页\n张三发的红包\n8.88元\n领取成功，已存入余额",
+                recentTransactions = listOf(wechatRpTx),
+                recentLogsByTxId = emptyMap(),
+                accountsById = accountsById,
+                categoriesById = categoriesById,
+                customWindowMillis = 180_000L,
+                allowPlatformShellMerge = true
+            )
+        )
+        assertNull(
+            deduplicator.findMatchAndMerge(
+                incomingDraft = formalWeChatBill.copy(accountId = qqWalletId, merchant = "张三", note = "", externalOrderNo = ""),
+                incomingChannel = CaptureChannel.SCREEN,
+                incomingSourcePackage = "com.tencent.mobileqq",
+                incomingRawText = "QQ账单详情页\nQQ红包\n张三发送的红包\n¥8.88\n收到的红包已存入余额",
+                recentTransactions = listOf(wechatRpTx),
+                recentLogsByTxId = emptyMap(),
+                accountsById = accountsById,
+                categoriesById = categoriesById,
+                customWindowMillis = 180_000L,
+                allowPlatformShellMerge = true
+            )
+        )
+
+        // 3. 空商户银行短信（merchant=""）+ 具体商户屏幕/通知（"Apple" / "Starbucks"）双向跨渠道融合均正常升级真实商户与真实银行卡
+        val amount38 = MoneyAmount.parseToMicros("38.00")!!
+        val blankSmsTx = TransactionEntity(
+            id = 971L,
+            type = TransactionType.EXPENSE,
+            timestamp = baseTime + 600_000L,
+            origAmountMicros = amount38,
+            origCurrency = "CNY",
+            accountId = cmbCard.id,
+            accountAmountMicros = amount38,
+            accountCurrency = "CNY",
+            categoryId = otherExpense.id,
+            merchant = "",
+            note = "【招商银行】您尾号6688信用卡消费人民币38.00元",
+            sourceType = CaptureChannel.SMS,
+            status = TransactionStatus.PENDING
+        )
+        val blankSmsLog = RawCaptureLogEntity(
+            id = 971L,
+            channel = CaptureChannel.SMS,
+            sourcePackage = "95555",
+            title = "短信 (95555)",
+            content = "【招商银行】您尾号6688信用卡消费人民币38.00元",
+            capturedAt = baseTime + 600_000L,
+            parseStatus = ParseStatus.MATCHED_LOCAL,
+            parserUsed = "LOCAL_RULE",
+            linkedTransactionId = blankSmsTx.id
+        )
+        val starbucksScreenDraft = ParsedBillDraft(
+            type = TransactionType.EXPENSE,
+            origAmountMicros = amount38,
+            origCurrency = "CNY",
+            accountId = wechatWallet.id,
+            categoryId = diningCat.id,
+            categoryName = diningCat.name,
+            merchant = "Starbucks",
+            note = "拿铁",
+            timestamp = baseTime + 610_000L,
+            parserUsed = "SCREEN_PAY_SUCCESS"
+        )
+        val smsThenScreen = deduplicator.findMatchAndMerge(
+            incomingDraft = starbucksScreenDraft,
+            incomingChannel = CaptureChannel.SCREEN,
+            incomingSourcePackage = "com.tencent.mm",
+            incomingRawText = "微信支付成功页\n支付成功\nStarbucks\n¥38.00",
+            recentTransactions = listOf(blankSmsTx),
+            recentLogsByTxId = mapOf(blankSmsTx.id to blankSmsLog),
+            accountsById = accountsById,
+            categoriesById = categoriesById
+        )
+        assertNotNull(smsThenScreen)
+        assertEquals("Starbucks", smsThenScreen!!.mergedRequest.merchant)
+        assertEquals(cmbCard.id, smsThenScreen.mergedRequest.accountId)
+        assertEquals(diningCat.id, smsThenScreen.mergedRequest.categoryId)
+
+        // 反向：先有具体商户屏幕记录（"Apple"），后到空商户银行短信 -> 保留 "Apple" 且升级为招商信用卡6688
+        val appleScreenTx = TransactionEntity(
+            id = 972L,
+            type = TransactionType.EXPENSE,
+            timestamp = baseTime + 800_000L,
+            origAmountMicros = amount38,
+            origCurrency = "CNY",
+            accountId = alipayWallet.id,
+            accountAmountMicros = amount38,
+            accountCurrency = "CNY",
+            categoryId = diningCat.id,
+            merchant = "Apple",
+            note = "App Store",
+            sourceType = CaptureChannel.SCREEN,
+            status = TransactionStatus.PENDING
+        )
+        val blankSmsDraft = ParsedBillDraft(
+            type = TransactionType.EXPENSE,
+            origAmountMicros = amount38,
+            origCurrency = "CNY",
+            accountId = cmbCard.id,
+            accountHint = "6688",
+            categoryId = otherExpense.id,
+            categoryName = otherExpense.name,
+            merchant = "",
+            note = "【招商银行】您尾号6688信用卡消费人民币38.00元",
+            timestamp = baseTime + 808_000L,
+            parserUsed = "LOCAL_RULE"
+        )
+        val screenThenSms = deduplicator.findMatchAndMerge(
+            incomingDraft = blankSmsDraft,
+            incomingChannel = CaptureChannel.SMS,
+            incomingSourcePackage = "95555",
+            incomingRawText = blankSmsDraft.note,
+            recentTransactions = listOf(appleScreenTx),
+            accountsById = accountsById,
+            categoriesById = categoriesById
+        )
+        assertNotNull(screenThenSms)
+        assertEquals("Apple", screenThenSms!!.mergedRequest.merchant)
+        assertEquals(cmbCard.id, screenThenSms.mergedRequest.accountId)
     }
 }

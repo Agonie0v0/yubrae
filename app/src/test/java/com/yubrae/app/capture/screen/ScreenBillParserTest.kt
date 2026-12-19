@@ -3467,7 +3467,7 @@ class ScreenBillParserTest {
             .toInstant()
             .toEpochMilli()
 
-        // 1. 收到的单聊红包（含独立 HH:mm 时间、无 yyyy-MM-dd）-> INCOME、8.88、微信零钱、微信红包、来自张三的红包
+        // 1. 收到的单聊红包（含独立 HH:mm 时间、无 yyyy-MM-dd）-> INCOME、8.88、微信零钱、merchant=张三、note=""
         val receivedSingle = ScreenSnapshot(
             packageName = "com.tencent.mm",
             className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyDetailUI",
@@ -3491,10 +3491,10 @@ class ScreenBillParserTest {
         assertNotNull(singleInDraft)
         assertEquals(TransactionType.INCOME, singleInDraft!!.type)
         assertEquals(MoneyAmount.parseToMicros("8.88"), singleInDraft.origAmountMicros)
-        assertEquals("微信红包", singleInDraft.merchant)
+        assertEquals("张三", singleInDraft.merchant)
         assertEquals("收到红包", singleInDraft.categoryName)
         assertEquals("微信零钱", fullAccounts.first { it.id == singleInDraft.accountId }.name)
-        assertTrue("Expected note to contain 来自张三的红包, got: ${singleInDraft.note}", singleInDraft.note.contains("来自张三的红包"))
+        assertEquals("", singleInDraft.note)
         val expectedToday1820 = LocalDateTime.of(2026, 11, 29, 18, 20, 0)
             .atZone(testZone)
             .toInstant()
@@ -3531,17 +3531,17 @@ class ScreenBillParserTest {
         assertNotNull(groupInDraft)
         assertEquals(TransactionType.INCOME, groupInDraft!!.type)
         assertEquals(MoneyAmount.parseToMicros("8.88"), groupInDraft.origAmountMicros)
-        assertEquals("微信红包", groupInDraft.merchant)
+        assertEquals("王五", groupInDraft.merchant)
         assertEquals("收到红包", groupInDraft.categoryName)
         assertEquals("微信零钱", fullAccounts.first { it.id == groupInDraft.accountId }.name)
-        assertTrue(groupInDraft.note.contains("来自王五的红包"))
+        assertEquals("", groupInDraft.note)
         val expectedYesterday2352 = LocalDateTime.of(2026, 11, 28, 23, 52, 0)
             .atZone(testZone)
             .toInstant()
             .toEpochMilli()
         assertEquals(expectedYesterday2352, groupInDraft.timestamp)
 
-        // 2b. 无任何时间线索的历史收到红包 -> 回退 capturedAtMillis，并保留 merchant="微信红包" 与 note 含 "来自赵六的红包"
+        // 2b. 无任何时间线索的历史收到红包 -> 回退 capturedAtMillis，merchant="赵六" 且 note=""
         val receivedNoTime = ScreenSnapshot(
             packageName = "com.tencent.mm",
             className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyBeforeDetailUI",
@@ -3558,8 +3558,8 @@ class ScreenBillParserTest {
         val noTimeDraft = noTimeOutcome.draft!!
         assertEquals(TransactionType.INCOME, noTimeDraft.type)
         assertEquals(MoneyAmount.parseToMicros("6.66"), noTimeDraft.origAmountMicros)
-        assertEquals("微信红包", noTimeDraft.merchant)
-        assertTrue(noTimeDraft.note.contains("来自赵六的红包"))
+        assertEquals("赵六", noTimeDraft.merchant)
+        assertEquals("", noTimeDraft.note)
         assertEquals(captureToday1900, noTimeDraft.timestamp)
 
         // 3. 发出的单聊红包（1个红包共20.00元 / 已领取1/1个，共20.00元）-> EXPENSE、20.00、微信红包、红包礼金
@@ -3754,8 +3754,8 @@ class ScreenBillParserTest {
         assertEquals(TransactionType.INCOME, receivedDraft!!.type)
         assertEquals(MoneyAmount.parseToMicros("8.88"), receivedDraft.origAmountMicros)
         assertEquals("微信零钱", fullAccounts.first { it.id == receivedDraft.accountId }.name)
-        assertEquals("微信红包", receivedDraft.merchant)
-        assertTrue("Expected note to contain 来自张三的红包, got: ${receivedDraft.note}", receivedDraft.note.contains("来自张三的红包"))
+        assertEquals("张三", receivedDraft.merchant)
+        assertEquals("", receivedDraft.note)
         assertEquals(expectedToday1941, receivedDraft.timestamp)
         assertTrue(parser.shouldRecordDiagnosticLog(receivedGroup80x))
 
@@ -3786,8 +3786,8 @@ class ScreenBillParserTest {
             assertEquals(TransactionType.INCOME, splitDraft!!.type)
             assertEquals(MoneyAmount.parseToMicros("12.34"), splitDraft.origAmountMicros)
             assertEquals("微信零钱", fullAccounts.first { it.id == splitDraft.accountId }.name)
-            assertEquals("微信红包", splitDraft.merchant)
-            assertTrue(splitDraft.note.contains("来自张三的红包"))
+            assertEquals("张三", splitDraft.merchant)
+            assertEquals("", splitDraft.note)
             assertEquals(expectedToday1941, splitDraft.timestamp)
             assertTrue(parser.shouldRecordDiagnosticLog(splitSnapshot))
         }
@@ -3992,8 +3992,9 @@ class ScreenBillParserTest {
         val groupDraft = groupOutcome.draft
         assertNotNull(groupDraft)
         assertEquals(TransactionType.INCOME, groupDraft!!.type)
-        assertEquals("微信红包", groupDraft.merchant)
+        assertEquals("张三", groupDraft.merchant)
         assertEquals("收到红包", groupDraft.categoryName)
+        assertEquals("", groupDraft.note)
         assertEquals(expectedIncomeCat.id, groupDraft.categoryId)
 
         val wechatBillDetailRedPacket = ScreenSnapshot(
@@ -6551,9 +6552,9 @@ class ScreenBillParserTest {
         assertEquals(TransactionType.INCOME, draft!!.type)
         assertEquals(MoneyAmount.parseToMicros("30.00"), draft.origAmountMicros)
         assertEquals("CNY", draft.origCurrency)
-        assertEquals("支付宝红包", draft.merchant)
+        assertEquals("锅王胡师傅", draft.merchant)
         assertEquals("收到红包", draft.categoryName)
-        assertEquals("来自锅王胡师傅的红包", draft.note)
+        assertEquals("", draft.note)
         assertEquals("支付宝", fullAccounts.first { it.id == draft.accountId }.name)
         assertEquals(expectedClaimMillis, draft.timestamp)
     }
@@ -6614,9 +6615,9 @@ class ScreenBillParserTest {
         val inlineDraft = inlineOutcome.draft!!
         assertEquals(TransactionType.INCOME, inlineDraft.type)
         assertEquals(MoneyAmount.parseToMicros("30.00"), inlineDraft.origAmountMicros)
-        assertEquals("支付宝红包", inlineDraft.merchant)
+        assertEquals("锅王胡师傅", inlineDraft.merchant)
         assertEquals("收到红包", inlineDraft.categoryName)
-        assertEquals("来自锅王胡师傅的红包", inlineDraft.note)
+        assertEquals("", inlineDraft.note)
         assertEquals(alipayBalanceAcc.id, inlineDraft.accountId)
         assertEquals(expectedClaimMillis, inlineDraft.timestamp)
 
@@ -6638,8 +6639,9 @@ class ScreenBillParserTest {
         val yuebaoDraft = yuebaoOutcome.draft!!
         assertEquals(TransactionType.INCOME, yuebaoDraft.type)
         assertEquals(MoneyAmount.parseToMicros("30.00"), yuebaoDraft.origAmountMicros)
+        assertEquals("锅王胡师傅", yuebaoDraft.merchant)
         assertEquals("收到红包", yuebaoDraft.categoryName)
-        assertEquals("来自锅王胡师傅的红包", yuebaoDraft.note)
+        assertEquals("", yuebaoDraft.note)
         assertEquals(yuebaoAcc.id, yuebaoDraft.accountId)
         assertEquals(expectedClaimMillis, yuebaoDraft.timestamp)
 
@@ -6683,7 +6685,8 @@ class ScreenBillParserTest {
                 MoneyAmount.parseToMicros(expectedAmount),
                 splitOutcome.draft!!.origAmountMicros
             )
-            assertEquals("来自锅王胡师傅的红包", splitOutcome.draft!!.note)
+            assertEquals("锅王胡师傅", splitOutcome.draft!!.merchant)
+            assertEquals("", splitOutcome.draft!!.note)
         }
 
         // 4. 父节点 contentDescription + 子节点 text 重复单数字应合并去重（8 + 8 -> 8.50 而非 88.50），同源子节点重复数字保留（8.88）
@@ -7418,5 +7421,152 @@ class ScreenBillParserTest {
         assertEquals(MoneyAmount.parseToMicros("50.00"), splitSelfSentDraft.origAmountMicros)
         assertEquals("QQ红包", splitSelfSentDraft.merchant)
         assertEquals("红包礼金", splitSelfSentDraft.categoryName)
+    }
+
+    @Test
+    fun isolatesWeChatAndAlipayRedPacketNicknamesAndFallsBackWhenSenderMissing() = runTest {
+        val (fullAliases, fullAccounts, fullCategories) = loadFullSeedCatalog()
+        val capturedAtMillis = LocalDateTime.of(2026, 12, 19, 20, 40, 0)
+            .atZone(testZone)
+            .toInstant()
+            .toEpochMilli()
+
+        // 1. 微信与支付宝：商户型 / 平台型 / 收入关键词型昵称（麦当劳 / 拼多多 / 工资）绝不劫持「收到红包」或污染标签
+        for (noisyNick in listOf("麦当劳", "拼多多", "工资")) {
+            val wechatSnap = ScreenSnapshot(
+                packageName = "com.tencent.mm",
+                className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyNewDetailUI",
+                texts = listOf(
+                    "红包记录",
+                    "${noisyNick}的拼手气红包",
+                    "恭喜发财，大吉大利",
+                    "6.66",
+                    "元",
+                    "已存入零钱，可直接消费"
+                ),
+                capturedAtMillis = capturedAtMillis
+            )
+            val wechatDraft = parser.parse(wechatSnap, fullAliases, fullAccounts, fullCategories).draft!!
+            assertEquals(TransactionType.INCOME, wechatDraft.type)
+            assertEquals("WeChat merchant mismatch for $noisyNick", noisyNick, wechatDraft.merchant)
+            assertEquals("WeChat note must be empty for $noisyNick", "", wechatDraft.note)
+            assertEquals("WeChat category hijacked by $noisyNick", "收到红包", wechatDraft.categoryName)
+            assertEquals("WeChat tags polluted by $noisyNick", "", wechatDraft.tags)
+
+            val alipaySnap = ScreenSnapshot(
+                packageName = "com.eg.android.AlipayGphone",
+                className = "com.alipay.mobile.nebulacore.ui.H5Activity",
+                texts = listOf(
+                    "${noisyNick}发的红包",
+                    "8.88元",
+                    "领取成功，已存入余额",
+                    "查看红包记录"
+                ),
+                capturedAtMillis = capturedAtMillis
+            )
+            val alipayDraft = parser.parse(alipaySnap, fullAliases, fullAccounts, fullCategories).draft!!
+            assertEquals(TransactionType.INCOME, alipayDraft.type)
+            assertEquals("Alipay merchant mismatch for $noisyNick", noisyNick, alipayDraft.merchant)
+            assertEquals("Alipay note must be empty for $noisyNick", "", alipayDraft.note)
+            assertEquals("Alipay category hijacked by $noisyNick", "收到红包", alipayDraft.categoryName)
+            assertEquals("Alipay tags polluted by $noisyNick", "", alipayDraft.tags)
+        }
+
+        // 2. 无法提取发送者昵称时回退「微信红包」/「支付宝红包」，note 仍为空
+        val wechatNoSender = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyNewDetailUI",
+            texts = listOf(
+                "红包记录",
+                "恭喜发财，大吉大利",
+                "5.20",
+                "元",
+                "已存入零钱，可直接消费"
+            ),
+            capturedAtMillis = capturedAtMillis
+        )
+        val wechatFallbackDraft = parser.parse(wechatNoSender, fullAliases, fullAccounts, fullCategories).draft!!
+        assertEquals(TransactionType.INCOME, wechatFallbackDraft.type)
+        assertEquals("微信红包", wechatFallbackDraft.merchant)
+        assertEquals("", wechatFallbackDraft.note)
+        assertEquals("收到红包", wechatFallbackDraft.categoryName)
+
+        val alipayNoSender = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.mobile.nebulacore.ui.H5Activity",
+            texts = listOf(
+                "恭喜发财，大吉大利",
+                "5.20元",
+                "领取成功，已存入余额",
+                "查看红包记录"
+            ),
+            capturedAtMillis = capturedAtMillis
+        )
+        val alipayFallbackDraft = parser.parse(alipayNoSender, fullAliases, fullAccounts, fullCategories).draft!!
+        assertEquals(TransactionType.INCOME, alipayFallbackDraft.type)
+        assertEquals("支付宝红包", alipayFallbackDraft.merchant)
+        assertEquals("", alipayFallbackDraft.note)
+        assertEquals("收到红包", alipayFallbackDraft.categoryName)
+    }
+
+    @Test
+    fun excludesBankAndPaymentAccountShellsFromGenericBillDetailMerchantWhileKeepingTransitCards() = runTest {
+        val (fullAliases, fullAccounts, fullCategories) = loadFullSeedCatalog()
+
+        // 1. 仅含银行发卡行或支付/账户/信贷壳名称的通用账单详情 -> merchant 必须为空字符串 ""
+        val shellCases = listOf(
+            "浦发银行",
+            "招商银行信用卡(6688)",
+            "花呗",
+            "白条",
+            "支付宝余额",
+            "微信零钱",
+            "银行信用卡中心"
+        )
+        for (shellName in shellCases) {
+            val snap = ScreenSnapshot(
+                packageName = "com.eg.android.AlipayGphone",
+                className = "com.alipay.mobile.bill.detail.ui.BillDetailActivity",
+                texts = listOf(
+                    "账单详情",
+                    shellName,
+                    "-75.00",
+                    "交易成功",
+                    "创建时间", "2026-12-19 21:59:00",
+                    "订单号", "2026121900001111"
+                )
+            )
+            val outcome = parser.parse(snap, fullAliases, fullAccounts, fullCategories)
+            assertEquals("Expected BILL_DETAIL for $shellName", ScreenPageKind.BILL_DETAIL, outcome.pageKind)
+            assertEquals("Shell merchant must be stripped for $shellName", "", outcome.draft!!.merchant)
+        }
+
+        // 2. 顶部为银行壳名称但明确包含收款商户字段时仍保留真实收款方
+        val realPayeeSnap = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.mobile.bill.detail.ui.BillDetailActivity",
+            texts = listOf(
+                "账单详情",
+                "招商银行信用卡",
+                "-38.00",
+                "交易成功",
+                "收款商户", "星巴克",
+                "创建时间", "2026-12-19 22:00:00",
+                "订单号", "2026121900002222"
+            )
+        )
+        val realPayeeOutcome = parser.parse(realPayeeSnap, fullAliases, fullAccounts, fullCategories)
+        assertEquals("星巴克", realPayeeOutcome.draft!!.merchant)
+
+        // 3. 手机钱包交通卡刷卡仍保留交通卡名称，无具体卡名时仍回退「公交卡」
+        val genericTransitSnap = ScreenSnapshot(
+            packageName = "com.miui.tsmclient",
+            className = "com.miui.tsmclient.ui.QuickCardActivity",
+            texts = listOf("小米钱包", "刷卡成功", "-2.00", "卡内余额 38.50元")
+        )
+        val genericTransitOutcome = parser.parse(genericTransitSnap, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.PAY_SUCCESS, genericTransitOutcome.pageKind)
+        assertEquals("公交卡", genericTransitOutcome.draft!!.merchant)
+        assertEquals("地铁公交", genericTransitOutcome.draft!!.categoryName)
     }
 }

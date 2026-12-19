@@ -654,6 +654,7 @@ class SandboxedJsRuleEngineTest {
         val draft = engine.parseIncoming(input, legacyAliases, testAccounts, categories)
         assertNotNull(draft)
         assertEquals(15L, draft!!.accountId)
+        assertEquals("", draft.merchant)
     }
 
     private fun createEngineWithBuiltinBundle(): SandboxedJsRuleEngine {

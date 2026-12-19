@@ -647,7 +647,15 @@ class LlmBillParser(
             )?.takeIf { it != resolvedAccountId }
         } else null
 
-        val merchant = primitiveString(obj, "merchant").orEmpty().trim()
+        val rawMerchant = primitiveString(obj, "merchant").orEmpty().trim()
+        val resolvedAccountName = resolvedAccountId?.let { id ->
+            activeAccounts.firstOrNull { it.id == id }?.name
+        }.orEmpty()
+        val merchant = if (type == TransactionType.TRANSFER) {
+            rawMerchant
+        } else {
+            LocalRuleParser.sanitizeCounterpartyMerchant(rawMerchant, resolvedAccountName)
+        }
         val note = primitiveString(obj, "note").orEmpty().trim()
         val typedCategories = categories.filter { it.type.equals(type, ignoreCase = true) }
         val requestedCategoryId = primitiveString(obj, "categoryId")?.toLongOrNull()
@@ -840,7 +848,7 @@ $categoriesDesc
      "accountHint": "银行卡尾号4位数字如6688，无则空字符串",
      "categoryId": 匹配的分类id或null,
      "categoryName": "匹配的分类名称",
-     "merchant": "商户或交易对方名称",
+     "merchant": "仅填写实际交易对方/收款方/付款方名称（公交/交通卡扣费保留交通卡名如上海交通卡）；若原文未提及具体交易对方则输出空字符串 \"\"；严禁填写发卡银行、银行卡、付款账户或支付平台名称（如浦发银行、招商银行、微信支付、支付宝、花呗、白条）",
      "note": "简短中文备注",
      "tags": "可选标签，英文逗号分隔（如 京东,跨境 或 差旅），无则空字符串",
      "confidence": 0.90
@@ -862,7 +870,7 @@ $categoriesDesc
     "type": "EXPENSE 或 INCOME 或 TRANSFER",
     "amount": "纯数字金额字符串如 28.50",
     "currency": "ISO 4217 币种代码如 CNY, USD, EUR, GBP, JPY, HKD",
-    "merchant": "商户或交易对象名称",
+    "merchant": "仅填写实际交易对方/收款方/付款方名称（公交/交通卡扣费保留交通卡名如上海交通卡）；若原文未提及具体交易对方则输出空字符串 \"\"；严禁填写发卡银行、银行卡、付款账户或支付平台名称（如浦发银行、招商银行、微信支付、支付宝、花呗、白条）",
     "categoryName": "最匹配的分类名称",
     "accountName": "最匹配的账户名称，转账时为转出账户",
     "toAccountName": "仅转账时填写转入账户名称",
@@ -911,7 +919,7 @@ $categoriesDesc
      "accountHint": "图片中银行卡尾号4位数字如6688，无则空字符串",
      "categoryId": 匹配的分类id或null,
      "categoryName": "最匹配的分类名称",
-     "merchant": "商户名称",
+     "merchant": "仅填写实际交易对方/收款方/付款方名称（公交/交通卡扣费保留交通卡名如上海交通卡）；若图片未提及具体交易对方则输出空字符串 \"\"；严禁填写发卡银行、银行卡、付款账户或支付平台名称（如浦发银行、招商银行、微信支付、支付宝、花呗、白条）",
      "note": "简短商品明细或中文备注",
      "tags": "可选标签，英文逗号分隔（如 山姆,盒马,差旅,跨境），无则空字符串",
      "date": "可选交易日期时间 yyyy-MM-dd HH:mm 或 yyyy-MM-dd，无则空字符串",
