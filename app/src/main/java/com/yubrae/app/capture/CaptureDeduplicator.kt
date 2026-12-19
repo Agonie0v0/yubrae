@@ -28,9 +28,11 @@ private val BANK_ISSUER_SHELL_REGEX = Regex(
 
 private val RED_PACKET_SEGMENT_SPLIT_REGEX = Regex("[\\n\\r|·,，;；]+")
 private val RED_PACKET_FROM_SENDER_REGEX =
-    Regex("来自\\s*([^\\s|·,，;；:：]{1,24}?)\\s*(?:发送|发出|发)?的(?:微信|支付宝|QQ|qq)?(?:拼手气|口令|专属|拜年|普通|现金|语音)?红包")
+    Regex("来自\\s*([^\\s|·,，;；:：]{1,24}?)\\s*(?:发送|发出|发)?的(?:微信|支付宝|QQ|qq)?(?:拼手气|口令|专属|拜年|普通|现金|语音|画图|接龙|一笔画|K歌|k歌)?红包")
 private val RED_PACKET_OWNER_PREFIX_REGEX =
-    Regex("^(.{1,24}?)\\s*(?:发送|发出|发)?的(?:微信|支付宝|QQ|qq)?(?:拼手气|口令|专属|拜年|普通|现金|语音)?红包$")
+    Regex("^(.{1,24}?)\\s*(?:发送|发出|发)?的(?:微信|支付宝|QQ|qq)?(?:拼手气|口令|专属|拜年|普通|现金|语音|画图|接龙|一笔画|K歌|k歌)?红包$")
+private val RED_PACKET_SPLIT_SUFFIX_REGEX =
+    Regex("^(?:(?:发送|发出|发)?的)(?:微信|支付宝|QQ|qq)?(?:拼手气|口令|专属|拜年|普通|现金|语音|画图|接龙|一笔画|K歌|k歌)?红包$")
 private val RED_PACKET_SENDER_LEADING_VERB_REGEX =
     Regex("^(?:来自|收到|你领取了|您领取了|已领取|领取了|领取)\\s*")
 private val PURE_NUMBER_REGEX = Regex("^\\d+(?:\\.\\d+)?$")
@@ -87,7 +89,8 @@ private val GROUP_RP_CLAIM_UI_WORDS = setOf(
 private val RED_PACKET_SENDER_EXCLUSIONS = setOf(
     "微信", "支付宝", "qq", "qq红包", "qq钱包", "我", "本人", "自己", "他", "她", "ta", "对方", "朋友", "好友",
     "群", "群里", "未领取", "已领取", "未领完", "已领完", "已过期", "收到", "发出", "发送", "发",
-    "一个", "1个", "来自", "该红包", "查看", "红包记录", "口令", "专属", "拼手气", "语音", "领取", "领取成功", "答谢"
+    "一个", "1个", "来自", "该红包", "查看", "红包记录", "口令", "专属", "拼手气", "语音",
+    "画图", "接龙", "一笔画", "k歌", "领取", "领取成功", "答谢", "的头像", "头像", "恭喜发财", "大吉大利"
 )
 
 internal fun detectRedPacketWallet(
@@ -108,6 +111,8 @@ internal fun detectRedPacketWallet(
         extraTexts.any {
             it.contains("QQ红包", ignoreCase = true) ||
                 it.contains("QQ钱包", ignoreCase = true) ||
+                it.contains("QQ余额", ignoreCase = true) ||
+                it.contains("QQ零钱", ignoreCase = true) ||
                 it.contains("收到的红包已存入余额")
         } -> "QQ"
         else -> ""
@@ -131,6 +136,18 @@ internal fun extractRedPacketSender(vararg texts: String): String {
                 val candidate = RED_PACKET_SENDER_LEADING_VERB_REGEX.replace(rawCandidate, "").trim()
                 if (isValidRedPacketSender(candidate)) return candidate
             }
+        }
+        val lines = text.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toList()
+        for (i in 0 until lines.size - 1) {
+            if (!RED_PACKET_SPLIT_SUFFIX_REGEX.matches(lines[i + 1])) continue
+            val rawCandidate = lines[i].let { line ->
+                if (line.endsWith("的头像")) line.removeSuffix("的头像").trim() else line
+            }
+            val candidate = RED_PACKET_SENDER_LEADING_VERB_REGEX.replace(rawCandidate, "").trim()
+            if (isValidRedPacketSender(candidate)) return candidate
         }
     }
     return ""
@@ -180,7 +197,8 @@ internal fun isValidGroupRedPacketClaimerName(line: String): Boolean {
         trimmed.contains("未领取的红包") ||
         trimmed.contains("收到的红包已存入") ||
         trimmed.contains("已存入qq钱包", ignoreCase = true) ||
-        trimmed.equals("qq红包", ignoreCase = true)
+        trimmed.equals("qq红包", ignoreCase = true) ||
+        trimmed.endsWith("的头像")
     ) {
         return false
     }
@@ -321,6 +339,7 @@ internal fun hasConflictingGroupRedPacketDetail(
 private fun isValidRedPacketSender(candidate: String): Boolean {
     val trimmed = candidate.trim()
     if (trimmed.isEmpty() || trimmed.length > 24) return false
+    if (trimmed in GROUP_RP_CLAIM_UI_WORDS) return false
     val lower = trimmed.lowercase(Locale.ROOT)
     if (lower in RED_PACKET_SENDER_EXCLUSIONS) return false
     if (PURE_NUMBER_REGEX.matches(trimmed)) return false
@@ -408,8 +427,11 @@ class CaptureDeduplicator(
             .sortedBy { abs(it.timestamp - incomingDraft.timestamp) }
             .toList()
 
+        val incomingAccountName = incomingDraft.accountId?.let { accountsById[it]?.name }.orEmpty()
         for (tx in candidates) {
             val existingLog = recentLogsByTxId[tx.id]
+            val existingCategoryName = tx.categoryId?.let { categoriesById[it]?.name }.orEmpty()
+            val existingAccountName = accountsById[tx.accountId]?.name.orEmpty()
             if (!isEligibleChannelPair(
                     existing = tx,
                     existingLog = existingLog,
@@ -417,7 +439,10 @@ class CaptureDeduplicator(
                     incomingChannel = incomingChannel,
                     incomingSourcePackage = incomingSourcePackage,
                     incomingRawText = incomingRawText,
-                    allowPlatformShellMerge = allowPlatformShellMerge
+                    allowPlatformShellMerge = allowPlatformShellMerge,
+                    existingCategoryName = existingCategoryName,
+                    existingAccountName = existingAccountName,
+                    incomingAccountName = incomingAccountName
                 )
             ) {
                 continue
@@ -425,6 +450,9 @@ class CaptureDeduplicator(
             val isRedPacket = isRedPacketHintText(
                 tx.merchant,
                 tx.note,
+                existingCategoryName,
+                existingLog?.content.orEmpty(),
+                existingLog?.title.orEmpty(),
                 incomingDraft.merchant,
                 incomingDraft.note,
                 incomingDraft.categoryName,
@@ -467,7 +495,10 @@ class CaptureDeduplicator(
         incomingChannel: String,
         incomingSourcePackage: String,
         incomingRawText: String,
-        allowPlatformShellMerge: Boolean
+        allowPlatformShellMerge: Boolean,
+        existingCategoryName: String = "",
+        existingAccountName: String = "",
+        incomingAccountName: String = ""
     ): Boolean {
         if (hasConflictingOrderNo(existing, existingLog, incomingDraft, incomingSourcePackage)) {
             return false
@@ -487,7 +518,10 @@ class CaptureDeduplicator(
                     allowPlatformShellMerge = allowPlatformShellMerge,
                     existingLog = existingLog,
                     incomingRawText = incomingRawText,
-                    incomingSourcePackage = incomingSourcePackage
+                    incomingSourcePackage = incomingSourcePackage,
+                    existingCategoryName = existingCategoryName,
+                    existingAccountName = existingAccountName,
+                    incomingAccountName = incomingAccountName
                 )
             ) {
                 return false
@@ -504,10 +538,10 @@ class CaptureDeduplicator(
         if (existingRaw.isNotBlank() && existingRaw == incomingRawText.trim()) {
             return true
         }
-        if (isSamePackagePaySuccessRefresh(existing, existingLog, incomingDraft, incomingChannel, incomingSourcePackage, incomingRawText)) {
+        if (isSamePackagePaySuccessRefresh(existing, existingLog, incomingDraft, incomingChannel, incomingSourcePackage, incomingRawText, existingCategoryName, existingAccountName, incomingAccountName)) {
             return true
         }
-        if (isSamePackagePaySuccessOrderUpgrade(existing, existingLog, incomingDraft, incomingChannel, incomingSourcePackage, incomingRawText)) {
+        if (isSamePackagePaySuccessOrderUpgrade(existing, existingLog, incomingDraft, incomingChannel, incomingSourcePackage, incomingRawText, existingCategoryName, existingAccountName, incomingAccountName)) {
             return true
         }
         if (isSamePackageBillDetailUpgrade(
@@ -517,7 +551,10 @@ class CaptureDeduplicator(
                 incomingChannel = incomingChannel,
                 incomingSourcePackage = incomingSourcePackage,
                 incomingRawText = incomingRawText,
-                allowPlatformShellMerge = allowPlatformShellMerge
+                allowPlatformShellMerge = allowPlatformShellMerge,
+                existingCategoryName = existingCategoryName,
+                existingAccountName = existingAccountName,
+                incomingAccountName = incomingAccountName
             )
         ) {
             return true
@@ -528,7 +565,10 @@ class CaptureDeduplicator(
                 incomingDraft = incomingDraft,
                 incomingChannel = incomingChannel,
                 incomingSourcePackage = incomingSourcePackage,
-                incomingRawText = incomingRawText
+                incomingRawText = incomingRawText,
+                existingCategoryName = existingCategoryName,
+                existingAccountName = existingAccountName,
+                incomingAccountName = incomingAccountName
             )
         ) {
             return true
@@ -542,7 +582,10 @@ class CaptureDeduplicator(
         incomingDraft: ParsedBillDraft,
         incomingChannel: String,
         incomingSourcePackage: String,
-        incomingRawText: String = ""
+        incomingRawText: String = "",
+        existingCategoryName: String = "",
+        existingAccountName: String = "",
+        incomingAccountName: String = ""
     ): Boolean {
         if (!incomingChannel.equals(CaptureChannel.SCREEN, ignoreCase = true)) return false
         if (!existing.sourceType.equals(CaptureChannel.SCREEN, ignoreCase = true)) return false
@@ -566,7 +609,10 @@ class CaptureDeduplicator(
             allowPlatformShellMerge = true,
             existingLog = existingLog,
             incomingRawText = incomingRawText,
-            incomingSourcePackage = incomingSourcePackage
+            incomingSourcePackage = incomingSourcePackage,
+            existingCategoryName = existingCategoryName,
+            existingAccountName = existingAccountName,
+            incomingAccountName = incomingAccountName
         )
     }
 
@@ -577,7 +623,10 @@ class CaptureDeduplicator(
         incomingChannel: String,
         incomingSourcePackage: String,
         incomingRawText: String,
-        allowPlatformShellMerge: Boolean
+        allowPlatformShellMerge: Boolean,
+        existingCategoryName: String = "",
+        existingAccountName: String = "",
+        incomingAccountName: String = ""
     ): Boolean {
         if (!incomingChannel.equals(CaptureChannel.SCREEN, ignoreCase = true)) return false
         if (!existing.sourceType.equals(CaptureChannel.SCREEN, ignoreCase = true)) return false
@@ -610,7 +659,10 @@ class CaptureDeduplicator(
             allowPlatformShellMerge = allowPlatformShellMerge,
             existingLog = existingLog,
             incomingRawText = incomingRawText,
-            incomingSourcePackage = incomingSourcePackage
+            incomingSourcePackage = incomingSourcePackage,
+            existingCategoryName = existingCategoryName,
+            existingAccountName = existingAccountName,
+            incomingAccountName = incomingAccountName
         )
     }
 
@@ -620,7 +672,10 @@ class CaptureDeduplicator(
         incomingDraft: ParsedBillDraft,
         incomingChannel: String,
         incomingSourcePackage: String,
-        incomingRawText: String = ""
+        incomingRawText: String = "",
+        existingCategoryName: String = "",
+        existingAccountName: String = "",
+        incomingAccountName: String = ""
     ): Boolean {
         if (!incomingChannel.equals(CaptureChannel.SCREEN, ignoreCase = true)) return false
         if (!existing.sourceType.equals(CaptureChannel.SCREEN, ignoreCase = true)) return false
@@ -649,7 +704,10 @@ class CaptureDeduplicator(
             allowPlatformShellMerge = true,
             existingLog = existingLog,
             incomingRawText = incomingRawText,
-            incomingSourcePackage = incomingSourcePackage
+            incomingSourcePackage = incomingSourcePackage,
+            existingCategoryName = existingCategoryName,
+            existingAccountName = existingAccountName,
+            incomingAccountName = incomingAccountName
         )
     }
 
@@ -659,7 +717,10 @@ class CaptureDeduplicator(
         incomingDraft: ParsedBillDraft,
         incomingChannel: String,
         incomingSourcePackage: String,
-        incomingRawText: String = ""
+        incomingRawText: String = "",
+        existingCategoryName: String = "",
+        existingAccountName: String = "",
+        incomingAccountName: String = ""
     ): Boolean {
         if (!incomingChannel.equals(CaptureChannel.SCREEN, ignoreCase = true)) return false
         if (!existing.sourceType.equals(CaptureChannel.SCREEN, ignoreCase = true)) return false
@@ -680,7 +741,10 @@ class CaptureDeduplicator(
             allowPlatformShellMerge = false,
             existingLog = existingLog,
             incomingRawText = incomingRawText,
-            incomingSourcePackage = incomingSourcePackage
+            incomingSourcePackage = incomingSourcePackage,
+            existingCategoryName = existingCategoryName,
+            existingAccountName = existingAccountName,
+            incomingAccountName = incomingAccountName
         )
     }
 
@@ -1312,17 +1376,38 @@ class CaptureDeduplicator(
         existingLog: RawCaptureLogEntity?,
         incomingDraft: ParsedBillDraft,
         sourcePackage: String,
-        incomingRawText: String = ""
+        incomingRawText: String = "",
+        existingCategoryName: String = "",
+        existingAccountName: String = "",
+        incomingAccountName: String = ""
     ): Boolean {
         if (hasConflictingOrderNo(existing, existingLog, incomingDraft, sourcePackage)) {
             return false
         }
         val na = normalizeMerchantForMatch(existing.merchant)
         val nb = normalizeMerchantForMatch(incomingDraft.merchant)
-        if (hasRedPacketConflict(existing, incomingDraft, existingLog, incomingRawText, na, nb, sourcePackage)) {
+        if (hasRedPacketConflict(
+                existing = existing,
+                incomingDraft = incomingDraft,
+                existingLog = existingLog,
+                incomingRawText = incomingRawText,
+                na = na,
+                nb = nb,
+                incomingSourcePackage = sourcePackage,
+                existingCategoryName = existingCategoryName,
+                existingAccountName = existingAccountName,
+                incomingAccountName = incomingAccountName
+            )
+        ) {
             return false
         }
-        if (isRedPacketHintText(existing.merchant, existing.note) ||
+        if (isRedPacketHintText(
+                existing.merchant,
+                existing.note,
+                existingCategoryName,
+                existingLog?.content.orEmpty(),
+                existingLog?.title.orEmpty()
+            ) ||
             isRedPacketHintText(incomingDraft.merchant, incomingDraft.note, incomingDraft.categoryName, incomingRawText)
         ) {
             return false
@@ -1554,7 +1639,10 @@ class CaptureDeduplicator(
         incomingRawText: String,
         na: String,
         nb: String,
-        incomingSourcePackage: String = ""
+        incomingSourcePackage: String = "",
+        existingCategoryName: String = "",
+        existingAccountName: String = "",
+        incomingAccountName: String = ""
     ): Boolean {
         // 若双方均含明确的红包发送者且互不相同（如 来自张三的红包 vs 来自李四的红包），严禁误并
         val existingSender = extractRedPacketSender(existing.note, existingLog?.content.orEmpty())
@@ -1577,7 +1665,13 @@ class CaptureDeduplicator(
         }
 
         // 若一方是明确带发送者的红包，另一方带有非泛化商户名（如另一人名或真实商业门店）且与发送者完全无关，则不误并
-        val existingIsRedPacket = isRedPacketHintText(existing.merchant, existing.note)
+        val existingIsRedPacket = isRedPacketHintText(
+            existing.merchant,
+            existing.note,
+            existingCategoryName,
+            existingLog?.content.orEmpty(),
+            existingLog?.title.orEmpty()
+        )
         val incomingIsRedPacket = isRedPacketHintText(
             incomingDraft.merchant,
             incomingDraft.note,
@@ -1589,13 +1683,15 @@ class CaptureDeduplicator(
                 existing.merchant,
                 existingLog?.sourcePackage.orEmpty(),
                 existing.note,
-                existingLog?.content.orEmpty()
+                existingLog?.content.orEmpty(),
+                existingAccountName
             )
             val incomingWallet = detectRedPacketWallet(
                 incomingDraft.merchant,
                 incomingSourcePackage,
                 incomingDraft.note,
-                incomingRawText
+                incomingRawText,
+                incomingAccountName
             )
             if (existingWallet.isNotBlank() && incomingWallet.isNotBlank() && existingWallet != incomingWallet) {
                 return true
@@ -1626,12 +1722,27 @@ class CaptureDeduplicator(
         allowPlatformShellMerge: Boolean,
         existingLog: RawCaptureLogEntity? = null,
         incomingRawText: String = "",
-        incomingSourcePackage: String = ""
+        incomingSourcePackage: String = "",
+        existingCategoryName: String = "",
+        existingAccountName: String = "",
+        incomingAccountName: String = ""
     ): Boolean {
         val na = normalizeMerchantForMatch(existing.merchant)
         val nb = normalizeMerchantForMatch(incomingDraft.merchant)
 
-        if (hasRedPacketConflict(existing, incomingDraft, existingLog, incomingRawText, na, nb, incomingSourcePackage)) {
+        if (hasRedPacketConflict(
+                existing = existing,
+                incomingDraft = incomingDraft,
+                existingLog = existingLog,
+                incomingRawText = incomingRawText,
+                na = na,
+                nb = nb,
+                incomingSourcePackage = incomingSourcePackage,
+                existingCategoryName = existingCategoryName,
+                existingAccountName = existingAccountName,
+                incomingAccountName = incomingAccountName
+            )
+        ) {
             return false
         }
 

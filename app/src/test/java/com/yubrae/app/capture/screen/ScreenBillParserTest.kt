@@ -7036,9 +7036,9 @@ class ScreenBillParserTest {
         assertEquals(TransactionType.INCOME, splitDraft.type)
         assertEquals(MoneyAmount.parseToMicros("0.01"), splitDraft.origAmountMicros)
         assertEquals("CNY", splitDraft.origCurrency)
-        assertEquals("QQ红包", splitDraft.merchant)
+        assertEquals("小香猪", splitDraft.merchant)
         assertEquals("收到红包", splitDraft.categoryName)
-        assertEquals("来自小香猪的红包", splitDraft.note)
+        assertEquals("", splitDraft.note)
         assertEquals("QQ钱包", splitDraft.accountHint)
         assertEquals(qqWalletAcc.id, splitDraft.accountId)
         assertEquals(expectedClaimMillis, splitDraft.timestamp)
@@ -7069,9 +7069,9 @@ class ScreenBillParserTest {
             val draft = outcome.draft!!
             assertEquals(TransactionType.INCOME, draft.type)
             assertEquals(MoneyAmount.parseToMicros(expectedAmt), draft.origAmountMicros)
-            assertEquals("QQ红包", draft.merchant)
+            assertEquals("小香猪", draft.merchant)
             assertEquals("收到红包", draft.categoryName)
-            assertEquals("来自小香猪的红包", draft.note)
+            assertEquals("", draft.note)
             assertEquals(qqBalanceAcc.id, draft.accountId)
             assertEquals(expectedClaimMillis, draft.timestamp)
         }
@@ -7272,5 +7272,151 @@ class ScreenBillParserTest {
                 parser.parse(chatSnap, fullAliases, fullAccounts, fullCategories).pageKind
             )
         }
+    }
+
+    @Test
+    fun parsesNtqqRealDeviceSplitLineSenderAsMerchantWithEmptyNoteAndCategoryIsolation() = runTest {
+        val (fullAliases, fullAccounts, fullCategories) = loadFullSeedCatalog()
+        val capturedAtMillis = LocalDateTime.of(2026, 12, 19, 20, 57, 0)
+            .atZone(testZone)
+            .toInstant()
+            .toEpochMilli()
+        val expectedClaimMillis = LocalDateTime.of(2026, 12, 19, 20, 56, 54)
+            .atZone(testZone)
+            .toInstant()
+            .toEpochMilli()
+
+        // 1. 原样复现真机 NTQQ 捕获日志（昵称与「发送的拼手气红包」拆分两行 + 头像节点 + 领取列表 0.01 元 / 20:56:54）
+        val realDeviceLog = ScreenSnapshot(
+            packageName = "com.tencent.mobileqq",
+            className = "com.tencent.mobileqq.activity.QPublicFragmentActivity",
+            texts = listOf(
+                "QQ红包",
+                "护士服用爽了的头像",
+                "护士服用爽了",
+                "发送的拼手气红包",
+                "恭喜发财",
+                "¥0.01",
+                "收到的红包已存入余额",
+                "已领取6/18个，共0.06/0.18元",
+                "过客",
+                "0.01 元",
+                "20:56:54"
+            ),
+            capturedAtMillis = capturedAtMillis
+        )
+        val realOutcome = parser.parse(realDeviceLog, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.BILL_DETAIL, realOutcome.pageKind)
+        assertFalse(realOutcome.shouldFallbackToLlm)
+        assertEquals("", realOutcome.ignoredReason)
+        assertTrue(parser.shouldRecordDiagnosticLog(realDeviceLog))
+
+        val realDraft = realOutcome.draft!!
+        assertEquals(TransactionType.INCOME, realDraft.type)
+        assertEquals(100L, realDraft.origAmountMicros)
+        assertEquals("CNY", realDraft.origCurrency)
+        assertEquals("护士服用爽了", realDraft.merchant)
+        assertEquals("", realDraft.note)
+        assertEquals("收到红包", realDraft.categoryName)
+        assertEquals("QQ钱包", realDraft.accountHint)
+        assertEquals(expectedClaimMillis, realDraft.timestamp)
+
+        // 2. 商户型 / 平台型 / 收入关键词型 QQ 昵称（如 麦当劳 / 拼多多 / 工资）绝不劫持「收到红包」分类或注入平台标签
+        for (noisyNick in listOf("麦当劳", "拼多多", "工资")) {
+            val noisySnap = ScreenSnapshot(
+                packageName = "com.tencent.mobileqq",
+                className = "com.tencent.mobileqq.activity.QPublicFragmentActivity",
+                texts = listOf(
+                    "QQ红包",
+                    noisyNick,
+                    "发送的拼手气红包",
+                    "¥0.01",
+                    "收到的红包已存入余额"
+                ),
+                capturedAtMillis = capturedAtMillis
+            )
+            val noisyDraft = parser.parse(noisySnap, fullAliases, fullAccounts, fullCategories).draft!!
+            assertEquals("merchant mismatch for $noisyNick", noisyNick, noisyDraft.merchant)
+            assertEquals("note must be empty for $noisyNick", "", noisyDraft.note)
+            assertEquals("category hijacked by $noisyNick", "收到红包", noisyDraft.categoryName)
+            assertEquals("tags polluted by $noisyNick", "", noisyDraft.tags)
+        }
+
+        // 3. 昵称节点缺失时的头像兜底（["小香猪的头像", "发送的红包"] -> merchant = "小香猪", note = ""）
+        val avatarFallbackSnap = ScreenSnapshot(
+            packageName = "com.tencent.mobileqq",
+            className = "com.tencent.mobileqq.activity.QPublicFragmentActivity",
+            texts = listOf(
+                "QQ红包",
+                "小香猪的头像",
+                "发送的红包",
+                "¥0.88",
+                "收到的红包已存入余额"
+            ),
+            capturedAtMillis = capturedAtMillis
+        )
+        val avatarDraft = parser.parse(avatarFallbackSnap, fullAliases, fullAccounts, fullCategories).draft!!
+        assertEquals("小香猪", avatarDraft.merchant)
+        assertEquals("", avatarDraft.note)
+        assertEquals("收到红包", avatarDraft.categoryName)
+
+        // 4. 自己抢自己的拼手气红包（["我的头像", "我", "发送的拼手气红包"]）不回溯前一行，拒绝「我」作为发送者并回退 merchant="QQ红包"
+        val selfGrabSnap = ScreenSnapshot(
+            packageName = "com.tencent.mobileqq",
+            className = "com.tencent.mobileqq.activity.QPublicFragmentActivity",
+            texts = listOf(
+                "QQ红包",
+                "我的头像",
+                "我",
+                "发送的拼手气红包",
+                "¥0.01",
+                "收到的红包已存入余额"
+            ),
+            capturedAtMillis = capturedAtMillis
+        )
+        val selfGrabDraft = parser.parse(selfGrabSnap, fullAliases, fullAccounts, fullCategories).draft!!
+        assertEquals("QQ红包", selfGrabDraft.merchant)
+        assertEquals("", selfGrabDraft.note)
+        assertEquals("收到红包", selfGrabDraft.categoryName)
+
+        // 5. 拆行他人红包未抢到 / 已领完（["护士服用爽了", "发送的拼手气红包", "手慢了" / "已领完"]）明确返回 ignoredReason 不误记
+        val splitIgnoredCases = listOf(
+            "拆行手慢了" to listOf("QQ红包", "护士服用爽了", "发送的拼手气红包", "手慢了"),
+            "拆行已领完无记录链接" to listOf("QQ红包", "护士服用爽了", "发送的拼手气红包", "已领完", "张三", "0.01 元")
+        )
+        for ((label, texts) in splitIgnoredCases) {
+            val snap = ScreenSnapshot(
+                packageName = "com.tencent.mobileqq",
+                className = "com.tencent.mobileqq.activity.QPublicFragmentActivity",
+                texts = texts,
+                capturedAtMillis = capturedAtMillis
+            )
+            val outcome = parser.parse(snap, fullAliases, fullAccounts, fullCategories)
+            assertNull("Expected null draft for $label", outcome.draft)
+            assertFalse("Expected no LLM fallback for $label", outcome.shouldFallbackToLlm)
+            assertTrue("Expected clear ignoredReason for $label", outcome.ignoredReason.isNotBlank())
+            assertTrue("Expected diagnostic log=true for $label", parser.shouldRecordDiagnosticLog(snap, outcome.ignoredReason))
+        }
+
+        // 6. 拆行本人发出的 QQ 红包（["我", "发送的拼手气红包"] 无入账行 + 汇总）-> EXPENSE / merchant="QQ红包" / category="红包礼金"
+        val splitSelfSentSnap = ScreenSnapshot(
+            packageName = "com.tencent.mobileqq",
+            className = "com.tencent.mobileqq.activity.QPublicFragmentActivity",
+            texts = listOf(
+                "QQ红包",
+                "我",
+                "发送的拼手气红包",
+                "已领取2/5个，共50.00元",
+                "张三", "20:20:00", "12.00 元"
+            ),
+            capturedAtMillis = capturedAtMillis
+        )
+        val splitSelfSentOutcome = parser.parse(splitSelfSentSnap, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.BILL_DETAIL, splitSelfSentOutcome.pageKind)
+        val splitSelfSentDraft = splitSelfSentOutcome.draft!!
+        assertEquals(TransactionType.EXPENSE, splitSelfSentDraft.type)
+        assertEquals(MoneyAmount.parseToMicros("50.00"), splitSelfSentDraft.origAmountMicros)
+        assertEquals("QQ红包", splitSelfSentDraft.merchant)
+        assertEquals("红包礼金", splitSelfSentDraft.categoryName)
     }
 }
