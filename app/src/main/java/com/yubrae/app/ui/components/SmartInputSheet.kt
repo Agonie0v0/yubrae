@@ -2,6 +2,7 @@ package com.yubrae.app.ui.components
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -9,6 +10,7 @@ import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -99,7 +101,9 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -216,7 +220,20 @@ fun SmartInputSheet(
     var nextDraftUid by remember { mutableLongStateOf(1L) }
     var textDrafts by remember { mutableStateOf<List<IndexedDraft>>(emptyList()) }
     val inputFocusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val hostView = LocalView.current
+    DisposableEffect(Unit) {
+        onDispose {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+            runCatching {
+                hostView.clearFocus()
+                val imm = hostView.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.hideSoftInputFromWindow(hostView.windowToken, 0)
+            }
+        }
+    }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val latestIsVoiceAiFallbackReady by rememberUpdatedState(isVoiceAiFallbackReady)
     val latestTranscribeVoiceAudio by rememberUpdatedState(onTranscribeVoiceAudio)

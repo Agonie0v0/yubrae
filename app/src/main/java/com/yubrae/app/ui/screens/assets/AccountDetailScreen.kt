@@ -135,6 +135,7 @@ import com.yubrae.app.data.db.TagTextCodec
 import com.yubrae.app.data.db.TransactionEntity
 import com.yubrae.app.data.db.TransactionStatus
 import com.yubrae.app.data.db.TransactionType
+import com.yubrae.app.data.prefs.CustomAssetGroup
 import com.yubrae.app.domain.LedgerAnalytics
 import com.yubrae.app.ui.components.AutoResizeAmountText
 import com.yubrae.app.ui.components.CartoonAccountIcon
@@ -227,7 +228,13 @@ fun AccountDetailScreen(
     onBatchUpdateCategory: (List<Long>, Long?) -> Unit = { _, _ -> },
     onBatchMoveAccount: (List<Long>, Long) -> Unit = { _, _ -> },
     onBatchDeleteTransactions: (List<Long>) -> Unit = {},
-    onOpenAccountAliases: () -> Unit = {}
+    onOpenAccountAliases: () -> Unit = {},
+    assetGroupOrder: List<String> = emptyList(),
+    customAssetGroups: List<CustomAssetGroup> = emptyList(),
+    assetGroupTitleOverrides: Map<String, String> = emptyMap(),
+    currentAssetGroupOverride: String? = null,
+    onEditAccountWithGroup: ((AccountEntity, String?) -> Unit)? = null,
+    onQuickCreateAssetGroup: ((name: String, icon: String, colorHex: Long, onCreated: (CustomAssetGroup) -> Unit) -> Unit)? = null
 ) {
     val privacyMasked = LocalPrivacyMasked.current
     val haptic = LocalHapticFeedback.current
@@ -780,11 +787,26 @@ fun AccountDetailScreen(
 
     // 编辑账户弹窗
     if (showEditDialog) {
+        val detailSections = remember(assetGroupOrder, customAssetGroups, assetGroupTitleOverrides) {
+            resolveOrderedAssetSections(
+                savedOrder = assetGroupOrder,
+                customGroups = customAssetGroups,
+                titleOverrides = assetGroupTitleOverrides
+            )
+        }
+        val validDetailSectionIds = remember(detailSections) { detailSections.mapTo(HashSet()) { it.id } }
         AccountEditorDialog(
             existing = account,
             pinnedCurrencies = pinnedCurrencies,
-            onSave = { updated ->
-                onEditAccount(updated)
+            assetSections = detailSections,
+            initialAssetGroupOverride = currentAssetGroupOverride?.takeIf { it in validDetailSectionIds },
+            onQuickCreateAssetGroup = onQuickCreateAssetGroup,
+            onSave = { updated, groupOverride ->
+                if (onEditAccountWithGroup != null) {
+                    onEditAccountWithGroup(updated, groupOverride)
+                } else {
+                    onEditAccount(updated)
+                }
                 showEditDialog = false
             },
             onDismiss = { showEditDialog = false }

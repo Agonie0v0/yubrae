@@ -20,8 +20,12 @@ import com.yubrae.app.data.db.TransactionEntity
 import com.yubrae.app.data.db.TransactionStatus
 import com.yubrae.app.data.db.TransactionType
 import com.yubrae.app.data.prefs.AppSettings
+import com.yubrae.app.data.prefs.CustomAssetGroup
 import com.yubrae.app.data.prefs.ThemeMode
 import com.yubrae.app.data.prefs.ThemeStyle
+import com.yubrae.app.data.prefs.normalizeAccountAssetGroupOverrides
+import com.yubrae.app.data.prefs.normalizeAssetGroupTitleOverrides
+import com.yubrae.app.data.prefs.normalizeCustomAssetGroups
 import kotlinx.serialization.Serializable
 
 /**
@@ -83,6 +87,9 @@ data class SettingsSnapshotDto(
     val hiddenAssetModules: List<String> = emptyList(),
     val assetGroupOrder: List<String> = emptyList(),
     val collapsedAssetGroups: List<String> = emptyList(),
+    val customAssetGroups: List<CustomAssetGroup> = emptyList(),
+    val assetGroupTitleOverrides: Map<String, String> = emptyMap(),
+    val accountAssetGroupOverrides: Map<Long, String> = emptyMap(),
     val liquidGlassTransparency: Int = 50,
     val dismissedPresetCategories: List<String> = emptyList(),
     val dismissedPresetTags: List<String> = emptyList()
@@ -327,6 +334,9 @@ internal fun AppSettings.toSnapshotDto(): SettingsSnapshotDto = SettingsSnapshot
     hiddenAssetModules = hiddenAssetModules.sorted(),
     assetGroupOrder = assetGroupOrder.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
     collapsedAssetGroups = collapsedAssetGroups.map { it.trim() }.filter { it.isNotEmpty() }.sorted(),
+    customAssetGroups = normalizeCustomAssetGroups(customAssetGroups),
+    assetGroupTitleOverrides = normalizeAssetGroupTitleOverrides(assetGroupTitleOverrides),
+    accountAssetGroupOverrides = normalizeAccountAssetGroupOverrides(accountAssetGroupOverrides),
     liquidGlassTransparency = liquidGlassTransparency.coerceIn(0, 100),
     dismissedPresetCategories = dismissedPresetCategories.map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted(),
     dismissedPresetTags = dismissedPresetTags.map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
@@ -360,6 +370,9 @@ internal fun SettingsSnapshotDto.applyOnto(current: AppSettings): AppSettings = 
     hiddenAssetModules = hiddenAssetModules.map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
     assetGroupOrder = assetGroupOrder.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
     collapsedAssetGroups = collapsedAssetGroups.map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
+    customAssetGroups = normalizeCustomAssetGroups(customAssetGroups),
+    assetGroupTitleOverrides = normalizeAssetGroupTitleOverrides(assetGroupTitleOverrides),
+    accountAssetGroupOverrides = normalizeAccountAssetGroupOverrides(accountAssetGroupOverrides),
     liquidGlassTransparency = liquidGlassTransparency.coerceIn(0, 100),
     dismissedPresetCategories = dismissedPresetCategories.map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
     dismissedPresetTags = dismissedPresetTags.map { it.trim() }.filter { it.isNotEmpty() }.toSet()

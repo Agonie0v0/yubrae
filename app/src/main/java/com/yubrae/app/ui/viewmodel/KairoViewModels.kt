@@ -52,6 +52,10 @@ import com.yubrae.app.data.db.TransactionEntity
 import com.yubrae.app.data.db.TransactionStatus
 import com.yubrae.app.data.db.TransactionType
 import com.yubrae.app.data.prefs.AppSettings
+import com.yubrae.app.data.prefs.CustomAssetGroup
+import com.yubrae.app.data.prefs.normalizeAccountAssetGroupOverrides
+import com.yubrae.app.data.prefs.normalizeAssetGroupTitleOverrides
+import com.yubrae.app.data.prefs.normalizeCustomAssetGroups
 import com.yubrae.app.domain.LedgerAnalytics
 import com.yubrae.app.domain.PresetCatalog
 import com.yubrae.app.ui.components.KairoIcons
@@ -1364,10 +1368,175 @@ class KairoMainViewModel(
         }
     }
 
-    fun saveAccount(account: AccountEntity, onDone: () -> Unit = {}) {
+    fun saveAccount(
+        account: AccountEntity,
+        assetGroupOverride: String? = null,
+        updateAssetGroupOverride: Boolean = false,
+        onDone: () -> Unit = {}
+    ) {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { ledgerService.saveAccount(account) }
-            showMessage(if (account.id == 0L) "已新增账户「${account.name}」" else "已更新账户「${account.name}」")
+            val savedId = withContext(Dispatchers.IO) {
+                val id = ledgerService.saveAccount(account)
+                if (updateAssetGroupOverride && id > 0L) {
+                    val trimmedOverride = assetGroupOverride?.trim().orEmpty()
+                    settingsStore.update { cur ->
+                        val nextOverrides = cur.accountAssetGroupOverrides.toMutableMap()
+                        if (trimmedOverride.isEmpty()) {
+                            nextOverrides.remove(id)
+                        } else {
+                            nextOverrides[id] = trimmedOverride
+                        }
+                        cur.copy(accountAssetGroupOverrides = normalizeAccountAssetGroupOverrides(nextOverrides))
+                    }
+                }
+                id
+            }
+            if (savedId > 0L) {
+                showMessage(if (account.id == 0L) "已新增账户「${account.name}」" else "已更新账户「${account.name}」")
+            }
+            onDone()
+        }
+    }
+
+    fun saveCustomAssetGroup(
+        id: String? = null,
+        name: String,
+        icon: String = "folder",
+        colorHex: Long = 0xFF2AA876L,
+        memberAccountIds: Set<Long>? = null,
+        onDone: (CustomAssetGroup) -> Unit = {}
+    ) {
+        val trimmedName = name.trim()
+        if (trimmedName.isEmpty()) {
+            showMessage("请输入分组名称")
+            return
+        }
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                var resultGroup: CustomAssetGroup? = null
+                settingsStore.update { cur ->
+                    val existingId = id?.trim()?.takeIf { it.isNotEmpty() }
+                    val existingIds = cur.customAssetGroups.map { it.id }.toSet()
+                    val resolvedId = existingId ?: run {
+                        var candidate = "custom_${System.currentTimeMillis()}"
+                        var seq = 1
+                        while (candidate in existingIds) {
+                            candidate = "custom_${System.currentTimeMillis()}_${seq++}"
+                        }
+                        candidate
+                    }
+                    val updatedGroup = CustomAssetGroup(
+                        id = resolvedId,
+                        name = trimmedName,
+                        icon = icon.trim().ifEmpty { "folder" },
+                        colorHex = colorHex
+                    )
+                    resultGroup = updatedGroup
+                    val nextGroups = if (cur.customAssetGroups.any { it.id == resolvedId }) {
+                        cur.customAssetGroups.map { if (it.id == resolvedId) updatedGroup else it }
+                    } else {
+                        cur.customAssetGroups + updatedGroup
+                    }
+                    val nextOrder = if (cur.assetGroupOrder.isNotEmpty() && resolvedId !in cur.assetGroupOrder) {
+                        cur.assetGroupOrder + resolvedId
+                    } else {
+                        cur.assetGroupOrder
+                    }
+                    val nextOverrides = if (memberAccountIds != null) {
+                        val map = cur.accountAssetGroupOverrides.toMutableMap()
+                        map.entries.removeAll { it.value == resolvedId && it.key !in memberAccountIds }
+                        memberAccountIds.forEach { accId ->
+                            if (accId > 0L) {
+                                map[accId] = resolvedId
+                            }
+                        }
+                        normalizeAccountAssetGroupOverrides(map)
+                    } else {
+                        cur.accountAssetGroupOverrides
+                    }
+                    cur.copy(
+                        customAssetGroups = normalizeCustomAssetGroups(nextGroups),
+                        assetGroupOrder = nextOrder,
+                        accountAssetGroupOverrides = nextOverrides
+                    )
+                }
+                resultGroup!!
+            }
+            showMessage(if (id.isNullOrBlank()) "已新建分组「${saved.name}」" else "已更新分组「${saved.name}」")
+            onDone(saved)
+        }
+    }
+
+    fun renameBuiltinAssetGroup(
+        sectionId: String,
+        newTitle: String?,
+        defaultTitle: String,
+        memberAccountIds: Set<Long>? = null,
+        accounts: List<AccountEntity> = emptyList(),
+        defaultSectionIdResolver: ((AccountEntity) -> String)? = null,
+        onDone: () -> Unit = {}
+    ) {
+        val key = sectionId.trim()
+        if (key.isEmpty()) return
+        val trimmed = newTitle?.trim().orEmpty()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                settingsStore.update { cur ->
+                    val nextTitles = cur.assetGroupTitleOverrides.toMutableMap()
+                    if (trimmed.isEmpty() || trimmed == defaultTitle) {
+                        nextTitles.remove(key)
+                    } else {
+                        nextTitles[key] = trimmed
+                    }
+                    val nextOverrides = if (memberAccountIds != null && defaultSectionIdResolver != null) {
+                        val map = cur.accountAssetGroupOverrides.toMutableMap()
+                        val accountById = accounts.associateBy { it.id }
+                        // 取消勾选原本属于该分组的账户：仅对显式覆盖到此分组的移除覆盖（恢复默认归属）
+                        map.entries.removeAll { it.value == key && it.key !in memberAccountIds }
+                        // 勾选的账户：若本身自然归属该分组则无需覆盖，否则显式覆盖到该分组
+                        memberAccountIds.forEach { accId ->
+                            val acc = accountById[accId] ?: return@forEach
+                            if (defaultSectionIdResolver(acc) == key) {
+                                map.remove(accId)
+                            } else {
+                                map[accId] = key
+                            }
+                        }
+                        normalizeAccountAssetGroupOverrides(map)
+                    } else {
+                        cur.accountAssetGroupOverrides
+                    }
+                    cur.copy(
+                        assetGroupTitleOverrides = normalizeAssetGroupTitleOverrides(nextTitles),
+                        accountAssetGroupOverrides = nextOverrides
+                    )
+                }
+            }
+            val displayName = if (trimmed.isEmpty()) defaultTitle else trimmed
+            showMessage("已更新分组「$displayName」")
+            onDone()
+        }
+    }
+
+    fun deleteCustomAssetGroup(groupId: String, onDone: () -> Unit = {}) {
+        val key = groupId.trim()
+        if (key.isEmpty()) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                settingsStore.update { cur ->
+                    val nextGroups = cur.customAssetGroups.filterNot { it.id == key }
+                    val nextOrder = cur.assetGroupOrder.filterNot { it == key }
+                    val nextCollapsed = cur.collapsedAssetGroups - key
+                    val nextOverrides = cur.accountAssetGroupOverrides.filterValues { it != key }
+                    cur.copy(
+                        customAssetGroups = nextGroups,
+                        assetGroupOrder = nextOrder,
+                        collapsedAssetGroups = nextCollapsed,
+                        accountAssetGroupOverrides = nextOverrides
+                    )
+                }
+            }
+            showMessage("已删除分组，组内账户已自动归回默认分组")
             onDone()
         }
     }
@@ -1429,6 +1598,18 @@ class KairoMainViewModel(
                 ledgerService.deleteAccount(accountId, migrateToAccountId)
             }
             res.onSuccess {
+                withContext(Dispatchers.IO) {
+                    settingsStore.update { cur ->
+                        if (accountId in cur.accountAssetGroupOverrides || accountId in cur.hiddenAssetAccountIds) {
+                            cur.copy(
+                                accountAssetGroupOverrides = cur.accountAssetGroupOverrides - accountId,
+                                hiddenAssetAccountIds = cur.hiddenAssetAccountIds - accountId
+                            )
+                        } else {
+                            cur
+                        }
+                    }
+                }
                 showMessage(if (migrateToAccountId != null) "已迁移账单并删除账户" else "账户已删除")
                 onDone()
             }.onFailure { err ->

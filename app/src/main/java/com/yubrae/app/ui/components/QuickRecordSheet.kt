@@ -1,6 +1,8 @@
 package com.yubrae.app.ui.components
 
+import android.content.Context
 import android.net.Uri
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -85,6 +87,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -103,6 +106,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -1054,6 +1059,22 @@ fun QuickRecordSheet(
     }
 
     val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val hostView = LocalView.current
+    val clearImeFocusAndHide: () -> Unit = {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        runCatching {
+            hostView.clearFocus()
+            val imm = hostView.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.hideSoftInputFromWindow(hostView.windowToken, 0)
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            clearImeFocusAndHide()
+        }
+    }
     val isSystemImeVisible = rememberIsSystemImeVisible()
     var hasSeenImeSinceFocus by remember { mutableStateOf(false) }
     LaunchedEffect(isSystemImeVisible) {
@@ -1062,12 +1083,12 @@ fun QuickRecordSheet(
         } else if (hasSeenImeSinceFocus) {
             hasSeenImeSinceFocus = false
             imeInputFocused = false
-            focusManager.clearFocus()
+            clearImeFocusAndHide()
         }
     }
     LaunchedEffect(imeInputFocused, clearFocusNonce) {
         if (!imeInputFocused) {
-            focusManager.clearFocus()
+            clearImeFocusAndHide()
         }
     }
     val showKeypad = shouldShowQuickRecordKeypad(

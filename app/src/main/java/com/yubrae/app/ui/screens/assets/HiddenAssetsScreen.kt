@@ -22,12 +22,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
-import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Handshake
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -62,7 +59,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yubrae.app.core.model.CurrencyCatalog
 import com.yubrae.app.core.model.MoneyAmount
 import com.yubrae.app.data.db.AccountEntity
-import com.yubrae.app.data.db.AccountGroup
 import com.yubrae.app.data.prefs.AssetHiddenModule
 import com.yubrae.app.ui.components.CartoonAccountIcon
 import com.yubrae.app.ui.components.CompactHairlineDivider
@@ -77,73 +73,6 @@ import com.yubrae.app.ui.theme.liquidGlassSurface
 import com.yubrae.app.ui.theme.liquidGlassTopAppBarColors
 import com.yubrae.app.ui.theme.tabular
 import com.yubrae.app.ui.viewmodel.KairoMainViewModel
-
-internal data class AssetSectionSpec(
-    val id: String,
-    val title: String,
-    val groupCodes: Set<String>,
-    val defaultGroupType: String,
-    val icon: ImageVector,
-    val accentColorHex: Long
-)
-
-internal val YimuAssetSections: List<AssetSectionSpec> = listOf(
-    AssetSectionSpec(
-        id = "cash_funds",
-        title = "资金账户",
-        groupCodes = setOf(AccountGroup.WALLET, AccountGroup.DEBIT, AccountGroup.FOREIGN),
-        defaultGroupType = AccountGroup.WALLET,
-        icon = Icons.Rounded.AccountBalanceWallet,
-        accentColorHex = 0xFF2AA876L
-    ),
-    AssetSectionSpec(
-        id = "credit_accounts",
-        title = "信用账户",
-        groupCodes = setOf(AccountGroup.CREDIT),
-        defaultGroupType = AccountGroup.CREDIT,
-        icon = Icons.Rounded.CreditCard,
-        accentColorHex = 0xFFE05252L
-    ),
-    AssetSectionSpec(
-        id = "invest_accounts",
-        title = "理财账户",
-        groupCodes = setOf(AccountGroup.INVEST),
-        defaultGroupType = AccountGroup.INVEST,
-        icon = Icons.AutoMirrored.Rounded.TrendingUp,
-        accentColorHex = 0xFF3B82F6L
-    ),
-    AssetSectionSpec(
-        id = "debt_accounts",
-        title = "借贷往来",
-        groupCodes = setOf(AccountGroup.DEBT),
-        defaultGroupType = AccountGroup.DEBT,
-        icon = Icons.Rounded.Handshake,
-        accentColorHex = 0xFFE89B2DL
-    )
-)
-
-internal fun resolveOrderedAssetSections(savedOrder: List<String>): List<AssetSectionSpec> {
-    if (savedOrder.isEmpty()) return YimuAssetSections
-    val byId = YimuAssetSections.associateBy { it.id }
-    val seen = LinkedHashSet<String>(YimuAssetSections.size)
-    val ordered = ArrayList<AssetSectionSpec>(YimuAssetSections.size)
-    savedOrder.forEach { rawId ->
-        val id = rawId.trim()
-        val spec = byId[id]
-        if (spec != null && seen.add(id)) {
-            ordered.add(spec)
-        }
-    }
-    YimuAssetSections.forEach { spec ->
-        if (seen.add(spec.id)) {
-            ordered.add(spec)
-        }
-    }
-    return ordered
-}
-
-internal fun findAssetSectionForGroup(groupType: String): AssetSectionSpec =
-    YimuAssetSections.firstOrNull { groupType in it.groupCodes } ?: YimuAssetSections.first()
 
 /**
  * 资产隐藏页（复刻一木记账「资产隐藏」体验）：
@@ -169,14 +98,29 @@ fun HiddenAssetsScreen(
     val topAppBarScrollBehavior = if (isGlass) pinnedScrollBehavior else null
     var collapsedSections by remember { mutableStateOf<Set<String>>(emptySet()) }
 
-    val orderedSections = remember(settings.assetGroupOrder) {
-        resolveOrderedAssetSections(settings.assetGroupOrder)
+    val orderedSections = remember(
+        settings.assetGroupOrder,
+        settings.customAssetGroups,
+        settings.assetGroupTitleOverrides
+    ) {
+        resolveOrderedAssetSections(
+            savedOrder = settings.assetGroupOrder,
+            customGroups = settings.customAssetGroups,
+            titleOverrides = settings.assetGroupTitleOverrides
+        )
     }
     val displayDigits = remember(uiState.displayCurrency) {
         CurrencyCatalog.find(uiState.displayCurrency).minorDigits
     }
     val activeAccounts = remember(allAccounts) {
         allAccounts.filter { !it.archived }.sortedWith(compareBy({ it.sortOrder }, { it.id }))
+    }
+    val accountsBySection = remember(activeAccounts, orderedSections, settings.accountAssetGroupOverrides) {
+        partitionAccountsBySection(
+            accounts = activeAccounts,
+            sections = orderedSections,
+            accountGroupOverrides = settings.accountAssetGroupOverrides
+        )
     }
     val hasAnyHidden = uiState.hiddenAccountIds.isNotEmpty() || uiState.hiddenModules.isNotEmpty()
 
@@ -349,7 +293,7 @@ fun HiddenAssetsScreen(
                 }
             } else {
                 orderedSections.forEach { section ->
-                    val sectionAccounts = activeAccounts.filter { it.groupType in section.groupCodes }
+                    val sectionAccounts = accountsBySection[section.id].orEmpty()
                     if (sectionAccounts.isNotEmpty()) {
                         item(key = "hidden_sec_${section.id}") {
                             val collapsed = section.id in collapsedSections

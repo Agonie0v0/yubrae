@@ -14,6 +14,67 @@ import com.yubrae.app.core.model.CurrencyCatalog
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+private val settingsPrefsJson = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+}
+
+@Serializable
+data class CustomAssetGroup(
+    val id: String,
+    val name: String,
+    val icon: String = "folder",
+    val colorHex: Long = 0xFF2AA876L
+)
+
+internal fun normalizeCustomAssetGroups(groups: List<CustomAssetGroup>): List<CustomAssetGroup> {
+    if (groups.isEmpty()) return emptyList()
+    val seen = LinkedHashSet<String>(groups.size)
+    val result = ArrayList<CustomAssetGroup>(groups.size)
+    groups.forEach { raw ->
+        val id = raw.id.trim()
+        val name = raw.name.trim()
+        if (id.isNotEmpty() && name.isNotEmpty() && seen.add(id)) {
+            result.add(
+                raw.copy(
+                    id = id,
+                    name = name,
+                    icon = raw.icon.trim().ifEmpty { "folder" }
+                )
+            )
+        }
+    }
+    return result
+}
+
+internal fun normalizeAssetGroupTitleOverrides(overrides: Map<String, String>): Map<String, String> {
+    if (overrides.isEmpty()) return emptyMap()
+    val result = LinkedHashMap<String, String>(overrides.size)
+    overrides.forEach { (k, v) ->
+        val key = k.trim()
+        val value = v.trim()
+        if (key.isNotEmpty() && value.isNotEmpty()) {
+            result[key] = value
+        }
+    }
+    return result
+}
+
+internal fun normalizeAccountAssetGroupOverrides(overrides: Map<Long, String>): Map<Long, String> {
+    if (overrides.isEmpty()) return emptyMap()
+    val result = LinkedHashMap<Long, String>(overrides.size)
+    overrides.forEach { (accountId, sectionId) ->
+        val trimmed = sectionId.trim()
+        if (accountId > 0L && trimmed.isNotEmpty()) {
+            result[accountId] = trimmed
+        }
+    }
+    return result
+}
 
 private val Context.kairoDataStore: DataStore<Preferences> by preferencesDataStore(name = "kairo_settings")
 
@@ -105,6 +166,9 @@ data class AppSettings(
     val initialAccountsSeeded: Boolean = false,
     val assetGroupOrder: List<String> = emptyList(),
     val collapsedAssetGroups: Set<String> = emptySet(),
+    val customAssetGroups: List<CustomAssetGroup> = emptyList(),
+    val assetGroupTitleOverrides: Map<String, String> = emptyMap(),
+    val accountAssetGroupOverrides: Map<Long, String> = emptyMap(),
     val accessibilityDiagnosticCaptureEnabled: Boolean = false,
     val liquidGlassTransparency: Int = 50,
     val dismissedPresetCategories: Set<String> = emptySet(),
@@ -165,6 +229,9 @@ class SettingsStore internal constructor(
         val INITIAL_ACCOUNTS_SEEDED = booleanPreferencesKey("initial_accounts_seeded")
         val ASSET_GROUP_ORDER = stringPreferencesKey("asset_group_order")
         val COLLAPSED_ASSET_GROUPS = stringPreferencesKey("collapsed_asset_groups")
+        val CUSTOM_ASSET_GROUPS = stringPreferencesKey("custom_asset_groups")
+        val ASSET_GROUP_TITLE_OVERRIDES = stringPreferencesKey("asset_group_title_overrides")
+        val ACCOUNT_ASSET_GROUP_OVERRIDES = stringPreferencesKey("account_asset_group_overrides")
         val ACCESSIBILITY_DIAGNOSTIC_CAPTURE = booleanPreferencesKey("accessibility_diagnostic_capture")
         val LIQUID_GLASS_TRANSPARENCY = intPreferencesKey("liquid_glass_transparency")
         val DISMISSED_PRESET_CATEGORIES = stringSetPreferencesKey("dismissed_preset_categories")
@@ -198,6 +265,33 @@ class SettingsStore internal constructor(
             ?.filter { it.isNotEmpty() }
             ?.toSet()
             ?: emptySet()
+        val customAssetGroups = prefs[Keys.CUSTOM_ASSET_GROUPS]
+            ?.takeIf { it.isNotBlank() }
+            ?.let { raw ->
+                runCatching {
+                    normalizeCustomAssetGroups(settingsPrefsJson.decodeFromString<List<CustomAssetGroup>>(raw))
+                }.getOrDefault(emptyList())
+            }
+            ?: emptyList()
+        val assetGroupTitleOverrides = prefs[Keys.ASSET_GROUP_TITLE_OVERRIDES]
+            ?.takeIf { it.isNotBlank() }
+            ?.let { raw ->
+                runCatching {
+                    normalizeAssetGroupTitleOverrides(settingsPrefsJson.decodeFromString<Map<String, String>>(raw))
+                }.getOrDefault(emptyMap())
+            }
+            ?: emptyMap()
+        val accountAssetGroupOverrides = prefs[Keys.ACCOUNT_ASSET_GROUP_OVERRIDES]
+            ?.takeIf { it.isNotBlank() }
+            ?.let { raw ->
+                runCatching {
+                    val decoded = settingsPrefsJson.decodeFromString<Map<String, String>>(raw)
+                    normalizeAccountAssetGroupOverrides(
+                        decoded.mapNotNull { (k, v) -> k.toLongOrNull()?.let { it to v } }.toMap()
+                    )
+                }.getOrDefault(emptyMap())
+            }
+            ?: emptyMap()
         val dismissedPresetCategories = prefs[Keys.DISMISSED_PRESET_CATEGORIES]
             ?.map { it.trim() }
             ?.filter { it.isNotEmpty() }
@@ -258,6 +352,9 @@ class SettingsStore internal constructor(
             initialAccountsSeeded = prefs[Keys.INITIAL_ACCOUNTS_SEEDED] ?: false,
             assetGroupOrder = assetGroupOrder,
             collapsedAssetGroups = collapsedAssetGroups,
+            customAssetGroups = customAssetGroups,
+            assetGroupTitleOverrides = assetGroupTitleOverrides,
+            accountAssetGroupOverrides = accountAssetGroupOverrides,
             accessibilityDiagnosticCaptureEnabled = prefs[Keys.ACCESSIBILITY_DIAGNOSTIC_CAPTURE] ?: false,
             liquidGlassTransparency = (prefs[Keys.LIQUID_GLASS_TRANSPARENCY] ?: 50).coerceIn(0, 100),
             dismissedPresetCategories = dismissedPresetCategories,
@@ -330,6 +427,26 @@ class SettingsStore internal constructor(
                 .filter { it.isNotEmpty() }
                 .sorted()
                 .joinToString(",")
+            val normalizedCustomGroups = normalizeCustomAssetGroups(settings.customAssetGroups)
+            prefs[Keys.CUSTOM_ASSET_GROUPS] = if (normalizedCustomGroups.isEmpty()) {
+                ""
+            } else {
+                settingsPrefsJson.encodeToString(normalizedCustomGroups)
+            }
+            val normalizedTitleOverrides = normalizeAssetGroupTitleOverrides(settings.assetGroupTitleOverrides)
+            prefs[Keys.ASSET_GROUP_TITLE_OVERRIDES] = if (normalizedTitleOverrides.isEmpty()) {
+                ""
+            } else {
+                settingsPrefsJson.encodeToString(normalizedTitleOverrides)
+            }
+            val normalizedAccountOverrides = normalizeAccountAssetGroupOverrides(settings.accountAssetGroupOverrides)
+            prefs[Keys.ACCOUNT_ASSET_GROUP_OVERRIDES] = if (normalizedAccountOverrides.isEmpty()) {
+                ""
+            } else {
+                settingsPrefsJson.encodeToString(
+                    normalizedAccountOverrides.entries.associate { (k, v) -> k.toString() to v }
+                )
+            }
             prefs[Keys.ACCESSIBILITY_DIAGNOSTIC_CAPTURE] = settings.accessibilityDiagnosticCaptureEnabled
             prefs[Keys.LIQUID_GLASS_TRANSPARENCY] = settings.liquidGlassTransparency.coerceIn(0, 100)
             prefs[Keys.DISMISSED_PRESET_CATEGORIES] = settings.dismissedPresetCategories

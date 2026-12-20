@@ -1,12 +1,16 @@
 package com.yubrae.app
 
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.fragment.app.FragmentActivity
 import com.yubrae.app.core.contract.IntentConstants
 import com.yubrae.app.ui.navigation.KairoAppRoot
@@ -44,10 +48,32 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    override fun onPause() {
+        clearFocusAndHideIme()
+        super.onPause()
+    }
+
+    override fun onStop() {
+        clearFocusAndHideIme()
+        super.onStop()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         parseLaunchIntent(intent)
+    }
+
+    private fun clearFocusAndHideIme() {
+        runCatching {
+            val decorView = window?.decorView ?: return
+            currentFocus?.clearFocus()
+            decorView.clearFocus()
+            WindowCompat.getInsetsController(window, decorView)
+                .hide(WindowInsetsCompat.Type.ime())
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.hideSoftInputFromWindow(decorView.windowToken, 0)
+        }
     }
 
     private fun parseLaunchIntent(intent: Intent?) {

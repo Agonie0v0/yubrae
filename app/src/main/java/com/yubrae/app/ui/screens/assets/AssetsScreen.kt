@@ -42,10 +42,13 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DragHandle
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MoreVert
@@ -60,6 +63,7 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -119,7 +123,9 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -134,8 +140,10 @@ import com.yubrae.app.core.model.MoneyAmount
 import com.yubrae.app.data.db.AccountEntity
 import com.yubrae.app.data.db.AccountGroup
 import com.yubrae.app.data.prefs.AssetHiddenModule
+import com.yubrae.app.data.prefs.CustomAssetGroup
 import com.yubrae.app.ui.components.CartoonAccountIcon
 import com.yubrae.app.ui.components.CompactHairlineDivider
+import com.yubrae.app.ui.components.ConfirmActionDialog
 import com.yubrae.app.ui.components.CurrencyPickerDialog
 import com.yubrae.app.ui.components.EmptyStateCard
 import com.yubrae.app.ui.components.GroupedIconPicker
@@ -207,22 +215,39 @@ fun AssetsScreen(
     var showNetWorthMoreMenu by remember { mutableStateOf(false) }
     var showMoreDisplayCurrencies by remember { mutableStateOf(false) }
     var showReorderDialog by remember { mutableStateOf(false) }
+    var showGroupManageDialog by remember { mutableStateOf(false) }
+    var creatingCustomGroup by remember { mutableStateOf(false) }
+    var editingSectionSpec by remember { mutableStateOf<AssetSectionSpec?>(null) }
+    var deleteCustomGroupTarget by remember { mutableStateOf<AssetSectionSpec?>(null) }
     var searchExpanded by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var archivedSectionExpanded by remember { mutableStateOf(false) }
 
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val searchFocusRequester = remember { FocusRequester() }
     LaunchedEffect(searchExpanded) {
         if (searchExpanded) {
             runCatching { searchFocusRequester.requestFocus() }
+        } else {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
         }
     }
 
-    // 主列表分组与账户长按直接拖拽状态
-    val orderedSections = remember(settings.assetGroupOrder) {
-        resolveOrderedAssetSections(settings.assetGroupOrder)
+    // 主列表分组与账户长按直接拖拽状态（包含系统分组与自定义分组）
+    val orderedSections = remember(
+        settings.assetGroupOrder,
+        settings.customAssetGroups,
+        settings.assetGroupTitleOverrides
+    ) {
+        resolveOrderedAssetSections(
+            savedOrder = settings.assetGroupOrder,
+            customGroups = settings.customAssetGroups,
+            titleOverrides = settings.assetGroupTitleOverrides
+        )
     }
-    val sectionById = remember { YimuAssetSections.associateBy { it.id } }
+    val sectionById = remember(orderedSections) { orderedSections.associateBy { it.id } }
     var draggingSectionId by remember { mutableStateOf<String?>(null) }
     var sectionDragOffsetY by remember { mutableFloatStateOf(0f) }
     var sectionDragStartOrder by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -334,18 +359,42 @@ fun AssetsScreen(
     val normalizedQuery = searchQuery.trim().lowercase(Locale.ROOT)
     val isSearchFiltering = normalizedQuery.isNotEmpty()
 
-    val filteredActiveAccounts = remember(visibleActiveAccounts, normalizedQuery) {
+    val filteredActiveAccounts = remember(
+        visibleActiveAccounts,
+        normalizedQuery,
+        orderedSections,
+        settings.accountAssetGroupOverrides
+    ) {
         if (normalizedQuery.isEmpty()) {
             visibleActiveAccounts
         } else {
-            visibleActiveAccounts.filter { matchesAccountSearchQuery(it, normalizedQuery) }
+            visibleActiveAccounts.filter { acc ->
+                val resolvedTitle = resolveSectionForAccount(
+                    account = acc,
+                    sections = orderedSections,
+                    accountGroupOverrides = settings.accountAssetGroupOverrides
+                ).title
+                matchesAccountSearchQuery(acc, normalizedQuery, resolvedTitle)
+            }
         }
     }
-    val filteredArchivedAccounts = remember(archivedAccountsSorted, normalizedQuery) {
+    val filteredArchivedAccounts = remember(
+        archivedAccountsSorted,
+        normalizedQuery,
+        orderedSections,
+        settings.accountAssetGroupOverrides
+    ) {
         if (normalizedQuery.isEmpty()) {
             archivedAccountsSorted
         } else {
-            archivedAccountsSorted.filter { matchesAccountSearchQuery(it, normalizedQuery) }
+            archivedAccountsSorted.filter { acc ->
+                val resolvedTitle = resolveSectionForAccount(
+                    account = acc,
+                    sections = orderedSections,
+                    accountGroupOverrides = settings.accountAssetGroupOverrides
+                ).title
+                matchesAccountSearchQuery(acc, normalizedQuery, resolvedTitle)
+            }
         }
     }
     val totalSearchMatchCount = filteredActiveAccounts.size + filteredArchivedAccounts.size
@@ -410,11 +459,42 @@ fun AssetsScreen(
     }
 
     val currentSectionOrderSnapshot = localSectionIds.toList()
-    val displayedSections = remember(currentSectionOrderSnapshot, filteredActiveAccounts) {
+    val filteredAccountsBySection = remember(
+        filteredActiveAccounts,
+        orderedSections,
+        settings.accountAssetGroupOverrides
+    ) {
+        partitionAccountsBySection(
+            accounts = filteredActiveAccounts,
+            sections = orderedSections,
+            accountGroupOverrides = settings.accountAssetGroupOverrides
+        )
+    }
+    val activeAccountsBySection = remember(
+        activeAccountsSorted,
+        orderedSections,
+        settings.accountAssetGroupOverrides
+    ) {
+        partitionAccountsBySection(
+            accounts = activeAccountsSorted,
+            sections = orderedSections,
+            accountGroupOverrides = settings.accountAssetGroupOverrides
+        )
+    }
+    val displayedSections = remember(
+        currentSectionOrderSnapshot,
+        sectionById,
+        filteredAccountsBySection,
+        isSearchFiltering
+    ) {
         currentSectionOrderSnapshot.mapNotNull { id ->
             val section = sectionById[id] ?: return@mapNotNull null
-            val list = filteredActiveAccounts.filter { it.groupType in section.groupCodes }
-            if (list.isNotEmpty()) section to list else null
+            val list = filteredAccountsBySection[id].orEmpty()
+            if (list.isNotEmpty() || (!isSearchFiltering && section.isCustom)) {
+                section to list
+            } else {
+                null
+            }
         }
     }
     val nonEmptySectionIds = remember(displayedSections) {
@@ -427,7 +507,16 @@ fun AssetsScreen(
         changedSectionId: String,
         newVisibleIdsInSection: List<Long>
     ): List<Long> {
-        val orderedSpecs = resolveOrderedAssetSections(localSectionIds)
+        val orderedSpecs = resolveOrderedAssetSections(
+            savedOrder = localSectionIds,
+            customGroups = settings.customAssetGroups,
+            titleOverrides = settings.assetGroupTitleOverrides
+        )
+        val bySection = partitionAccountsBySection(
+            accounts = activeAccountsSorted,
+            sections = orderedSpecs,
+            accountGroupOverrides = settings.accountAssetGroupOverrides
+        )
         val result = ArrayList<Long>(activeAccountsSorted.size + archivedAccountsSorted.size)
         val seen = HashSet<Long>()
         orderedSpecs.forEach { spec ->
@@ -435,14 +524,14 @@ fun AssetsScreen(
                 newVisibleIdsInSection.forEach { id ->
                     if (seen.add(id)) result.add(id)
                 }
-                activeAccountsSorted.forEach { acc ->
-                    if (acc.groupType in spec.groupCodes && seen.add(acc.id)) {
+                bySection[spec.id].orEmpty().forEach { acc ->
+                    if (seen.add(acc.id)) {
                         result.add(acc.id)
                     }
                 }
             } else {
-                activeAccountsSorted.forEach { acc ->
-                    if (acc.groupType in spec.groupCodes && seen.add(acc.id)) {
+                bySection[spec.id].orEmpty().forEach { acc ->
+                    if (seen.add(acc.id)) {
                         result.add(acc.id)
                     }
                 }
@@ -568,7 +657,7 @@ fun AssetsScreen(
             userScrollEnabled = !isDraggingAny,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
-                bottom = contentPadding.calculateBottomPadding() + if (isGlass) 90.dp else 84.dp
+                bottom = contentPadding.calculateBottomPadding() + if (isGlass) 36.dp else 28.dp
             ),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -672,6 +761,10 @@ fun AssetsScreen(
                                 } else {
                                     searchExpanded = true
                                 }
+                            },
+                            onOpenGroupManage = {
+                                showNetWorthMoreMenu = false
+                                showGroupManageDialog = true
                             },
                             onOpenReorder = {
                                 showNetWorthMoreMenu = false
@@ -824,7 +917,7 @@ fun AssetsScreen(
                         modifier = Modifier.padding(horizontal = 12.dp)
                     )
                 }
-            } else if (!isSearchFiltering && visibleActiveAccounts.isEmpty()) {
+            } else if (!isSearchFiltering && visibleActiveAccounts.isEmpty() && displayedSections.isEmpty()) {
                 item(key = "empty_accounts", contentType = "empty_state") {
                     if (activeAccountsSorted.isNotEmpty()) {
                         EmptyStateCard(
@@ -882,7 +975,7 @@ fun AssetsScreen(
                                 canDragSection = canDragSections,
                                 isDraggingSection = isDraggingThisSection,
                                 onToggleCollapse = { viewModel.toggleAssetGroupCollapsed(section.id) },
-                                onQuickAddAccount = { createInitialGroup = section.defaultGroupType },
+                                onEditSection = { editingSectionSpec = section },
                                 onClickAccount = { acc ->
                                     if (hasDetailCallback) {
                                         onOpenAccountDetail(acc)
@@ -960,52 +1053,109 @@ fun AssetsScreen(
             }
         }
 
-        // 右下角柔和圆形 + 新建账户悬浮按钮（底栏上方）
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 16.dp, bottom = contentPadding.calculateBottomPadding() + 14.dp)
-                .size(50.dp)
-                .liquidGlassPress(maxScale = 1.06f)
-                .shadow(
-                    elevation = if (isGlass) 8.dp else 5.dp,
-                    shape = CircleShape,
-                    ambientColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
-                    spotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
-                )
-                .clip(CircleShape)
-                .then(
-                    if (isGlass) {
-                        Modifier.liquidGlassSurface(
-                            shape = CircleShape,
-                            elevated = true,
-                            borderWidth = 1.dp
-                        )
-                    } else {
-                        Modifier.background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                    }
-                )
-                .clickable { createInitialGroup = AccountGroup.WALLET },
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Add,
-                contentDescription = "新建账户",
-                tint = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.size(24.dp)
-            )
-        }
-
         TopStatusBarScrim(
             visible = showStatusBarScrim,
             modifier = Modifier.align(Alignment.TopCenter)
         )
     }
 
+    // 资产分组管理弹窗（新建 / 重命名 / 编辑成员 / 删除自定义分组）
+    if (showGroupManageDialog) {
+        AssetGroupManageDialog(
+            sections = orderedSections,
+            accountsBySection = activeAccountsBySection,
+            onCreateGroup = { creatingCustomGroup = true },
+            onEditSection = { section -> editingSectionSpec = section },
+            onDeleteCustomSection = { section -> deleteCustomGroupTarget = section },
+            onDismiss = { showGroupManageDialog = false }
+        )
+    }
+
+    // 新建自定义分组弹窗
+    if (creatingCustomGroup) {
+        AssetGroupEditorDialog(
+            existing = null,
+            activeAccounts = activeAccountsSorted,
+            initialMemberIds = emptySet(),
+            onSaveCustom = { name, iconKey, colorHex, memberIds ->
+                viewModel.saveCustomAssetGroup(
+                    id = null,
+                    name = name,
+                    icon = iconKey,
+                    colorHex = colorHex,
+                    memberAccountIds = memberIds
+                ) {
+                    creatingCustomGroup = false
+                }
+            },
+            onSaveBuiltin = { _, _ -> creatingCustomGroup = false },
+            onDismiss = { creatingCustomGroup = false }
+        )
+    }
+
+    // 编辑系统分组或自定义分组弹窗
+    editingSectionSpec?.let { targetSection ->
+        val initialMembers = remember(targetSection.id, activeAccountsBySection) {
+            activeAccountsBySection[targetSection.id].orEmpty().mapTo(HashSet()) { it.id }
+        }
+        AssetGroupEditorDialog(
+            existing = targetSection,
+            activeAccounts = activeAccountsSorted,
+            initialMemberIds = initialMembers,
+            onSaveCustom = { name, iconKey, colorHex, memberIds ->
+                viewModel.saveCustomAssetGroup(
+                    id = targetSection.id,
+                    name = name,
+                    icon = iconKey,
+                    colorHex = colorHex,
+                    memberAccountIds = memberIds
+                ) {
+                    editingSectionSpec = null
+                }
+            },
+            onSaveBuiltin = { newTitle, memberIds ->
+                viewModel.renameBuiltinAssetGroup(
+                    sectionId = targetSection.id,
+                    newTitle = newTitle,
+                    defaultTitle = targetSection.defaultTitle,
+                    memberAccountIds = memberIds,
+                    accounts = activeAccountsSorted,
+                    defaultSectionIdResolver = { acc -> findAssetSectionForGroup(acc.groupType).id }
+                ) {
+                    editingSectionSpec = null
+                }
+            },
+            onDismiss = { editingSectionSpec = null }
+        )
+    }
+
+    // 删除自定义分组确认弹窗（安全回退，绝不删除账户或账单）
+    deleteCustomGroupTarget?.let { targetSection ->
+        val memberCount = activeAccountsBySection[targetSection.id].orEmpty().size
+        val message = if (memberCount > 0) {
+            "删除自定义分组「${targetSection.title}」后，组内 $memberCount 个账户会自动归回各自默认分组，不会删除账户或交易记录。"
+        } else {
+            "确定删除自定义分组「${targetSection.title}」吗？"
+        }
+        ConfirmActionDialog(
+            title = "删除自定义分组",
+            message = message,
+            confirmText = "确认删除",
+            isDestructive = true,
+            onConfirm = {
+                viewModel.deleteCustomAssetGroup(targetSection.id) {
+                    deleteCustomGroupTarget = null
+                }
+            },
+            onDismiss = { deleteCustomGroupTarget = null }
+        )
+    }
+
     // 资产排序管理弹窗（大跨度批量调序兜底：组内账户拖拽排序 + 分组顺序拖拽排序）
     if (showReorderDialog) {
         AssetReorderDialog(
-            initialGroupOrder = settings.assetGroupOrder,
+            orderedSections = orderedSections,
+            accountGroupOverrides = settings.accountAssetGroupOverrides,
             activeAccounts = activeAccountsSorted,
             archivedAccounts = archivedAccountsSorted,
             privacyMasked = privacyMasked,
@@ -1026,11 +1176,31 @@ fun AssetsScreen(
     // 新建或编辑账户对话框
     if (createInitialGroup != null || editingAccount != null) {
         val currentEditing = editingAccount
+        val validSectionIds = remember(orderedSections) { orderedSections.mapTo(HashSet()) { it.id } }
+        val initialOverride = currentEditing?.id?.let { accId ->
+            settings.accountAssetGroupOverrides[accId]?.takeIf { it in validSectionIds }
+        }
         AccountEditorDialog(
             existing = currentEditing,
             pinnedCurrencies = settings.pinnedCurrencies,
-            onSave = { account ->
-                viewModel.saveAccount(account) {
+            assetSections = orderedSections,
+            initialAssetGroupOverride = initialOverride,
+            onQuickCreateAssetGroup = { name, iconKey, colorHex, onCreated ->
+                viewModel.saveCustomAssetGroup(
+                    id = null,
+                    name = name,
+                    icon = iconKey,
+                    colorHex = colorHex,
+                    memberAccountIds = null,
+                    onDone = onCreated
+                )
+            },
+            onSave = { account, groupOverride ->
+                viewModel.saveAccount(
+                    account = account,
+                    assetGroupOverride = groupOverride,
+                    updateAssetGroupOverride = true
+                ) {
                     createInitialGroup = null
                     editingAccount = null
                 }
@@ -1074,17 +1244,22 @@ fun AssetsScreen(
     }
 }
 
-private fun matchesAccountSearchQuery(account: AccountEntity, queryLower: String): Boolean {
+private fun matchesAccountSearchQuery(
+    account: AccountEntity,
+    queryLower: String,
+    resolvedSectionTitle: String = findAssetSectionForGroup(account.groupType).title
+): Boolean {
     if (queryLower.isEmpty()) return true
     val currencyInfo = CurrencyCatalog.find(account.currencyCode)
-    val sectionTitle = findAssetSectionForGroup(account.groupType).title
+    val defaultSectionTitle = findAssetSectionForGroup(account.groupType).title
     val groupLabel = AccountGroup.labelZh(account.groupType)
     return account.name.lowercase(Locale.ROOT).contains(queryLower) ||
         account.note.lowercase(Locale.ROOT).contains(queryLower) ||
         account.currencyCode.lowercase(Locale.ROOT).contains(queryLower) ||
         currencyInfo.nameZh.lowercase(Locale.ROOT).contains(queryLower) ||
         groupLabel.lowercase(Locale.ROOT).contains(queryLower) ||
-        sectionTitle.lowercase(Locale.ROOT).contains(queryLower)
+        defaultSectionTitle.lowercase(Locale.ROOT).contains(queryLower) ||
+        resolvedSectionTitle.lowercase(Locale.ROOT).contains(queryLower)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1109,6 +1284,7 @@ private fun YimuNetWorthCard(
     onOpenMoreCurrencies: () -> Unit,
     onTogglePrivacy: () -> Unit,
     onToggleSearch: () -> Unit,
+    onOpenGroupManage: () -> Unit,
     onOpenReorder: () -> Unit,
     onOpenHiddenAssets: () -> Unit,
     onOpenQuickTransfer: () -> Unit,
@@ -1347,6 +1523,10 @@ private fun YimuNetWorthCard(
                             containerColor = assetGlassDropdownContainerColor(),
                             border = assetGlassDropdownBorder()
                         ) {
+                            DropdownMenuItem(
+                                text = { Text("分组管理") },
+                                onClick = onOpenGroupManage
+                            )
                             DropdownMenuItem(
                                 text = { Text("批量排序管理") },
                                 onClick = onOpenReorder
@@ -1834,7 +2014,7 @@ private fun YimuAccountSectionCard(
     canDragSection: Boolean,
     isDraggingSection: Boolean,
     onToggleCollapse: () -> Unit,
-    onQuickAddAccount: () -> Unit,
+    onEditSection: () -> Unit,
     onClickAccount: (AccountEntity) -> Unit,
     onSectionDragStart: () -> Unit,
     onSectionDragDelta: (Float) -> Unit,
@@ -2003,28 +2183,6 @@ private fun YimuAccountSectionCard(
                         maxLines = 1,
                         softWrap = false
                     )
-                    Box(
-                        modifier = Modifier
-                            .size(24.dp)
-                            .liquidGlassPress(maxScale = 1.06f)
-                            .clip(CircleShape)
-                            .then(
-                                if (isGlass) {
-                                    Modifier.liquidGlassWithin(shape = CircleShape)
-                                } else {
-                                    Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f))
-                                }
-                            )
-                            .clickable(onClick = onQuickAddAccount),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = "在${section.title}新建账户",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(14.dp)
-                        )
-                    }
                     Icon(
                         imageVector = if (collapsed) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess,
                         contentDescription = if (collapsed) "展开分组" else "收起分组",
@@ -2036,6 +2194,38 @@ private fun YimuAccountSectionCard(
 
             AnimatedVisibility(visible = !collapsed) {
                 Column {
+                    if (localAccounts.isEmpty()) {
+                        CompactHairlineDivider(
+                            modifier = Modifier.padding(end = 14.dp),
+                            startIndent = 14.dp
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(onClick = onEditSection)
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "暂无账户，点击分配账户到此分组",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "管理",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
                     localAccounts.forEachIndexed { idx, acc ->
                         key(acc.id) {
                             val isDragging = draggingAccountId == acc.id
@@ -2693,7 +2883,8 @@ private fun ArchivedInlineActionChip(
  */
 @Composable
 private fun AssetReorderDialog(
-    initialGroupOrder: List<String>,
+    orderedSections: List<AssetSectionSpec>,
+    accountGroupOverrides: Map<Long, String>,
     activeAccounts: List<AccountEntity>,
     archivedAccounts: List<AccountEntity>,
     privacyMasked: Boolean,
@@ -2705,17 +2896,18 @@ private fun AssetReorderDialog(
     var isDraggingAny by remember { mutableStateOf(false) }
     val scrollState = rememberScrollState()
 
-    val groupList = remember(initialGroupOrder) {
-        resolveOrderedAssetSections(initialGroupOrder).toMutableStateList()
+    val groupList = remember(orderedSections) {
+        orderedSections.toMutableStateList()
     }
-    val accountsBySection = remember(activeAccounts) {
+    val accountsBySection = remember(activeAccounts, orderedSections, accountGroupOverrides) {
+        val partitioned = partitionAccountsBySection(
+            accounts = activeAccounts.sortedWith(compareBy({ it.sortOrder }, { it.id })),
+            sections = orderedSections,
+            accountGroupOverrides = accountGroupOverrides
+        )
         val map = LinkedHashMap<String, SnapshotStateList<AccountEntity>>()
-        YimuAssetSections.forEach { section ->
-            val list = activeAccounts
-                .filter { it.groupType in section.groupCodes }
-                .sortedWith(compareBy({ it.sortOrder }, { it.id }))
-                .toMutableStateList()
-            map[section.id] = list
+        orderedSections.forEach { section ->
+            map[section.id] = partitioned[section.id].orEmpty().toMutableStateList()
         }
         map
     }
@@ -3307,14 +3499,21 @@ internal fun formatCreditCountdown(
 internal fun AccountEditorDialog(
     existing: AccountEntity?,
     pinnedCurrencies: List<String>,
-    onSave: (AccountEntity) -> Unit,
+    onSave: (AccountEntity, String?) -> Unit,
     onDismiss: () -> Unit,
     initialGroupType: String = AccountGroup.WALLET,
+    assetSections: List<AssetSectionSpec> = YimuAssetSections,
+    initialAssetGroupOverride: String? = null,
+    onQuickCreateAssetGroup: ((name: String, icon: String, colorHex: Long, onCreated: (CustomAssetGroup) -> Unit) -> Unit)? = null,
     onQuickCalibrate: ((AccountEntity) -> Unit)? = null
 ) {
     var name by remember(existing?.id) { mutableStateOf(existing?.name ?: "") }
     var noteInput by remember(existing?.id) { mutableStateOf(existing?.note ?: "") }
     var groupType by remember(existing?.id, initialGroupType) { mutableStateOf(existing?.groupType ?: initialGroupType) }
+    var selectedSectionOverride by remember(existing?.id, initialAssetGroupOverride) {
+        mutableStateOf(initialAssetGroupOverride?.trim()?.takeIf { it.isNotEmpty() })
+    }
+    var showQuickCreateGroupDialog by remember { mutableStateOf(false) }
     var currencyCode by remember(existing?.id) { mutableStateOf(existing?.currencyCode ?: CurrencyCatalog.DEFAULT_BASE_CURRENCY) }
     var balanceInput by remember(existing?.id) {
         mutableStateOf(
@@ -3390,7 +3589,8 @@ internal fun AccountEditorDialog(
                             createdAt = existing?.createdAt ?: System.currentTimeMillis(),
                             updatedAt = System.currentTimeMillis(),
                             note = noteInput.trim()
-                        )
+                        ),
+                        selectedSectionOverride
                     )
                 },
                 shape = RoundedCornerShape(12.dp)
@@ -3441,7 +3641,7 @@ internal fun AccountEditorDialog(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            Text("分组", style = MaterialTheme.typography.labelMedium)
+            Text("账户类型", style = MaterialTheme.typography.labelMedium)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -3454,6 +3654,60 @@ internal fun AccountEditorDialog(
                         colors = assetGlassFilterChipColors(),
                         border = assetGlassFilterChipBorder(selectedGroup),
                         label = { Text(AccountGroup.labelZh(g), maxLines = 1, softWrap = false) }
+                    )
+                }
+            }
+
+            val defaultAutoSectionTitle = remember(groupType, assetSections) {
+                val defaultId = findAssetSectionForGroup(groupType).id
+                assetSections.firstOrNull { it.id == defaultId }?.title
+                    ?: findAssetSectionForGroup(groupType).title
+            }
+            Text("资产分组", style = MaterialTheme.typography.labelMedium)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val isAutoSelected = selectedSectionOverride == null
+                FilterChip(
+                    selected = isAutoSelected,
+                    onClick = { selectedSectionOverride = null },
+                    colors = assetGlassFilterChipColors(),
+                    border = assetGlassFilterChipBorder(isAutoSelected),
+                    label = { Text("自动（$defaultAutoSectionTitle）", maxLines = 1, softWrap = false) }
+                )
+                assetSections.forEach { section ->
+                    val isSelected = selectedSectionOverride == section.id
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = { selectedSectionOverride = section.id },
+                        colors = assetGlassFilterChipColors(),
+                        border = assetGlassFilterChipBorder(isSelected),
+                        leadingIcon = {
+                            Icon(
+                                imageVector = section.icon,
+                                contentDescription = null,
+                                tint = Color(section.accentColorHex),
+                                modifier = Modifier.size(15.dp)
+                            )
+                        },
+                        label = { Text(section.title, maxLines = 1, softWrap = false) }
+                    )
+                }
+                if (onQuickCreateAssetGroup != null) {
+                    FilterChip(
+                        selected = false,
+                        onClick = { showQuickCreateGroupDialog = true },
+                        colors = assetGlassFilterChipColors(),
+                        border = assetGlassFilterChipBorder(false),
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        },
+                        label = { Text("新建分组", maxLines = 1, softWrap = false) }
                     )
                 }
             }
@@ -3579,6 +3833,23 @@ internal fun AccountEditorDialog(
             pinnedCodes = pinnedCurrencies,
             onSelect = { currencyCode = it },
             onDismiss = { showMoreCurrencies = false }
+        )
+    }
+
+    if (showQuickCreateGroupDialog && onQuickCreateAssetGroup != null) {
+        AssetGroupEditorDialog(
+            existing = null,
+            activeAccounts = emptyList(),
+            initialMemberIds = emptySet(),
+            showAccountPicker = false,
+            onSaveCustom = { newName, newIcon, newColor, _ ->
+                onQuickCreateAssetGroup(newName, newIcon, newColor) { created ->
+                    selectedSectionOverride = created.id
+                    showQuickCreateGroupDialog = false
+                }
+            },
+            onSaveBuiltin = { _, _ -> showQuickCreateGroupDialog = false },
+            onDismiss = { showQuickCreateGroupDialog = false }
         )
     }
 }
@@ -4060,5 +4331,445 @@ internal fun assetGlassDropdownBorder(): BorderStroke? {
         BorderStroke(0.8.dp, glass.rimTopStart)
     } else {
         null
+    }
+}
+
+@Composable
+private fun AssetGroupManageDialog(
+    sections: List<AssetSectionSpec>,
+    accountsBySection: Map<String, List<AccountEntity>>,
+    onCreateGroup: () -> Unit,
+    onEditSection: (AssetSectionSpec) -> Unit,
+    onDeleteCustomSection: (AssetSectionSpec) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val isGlass = KairoTheme.semantic.isLiquidGlass
+    val rowShape = RoundedCornerShape(12.dp)
+
+    YubraeDialog(
+        onDismissRequest = onDismiss,
+        title = "资产分组管理",
+        subtitle = "支持新建自定义分组、重命名与分配组内账户",
+        icon = Icons.Rounded.Folder,
+        confirmButton = {
+            Button(
+                onClick = onCreateGroup,
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.CreateNewFolder,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("新建分组", maxLines = 1, softWrap = false)
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text("完成", maxLines = 1, softWrap = false)
+            }
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 420.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            sections.forEach { section ->
+                val count = accountsBySection[section.id].orEmpty().size
+                val accent = Color(section.accentColorHex)
+                Surface(
+                    shape = rowShape,
+                    color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    border = if (isGlass) {
+                        null
+                    } else {
+                        BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(rowShape)
+                        .then(
+                            if (isGlass) {
+                                Modifier.liquidGlassSurface(shape = rowShape)
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .clickable { onEditSection(section) }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(accent.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = section.icon,
+                                contentDescription = null,
+                                tint = accent,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = section.title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val kindTag = if (section.isCustom) {
+                                "自定义分组 · ${count}个账户"
+                            } else if (section.title != section.defaultTitle) {
+                                "系统分组（原：${section.defaultTitle}）· ${count}个账户"
+                            } else {
+                                "系统分组 · ${count}个账户"
+                            }
+                            Text(
+                                text = kindTag,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = { onEditSection(section) },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = "编辑${section.title}",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        if (section.isCustom) {
+                            IconButton(
+                                onClick = { onDeleteCustomSection(section) },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Delete,
+                                    contentDescription = "删除${section.title}",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AssetGroupEditorDialog(
+    existing: AssetSectionSpec?,
+    activeAccounts: List<AccountEntity>,
+    initialMemberIds: Set<Long>,
+    showAccountPicker: Boolean = true,
+    onSaveCustom: (name: String, iconKey: String, colorHex: Long, memberAccountIds: Set<Long>) -> Unit,
+    onSaveBuiltin: (newTitle: String?, memberAccountIds: Set<Long>) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val isCreate = existing == null
+    val isCustom = existing == null || existing.isCustom
+    val isGlass = KairoTheme.semantic.isLiquidGlass
+
+    var nameInput by remember(existing?.id) {
+        mutableStateOf(existing?.title ?: "")
+    }
+    var selectedIconKey by remember(existing?.id) {
+        mutableStateOf(existing?.iconKey ?: AssetGroupIconOptions.first().key)
+    }
+    var selectedColorHex by remember(existing?.id) {
+        mutableLongStateOf(existing?.accentColorHex ?: KairoIcons.selectableColorPalette.first())
+    }
+    var selectedAccountIds by remember(existing?.id, initialMemberIds) {
+        mutableStateOf(initialMemberIds)
+    }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    YubraeDialog(
+        onDismissRequest = onDismiss,
+        title = when {
+            isCreate -> "新建自定义分组"
+            isCustom -> "编辑自定义分组"
+            else -> "编辑系统分组"
+        },
+        subtitle = if (isCustom) {
+            "自定义分组名称、图标与配色"
+        } else {
+            "可重命名分组展示名称或调整组内账户"
+        },
+        icon = resolveAssetGroupIcon(selectedIconKey),
+        confirmButton = {
+            Button(
+                onClick = {
+                    val trimmed = nameInput.trim()
+                    if (isCustom && trimmed.isEmpty()) {
+                        errorMsg = "请输入分组名称"
+                        return@Button
+                    }
+                    if (isCustom) {
+                        onSaveCustom(trimmed, selectedIconKey, selectedColorHex, selectedAccountIds)
+                    } else {
+                        onSaveBuiltin(trimmed.ifEmpty { null }, selectedAccountIds)
+                    }
+                },
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text(if (isCreate) "创建" else "保存", maxLines = 1, softWrap = false)
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text("取消", maxLines = 1, softWrap = false)
+            }
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 460.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            OutlinedTextField(
+                value = nameInput,
+                onValueChange = {
+                    nameInput = it
+                    errorMsg = null
+                },
+                label = { Text("分组名称") },
+                placeholder = {
+                    Text(
+                        text = if (isCustom) "如：常用零钱 / 境外卡 / 家庭备用金" else existing?.defaultTitle.orEmpty(),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                trailingIcon = if (!isCustom && nameInput.trim() != existing.defaultTitle) {
+                    {
+                        TextButton(onClick = { nameInput = existing.defaultTitle }) {
+                            Text("恢复默认", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                } else {
+                    null
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = assetGlassOutlinedTextFieldColors(),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (isCustom) {
+                Text("图标", style = MaterialTheme.typography.labelMedium)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AssetGroupIconOptions.forEach { option ->
+                        val selected = selectedIconKey == option.key
+                        val accent = Color(selectedColorHex)
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = when {
+                                selected -> accent.copy(alpha = 0.18f)
+                                isGlass -> Color.Transparent
+                                else -> MaterialTheme.colorScheme.surfaceContainerLow
+                            },
+                            border = BorderStroke(
+                                width = if (selected) 1.4.dp else 0.6.dp,
+                                color = if (selected) accent else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                            ),
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { selectedIconKey = option.key }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = option.icon,
+                                    contentDescription = option.label,
+                                    tint = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Text("主题色", style = MaterialTheme.typography.labelMedium)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    KairoIcons.selectableColorPalette.forEach { hex ->
+                        val selected = selectedColorHex == hex
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(Color(hex))
+                                .then(
+                                    if (selected) {
+                                        Modifier.border(
+                                            BorderStroke(2.2.dp, MaterialTheme.colorScheme.onSurface),
+                                            CircleShape
+                                        )
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .clickable { selectedColorHex = hex }
+                        ) {
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (showAccountPicker && activeAccounts.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("组内账户（可选）", style = MaterialTheme.typography.labelMedium)
+                    Text(
+                        text = "已选 ${selectedAccountIds.size} 个",
+                        style = MaterialTheme.typography.labelSmall.tabular(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                val listBoxShape = RoundedCornerShape(12.dp)
+                Surface(
+                    shape = listBoxShape,
+                    color = if (isGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = if (isGlass) {
+                        null
+                    } else {
+                        BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (isGlass) Modifier.liquidGlassSurface(shape = listBoxShape) else Modifier)
+                ) {
+                    Column {
+                        activeAccounts.forEachIndexed { idx, acc ->
+                            val isLockedDefaultMember = !isCustom &&
+                                findAssetSectionForGroup(acc.groupType).id == existing.id &&
+                                acc.id in initialMemberIds
+                            val checked = isLockedDefaultMember || acc.id in selectedAccountIds
+                            if (idx > 0) {
+                                CompactHairlineDivider(
+                                    modifier = Modifier.padding(end = 10.dp),
+                                    startIndent = 10.dp
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = !isLockedDefaultMember) {
+                                        selectedAccountIds = if (checked) {
+                                            selectedAccountIds - acc.id
+                                        } else {
+                                            selectedAccountIds + acc.id
+                                        }
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    enabled = !isLockedDefaultMember,
+                                    onCheckedChange = { isChecked ->
+                                        if (!isLockedDefaultMember) {
+                                            selectedAccountIds = if (isChecked) {
+                                                selectedAccountIds + acc.id
+                                            } else {
+                                                selectedAccountIds - acc.id
+                                            }
+                                        }
+                                    }
+                                )
+                                CartoonAccountIcon(
+                                    iconKey = acc.icon,
+                                    accountName = acc.name,
+                                    colorHex = acc.colorHex,
+                                    size = 26.dp
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = acc.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val memberSub = if (isLockedDefaultMember) {
+                                        "${AccountGroup.labelZh(acc.groupType)} · 默认归属此分组"
+                                    } else {
+                                        "${AccountGroup.labelZh(acc.groupType)} · ${acc.currencyCode}"
+                                    }
+                                    Text(
+                                        text = memberSub,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            errorMsg?.let {
+                Text(
+                    text = it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+        }
     }
 }

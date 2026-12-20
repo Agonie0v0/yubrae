@@ -1,5 +1,7 @@
 package com.yubrae.app.ui.navigation
 
+import android.content.Context
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -103,8 +105,11 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.LayoutDirection
@@ -222,8 +227,20 @@ fun KairoAppRoot(
     )
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val hostView = LocalView.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    val clearHostFocusAndHideIme: () -> Unit = {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        runCatching {
+            hostView.clearFocus()
+            val imm = hostView.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.hideSoftInputFromWindow(hostView.windowToken, 0)
+        }
+    }
 
     // 根组件仅订阅轻量全局元数据与角标计数，重数据流下沉到各子页面按需收集
     val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -298,6 +315,7 @@ fun KairoAppRoot(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_STOP -> {
+                    clearHostFocusAndHideIme()
                     if (latestBiometricEnabled) {
                         wentBackground = true
                     }
@@ -438,6 +456,11 @@ fun KairoAppRoot(
         hasOverlayScreen -> RootLayer.Overlay(overlayKind, overlayAccountId)
         isInsideSettingsSubScreen -> RootLayer.SettingsSub(settingsSubRoute)
         else -> RootLayer.MainTabs
+    }
+
+    // 切换主 Tab 或根层页面时统一清理残留输入焦点并收起软键盘，防止离屏页面残留 IME 会话
+    LaunchedEffect(selectedTab, currentLayer) {
+        clearHostFocusAndHideIme()
     }
 
     // 系统返回键：优先退出全屏二级中心，其次退出二级设置页
@@ -1002,6 +1025,7 @@ fun KairoAppRoot(
                 }
 
                 val dismissQuickRecord = {
+                    clearHostFocusAndHideIme()
                     showQuickRecord = false
                     editingTransaction = null
                     refundOriginTransaction = null
@@ -1211,6 +1235,27 @@ private fun AccountDetailHost(
             viewModel.calibrateAccountBalance(targetAccount.id, targetBalance, note, createRecord)
         },
         onEditAccount = { updated -> viewModel.saveAccount(updated) },
+        onEditAccountWithGroup = { updated, groupOverride ->
+            viewModel.saveAccount(
+                account = updated,
+                assetGroupOverride = groupOverride,
+                updateAssetGroupOverride = true
+            )
+        },
+        assetGroupOrder = settings.assetGroupOrder,
+        customAssetGroups = settings.customAssetGroups,
+        assetGroupTitleOverrides = settings.assetGroupTitleOverrides,
+        currentAssetGroupOverride = settings.accountAssetGroupOverrides[targetAccount.id],
+        onQuickCreateAssetGroup = { name, iconKey, colorHex, onCreated ->
+            viewModel.saveCustomAssetGroup(
+                id = null,
+                name = name,
+                icon = iconKey,
+                colorHex = colorHex,
+                memberAccountIds = null,
+                onDone = onCreated
+            )
+        },
         onToggleArchive = { archived ->
             viewModel.archiveAccount(targetAccount.id, archived)
         },
