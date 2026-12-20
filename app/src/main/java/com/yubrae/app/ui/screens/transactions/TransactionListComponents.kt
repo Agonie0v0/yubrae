@@ -23,6 +23,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -61,6 +64,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextFieldColors
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,15 +73,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -233,25 +241,28 @@ internal fun TransactionsMinimalHeader(
             privacyMasked = privacyMasked
         )
     }
-    var foreignPillsExpanded by remember(yearMonth) { mutableStateOf(false) }
     val normalizedSelectedCurrency = remember(selectedCurrencyFilter) {
         selectedCurrencyFilter.trim().uppercase().takeIf { it.isNotEmpty() && it != "ALL" }
     }
-    val (visibleForeignPills, hiddenForeignCount) = remember(
-        foreignCurrencyPills,
-        foreignPillsExpanded,
-        normalizedSelectedCurrency
-    ) {
-        resolveVisibleForeignCurrencyPills(
-            pills = foreignCurrencyPills,
-            expanded = foreignPillsExpanded,
-            selectedCurrencyCode = normalizedSelectedCurrency
-        )
+    val orderedForeignPills = remember(foreignCurrencyPills, normalizedSelectedCurrency) {
+        if (normalizedSelectedCurrency == null) {
+            foreignCurrencyPills
+        } else {
+            val selected = foreignCurrencyPills.firstOrNull {
+                it.code.equals(normalizedSelectedCurrency, ignoreCase = true)
+            }
+            if (selected != null) {
+                listOf(selected) + foreignCurrencyPills.filterNot {
+                    it.code.equals(normalizedSelectedCurrency, ignoreCase = true)
+                }
+            } else {
+                foreignCurrencyPills
+            }
+        }
     }
-    val canToggleForeignExpand = foreignCurrencyPills.size > HEADER_FOREIGN_CURRENCY_COLLAPSE_THRESHOLD
 
-    val glass = semantic.glass
-    val isGlass = semantic.isLiquidGlass && glass != null
+    val activeGlass = if (semantic.isLiquidGlass) semantic.glass else null
+    val isGlass = activeGlass != null
 
     val headerInnerContent: @Composable () -> Unit = {
         Column(
@@ -262,25 +273,25 @@ internal fun TransactionsMinimalHeader(
                 )
                 .padding(
                     start = 14.dp,
-                    end = if (isGlass) 12.dp else 10.dp,
-                    top = if (isGlass) 10.dp else 6.dp,
-                    bottom = if (isGlass) 12.dp else 10.dp
+                    end = 14.dp,
+                    top = if (isGlass) 11.dp else 8.dp,
+                    bottom = if (isGlass) 13.dp else 11.dp
                 ),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // 第 1 行：极简导航（左账本、中月份切换、右日历/搜索）
-            Row(
+            // 第 1 行：三段绝对居中导航（左账本 · 绝对居中月份胶囊 · 右日历/搜索）
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 36.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .heightIn(min = 34.dp)
             ) {
                 Row(
                     modifier = Modifier
+                        .align(Alignment.CenterStart)
                         .liquidGlassPress(maxScale = 1.045f)
                         .clip(HeaderActionShape)
                         .clickable(onClick = onOpenLedgerManager)
-                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                        .padding(horizontal = 3.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
@@ -297,12 +308,12 @@ internal fun TransactionsMinimalHeader(
                             fontSize = 13.5.sp,
                             lineHeight = 18.sp
                         ),
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Bold,
                         color = colorScheme.onSurface,
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 82.dp)
+                        modifier = Modifier.widthIn(max = 88.dp)
                     )
                     Icon(
                         imageVector = Icons.Rounded.ArrowDropDown,
@@ -312,85 +323,114 @@ internal fun TransactionsMinimalHeader(
                     )
                 }
 
-                Box(
-                    modifier = Modifier.weight(1f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(26.dp)
-                                .liquidGlassPress(maxScale = 1.06f)
-                                .clip(CircleShape)
-                                .clickable(onClick = onPrevMonth),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                                contentDescription = "上个月",
-                                tint = colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        Row(
-                            modifier = Modifier
-                                .liquidGlassPress(maxScale = 1.045f)
-                                .clip(HeaderActionShape)
-                                .clickable(onClick = onOpenMonthPicker)
-                                .padding(horizontal = 6.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Text(
-                                text = shortMonthLabel,
-                                style = MaterialTheme.typography.titleSmall.copy(
-                                    fontSize = 14.5.sp,
-                                    lineHeight = 19.sp
-                                ).tabular(),
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (!isCurrentMonth) colorScheme.primary else colorScheme.onSurface,
-                                maxLines = 1,
-                                softWrap = false
-                            )
+                // 相对整卡绝对居中的紧凑月份切换胶囊
+                val monthPillModifier = if (isGlass) {
+                    Modifier
+                        .clip(CircleShape)
+                        .liquidGlassWithin(
+                            shape = CircleShape,
+                            active = !isCurrentMonth,
+                            accentTint = if (!isCurrentMonth) colorScheme.primary else null
+                        )
+                } else {
+                    Modifier
+                        .clip(CircleShape)
+                        .background(
                             if (!isCurrentMonth) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(4.dp)
-                                        .clip(CircleShape)
-                                        .background(colorScheme.primary)
-                                )
+                                colorScheme.primary.copy(alpha = 0.10f)
+                            } else {
+                                colorScheme.surfaceContainerLow
                             }
-                            Icon(
-                                imageVector = Icons.Rounded.ArrowDropDown,
-                                contentDescription = "选择年月",
-                                tint = if (!isCurrentMonth) colorScheme.primary else colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(15.dp)
+                        )
+                        .border(
+                            width = 0.6.dp,
+                            color = if (!isCurrentMonth) {
+                                colorScheme.primary.copy(alpha = 0.30f)
+                            } else {
+                                colorScheme.outlineVariant.copy(alpha = 0.38f)
+                            },
+                            shape = CircleShape
+                        )
+                }
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .height(28.dp)
+                        .then(monthPillModifier)
+                        .padding(horizontal = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .liquidGlassPress(maxScale = 1.06f)
+                            .clip(CircleShape)
+                            .clickable(onClick = onPrevMonth),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                            contentDescription = "上个月",
+                            tint = colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .liquidGlassPress(maxScale = 1.045f)
+                            .clip(CircleShape)
+                            .clickable(onClick = onOpenMonthPicker)
+                            .padding(horizontal = 3.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = shortMonthLabel,
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontSize = 13.sp,
+                                lineHeight = 16.sp
+                            ).tabular(),
+                            fontWeight = FontWeight.Bold,
+                            color = if (!isCurrentMonth) colorScheme.primary else colorScheme.onSurface,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        if (!isCurrentMonth) {
+                            Box(
+                                modifier = Modifier
+                                    .size(4.dp)
+                                    .clip(CircleShape)
+                                    .background(colorScheme.primary)
                             )
                         }
-                        Box(
-                            modifier = Modifier
-                                .size(26.dp)
-                                .liquidGlassPress(maxScale = 1.06f)
-                                .clip(CircleShape)
-                                .clickable(onClick = onNextMonth),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                contentDescription = "下个月",
-                                tint = colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowDropDown,
+                            contentDescription = "选择年月",
+                            tint = if (!isCurrentMonth) colorScheme.primary else colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .liquidGlassPress(maxScale = 1.06f)
+                            .clip(CircleShape)
+                            .clickable(onClick = onNextMonth),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = "下个月",
+                            tint = colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
                     }
                 }
 
                 Row(
+                    modifier = Modifier.align(Alignment.CenterEnd),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     MinimalHeaderIconButton(
                         icon = if (viewMode == TxViewMode.LIST) {
@@ -411,109 +451,204 @@ internal fun TransactionsMinimalHeader(
                 }
             }
 
-            // 第 2 行：三列极简月度汇总（支出 / 收入 / 结余）+ 右侧静默隐私眼
+            // 第 2 行：与资产页镜像统一的收支 Hero 仪表盘（左主支出 + 清晰隐私眼 + 省/费微胶囊 | 右对称收入与结余）
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 2.dp),
+                    .clip(SummaryClickShape)
+                    .combinedClickable(
+                        onClick = onOpenSummaryDetail,
+                        onLongClick = onOpenSummaryDetail
+                    )
+                    .padding(horizontal = 2.dp, vertical = 1.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .liquidGlassPress(maxScale = 1.025f)
-                        .clip(SummaryClickShape)
-                        .combinedClickable(
-                            onClick = onOpenSummaryDetail,
-                            onLongClick = onOpenSummaryDetail
-                        ),
-                    horizontalArrangement = Arrangement.spacedBy(if (isGlass) 6.dp else 0.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                // 左侧主指标：本月支出 + 清晰圆底隐私开关 + 紧凑省/费微胶囊
+                Column(
+                    modifier = Modifier.weight(1.16f),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    MinimalSummaryMetricColumn(
-                        label = if (showNonCnyLabel) "支出 · $baseCurrency" else "支出",
-                        amountText = expenseText,
-                        valueColor = semantic.expense,
-                        isGlass = isGlass,
-                        modifier = Modifier.weight(1f)
-                    )
-                    MinimalSummaryMetricColumn(
-                        label = "收入",
-                        amountText = incomeText,
-                        valueColor = semantic.income,
-                        isGlass = isGlass,
-                        modifier = Modifier.weight(1f)
-                    )
-                    MinimalSummaryMetricColumn(
-                        label = "结余",
-                        amountText = balanceText,
-                        valueColor = colorScheme.onSurface,
-                        isGlass = isGlass,
-                        modifier = Modifier.weight(1f)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            text = if (showNonCnyLabel) "支出($baseCurrency)" else "本月支出",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 12.sp,
+                                lineHeight = 15.sp
+                            ),
+                            fontWeight = FontWeight.Medium,
+                            color = colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .liquidGlassPress(maxScale = 1.08f)
+                                .clip(CircleShape)
+                                .then(
+                                    when {
+                                        isGlass && privacyMasked -> Modifier.liquidGlassWithin(
+                                            shape = CircleShape,
+                                            active = true,
+                                            accentTint = colorScheme.primary
+                                        )
+                                        isGlass -> Modifier.liquidGlassWithin(
+                                            shape = CircleShape,
+                                            active = false
+                                        )
+                                        privacyMasked -> Modifier.background(colorScheme.primary.copy(alpha = 0.14f))
+                                        else -> Modifier.background(colorScheme.surfaceContainerHigh.copy(alpha = 0.85f))
+                                    }
+                                )
+                                .clickable(onClick = onTogglePrivacy),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (privacyMasked) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = if (privacyMasked) "关闭隐私遮罩" else "开启隐私遮罩",
+                                tint = if (privacyMasked) colorScheme.primary else colorScheme.onSurface.copy(alpha = 0.78f),
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                        footnotePills.firstOrNull()?.let { primaryFootnote ->
+                            val badgeColor = if (primaryFootnote.isDiscount) semantic.income else colorScheme.onSurfaceVariant
+                            val shortPrefix = if (primaryFootnote.isDiscount) "省" else "费"
+                            Surface(
+                                shape = CircleShape,
+                                color = badgeColor.copy(alpha = if (semantic.isDark) 0.16f else 0.12f)
+                            ) {
+                                Text(
+                                    text = "$shortPrefix ${primaryFootnote.amountText}",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.sp,
+                                        lineHeight = 13.sp
+                                    ).tabular(),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = badgeColor,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    AutoResizeAmountText(
+                        text = expenseText,
+                        baseStyle = MaterialTheme.typography.headlineMedium.copy(
+                            fontSize = 24.5.sp,
+                            lineHeight = 29.sp,
+                            letterSpacing = (-0.5).sp
+                        ).tabular(),
+                        fontWeight = FontWeight.Bold,
+                        color = semantic.expense,
+                        minFontSize = 15.sp,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
+
+                // 中轴极细垂直分隔线
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
-                        .liquidGlassPress(maxScale = 1.06f)
-                        .clip(CircleShape)
-                        .clickable(onClick = onTogglePrivacy),
-                    contentAlignment = Alignment.Center
+                        .padding(horizontal = 10.dp)
+                        .width(0.8.dp)
+                        .height(38.dp)
+                        .background(
+                            colorScheme.outlineVariant.copy(alpha = if (semantic.isDark) 0.30f else 0.38f)
+                        )
+                )
+
+                // 右侧对称双行：收入 + 结余
+                Column(
+                    modifier = Modifier.weight(0.94f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
-                        imageVector = if (privacyMasked) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                        contentDescription = if (privacyMasked) "关闭隐私遮罩" else "开启隐私遮罩",
-                        tint = colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
-                        modifier = Modifier.size(16.dp)
+                    HeaderSecondaryMetricRow(
+                        label = "收入",
+                        amountText = incomeText,
+                        valueColor = semantic.income
+                    )
+                    HeaderSecondaryMetricRow(
+                        label = "结余",
+                        amountText = balanceText,
+                        valueColor = colorScheme.onSurface
                     )
                 }
             }
 
-            // 可选外币统一 2 列发丝网格面板 + 独立省/费微注脚（全为 0 时零占位）
-            if (visibleForeignPills.isNotEmpty() || footnotePills.isNotEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 2.dp, end = 2.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (visibleForeignPills.isNotEmpty()) {
-                        HeaderForeignCurrencyGridPanel(
-                            pills = visibleForeignPills,
-                            selectedCurrencyCode = normalizedSelectedCurrency,
-                            canToggleExpand = canToggleForeignExpand,
-                            expanded = foreignPillsExpanded,
-                            hiddenCount = hiddenForeignCount,
-                            isGlass = isGlass,
-                            onSelectCurrency = { code ->
-                                if (onToggleCurrencyFilter != null) {
-                                    onToggleCurrencyFilter(code)
-                                } else {
-                                    onOpenSummaryDetail()
-                                }
-                            },
-                            onLongClickCell = onOpenSummaryDetail,
-                            onToggleExpand = { foreignPillsExpanded = !foreignPillsExpanded }
-                        )
-                    }
-                    if (footnotePills.isNotEmpty()) {
-                        HeaderDiscountFeeFootnoteRow(
-                            specs = footnotePills,
-                            showFilterHint = visibleForeignPills.isNotEmpty() && onToggleCurrencyFilter != null,
-                            hasActiveCurrencyFilter = normalizedSelectedCurrency != null,
-                            onClick = onOpenSummaryDetail
-                        )
+            // 第 2.5 行：纤细 4dp 收支比例进度条（与资产页构成条统一视觉基因；无收支时隐藏）
+            val absExpense = abs(expenseMicros)
+            val absIncome = abs(incomeMicros)
+            val totalFlow = absExpense + absIncome
+            if (totalFlow > 0L) {
+                if (privacyMasked) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(colorScheme.onSurfaceVariant.copy(alpha = 0.16f))
+                    )
+                } else {
+                    val expenseRatio = (absExpense.toDouble() / totalFlow.toDouble()).toFloat()
+                    val incomeRatio = (absIncome.toDouble() / totalFlow.toDouble()).toFloat()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(CircleShape),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        if (absExpense > 0L) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(expenseRatio.coerceAtLeast(0.06f))
+                                    .fillMaxHeight()
+                                    .clip(CircleShape)
+                                    .background(semantic.expense.copy(alpha = if (semantic.isDark) 0.88f else 0.84f))
+                            )
+                        }
+                        if (absIncome > 0L) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(incomeRatio.coerceAtLeast(0.06f))
+                                    .fillMaxHeight()
+                                    .clip(CircleShape)
+                                    .background(semantic.income.copy(alpha = if (semantic.isDark) 0.88f else 0.84f))
+                            )
+                        }
                     }
                 }
+            }
+
+            // 第 3 行：单行横向滑动外币胶囊带（彻底消除 2 列奇数空洞，点击即可筛选）
+            if (orderedForeignPills.isNotEmpty()) {
+                HeaderForeignCurrencyPillStrip(
+                    pills = orderedForeignPills,
+                    selectedCurrencyCode = normalizedSelectedCurrency,
+                    isGlass = isGlass,
+                    onSelectCurrency = { code ->
+                        if (onToggleCurrencyFilter != null) {
+                            onToggleCurrencyFilter(code)
+                        } else {
+                            onOpenSummaryDetail()
+                        }
+                    },
+                    onLongClickPill = onOpenSummaryDetail
+                )
             }
         }
     }
 
     if (isGlass) {
-        val tint = if (glass!!.isOledPureBlack) {
+        val tint = if (activeGlass!!.isOledPureBlack) {
             null
         } else {
-            semantic.heroGradient.firstOrNull()?.copy(alpha = if (glass.isDark) 0.24f else 0.30f)
+            semantic.heroGradient.firstOrNull()?.copy(alpha = if (activeGlass.isDark) 0.24f else 0.30f)
         }
         Box(
             modifier = Modifier
@@ -630,235 +765,159 @@ internal fun buildHeaderMetaFootnotePills(
     }
 }
 
-private sealed interface HeaderForeignGridSlot {
-    data class Currency(val pill: HeaderForeignCurrencyPillModel) : HeaderForeignGridSlot
-    data class Toggle(val expanded: Boolean, val hiddenCount: Int) : HeaderForeignGridSlot
-}
-
 @Composable
-private fun HeaderForeignCurrencyGridPanel(
-    pills: List<HeaderForeignCurrencyPillModel>,
-    selectedCurrencyCode: String?,
-    canToggleExpand: Boolean,
-    expanded: Boolean,
-    hiddenCount: Int,
-    isGlass: Boolean,
-    onSelectCurrency: (String) -> Unit,
-    onLongClickCell: () -> Unit,
-    onToggleExpand: () -> Unit
+private fun HeaderSecondaryMetricRow(
+    label: String,
+    amountText: String,
+    valueColor: Color
 ) {
-    val semantic = KairoTheme.semantic
-    val colorScheme = MaterialTheme.colorScheme
-    val hairlineColor = colorScheme.outlineVariant.copy(alpha = if (semantic.isDark) 0.30f else 0.36f)
-    val panelSurfaceModifier = if (isGlass) {
-        Modifier
-            .clip(SummaryClickShape)
-            .liquidGlassWithin(shape = SummaryClickShape, active = false)
-    } else {
-        Modifier
-            .clip(SummaryClickShape)
-            .background(colorScheme.surfaceContainerLow)
-            .border(0.5.dp, colorScheme.outlineVariant.copy(alpha = 0.42f), SummaryClickShape)
-    }
-    val slots = remember(pills, canToggleExpand, expanded, hiddenCount) {
-        buildList<HeaderForeignGridSlot>(pills.size + if (canToggleExpand) 1 else 0) {
-            pills.forEach { add(HeaderForeignGridSlot.Currency(it)) }
-            if (canToggleExpand) {
-                add(HeaderForeignGridSlot.Toggle(expanded = expanded, hiddenCount = hiddenCount))
-            }
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(panelSurfaceModifier)
-            .animateContentSize()
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        if (slots.size == 1) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(34.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                HeaderForeignGridSlotCell(
-                    slot = slots[0],
-                    selectedCurrencyCode = selectedCurrencyCode,
-                    cellShape = SummaryClickShape,
-                    onSelectCurrency = onSelectCurrency,
-                    onLongClickCell = onLongClickCell,
-                    onToggleExpand = onToggleExpand,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                )
-            }
-        } else {
-            val rows = slots.chunked(2)
-            val lastRowIndex = rows.lastIndex
-            rows.forEachIndexed { rowIndex, rowSlots ->
-                if (rowIndex > 0) {
-                    HorizontalDivider(thickness = 0.5.dp, color = hairlineColor)
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(34.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val leftShape = RoundedCornerShape(
-                        topStart = if (rowIndex == 0) 10.dp else 0.dp,
-                        topEnd = 0.dp,
-                        bottomEnd = 0.dp,
-                        bottomStart = if (rowIndex == lastRowIndex) 10.dp else 0.dp
-                    )
-                    HeaderForeignGridSlotCell(
-                        slot = rowSlots[0],
-                        selectedCurrencyCode = selectedCurrencyCode,
-                        cellShape = leftShape,
-                        onSelectCurrency = onSelectCurrency,
-                        onLongClickCell = onLongClickCell,
-                        onToggleExpand = onToggleExpand,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                    )
-                    Box(
-                        modifier = Modifier
-                            .width(0.5.dp)
-                            .fillMaxHeight()
-                            .background(hairlineColor)
-                    )
-                    if (rowSlots.size > 1) {
-                        val rightShape = RoundedCornerShape(
-                            topStart = 0.dp,
-                            topEnd = if (rowIndex == 0) 10.dp else 0.dp,
-                            bottomEnd = if (rowIndex == lastRowIndex) 10.dp else 0.dp,
-                            bottomStart = 0.dp
-                        )
-                        HeaderForeignGridSlotCell(
-                            slot = rowSlots[1],
-                            selectedCurrencyCode = selectedCurrencyCode,
-                            cellShape = rightShape,
-                            onSelectCurrency = onSelectCurrency,
-                            onLongClickCell = onLongClickCell,
-                            onToggleExpand = onToggleExpand,
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                        )
-                    } else {
-                        Spacer(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                        )
-                    }
-                }
-            }
-        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 11.5.sp,
+                lineHeight = 15.sp
+            ),
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        AutoResizeAmountText(
+            text = amountText,
+            baseStyle = MaterialTheme.typography.labelLarge.copy(
+                fontSize = 13.5.sp,
+                lineHeight = 17.sp,
+                letterSpacing = (-0.2).sp
+            ).tabular(),
+            fontWeight = FontWeight.Bold,
+            color = valueColor,
+            minFontSize = 10.sp,
+            textAlign = TextAlign.End,
+            contentAlignment = Alignment.CenterEnd,
+            modifier = Modifier.weight(1f)
+        )
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun HeaderForeignGridSlotCell(
-    slot: HeaderForeignGridSlot,
+private fun HeaderForeignCurrencyPillStrip(
+    pills: List<HeaderForeignCurrencyPillModel>,
     selectedCurrencyCode: String?,
-    cellShape: RoundedCornerShape,
+    isGlass: Boolean,
     onSelectCurrency: (String) -> Unit,
-    onLongClickCell: () -> Unit,
-    onToggleExpand: () -> Unit,
-    modifier: Modifier = Modifier
+    onLongClickPill: () -> Unit
 ) {
     val semantic = KairoTheme.semantic
     val colorScheme = MaterialTheme.colorScheme
+    val rowState = rememberLazyListState()
+    val canScrollForward by remember(rowState) {
+        derivedStateOf { rowState.canScrollForward }
+    }
 
-    when (slot) {
-        is HeaderForeignGridSlot.Toggle -> {
-            Row(
-                modifier = modifier
-                    .clip(cellShape)
-                    .clickable(onClick = onToggleExpand)
-                    .padding(horizontal = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally)
-            ) {
-                Text(
-                    text = if (slot.expanded) "收起" else "更多 +${slot.hiddenCount}",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 11.sp,
-                        lineHeight = 14.sp
-                    ).tabular(),
-                    fontWeight = FontWeight.Medium,
-                    color = colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    softWrap = false
-                )
-                Icon(
-                    imageVector = if (slot.expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                    contentDescription = if (slot.expanded) "收起外币" else "展开更多外币",
-                    tint = colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(13.dp)
-                )
-            }
-        }
-
-        is HeaderForeignGridSlot.Currency -> {
-            val pill = slot.pill
+    LazyRow(
+        state = rowState,
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (canScrollForward) {
+                    Modifier
+                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                        .drawWithContent {
+                            drawContent()
+                            drawRect(
+                                brush = Brush.horizontalGradient(
+                                    0.0f to Color.Black,
+                                    0.86f to Color.Black,
+                                    1.0f to Color.Transparent
+                                ),
+                                blendMode = BlendMode.DstIn
+                            )
+                        }
+                } else {
+                    Modifier
+                }
+            ),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        contentPadding = PaddingValues(end = if (canScrollForward) 14.dp else 0.dp)
+    ) {
+        items(pills, key = { it.code }) { pill ->
             val selected = selectedCurrencyCode != null &&
                 selectedCurrencyCode.equals(pill.code, ignoreCase = true)
-            val selectedModifier = if (selected) {
-                Modifier
+            val pillModifier = when {
+                isGlass && selected -> Modifier
+                    .clip(CircleShape)
+                    .liquidGlassWithin(
+                        shape = CircleShape,
+                        active = true,
+                        accentTint = colorScheme.primary
+                    )
+                    .border(
+                        width = 0.9.dp,
+                        color = colorScheme.primary.copy(alpha = if (semantic.isDark) 0.52f else 0.42f),
+                        shape = CircleShape
+                    )
+                isGlass -> Modifier
+                    .clip(CircleShape)
+                    .liquidGlassWithin(shape = CircleShape, active = false)
+                selected -> Modifier
+                    .clip(CircleShape)
                     .background(colorScheme.primary.copy(alpha = if (semantic.isDark) 0.20f else 0.12f))
                     .border(
-                        width = 1.dp,
-                        color = colorScheme.primary.copy(alpha = if (semantic.isDark) 0.52f else 0.44f),
-                        shape = cellShape
+                        width = 0.9.dp,
+                        color = colorScheme.primary.copy(alpha = if (semantic.isDark) 0.52f else 0.42f),
+                        shape = CircleShape
                     )
-            } else {
-                Modifier
+                else -> Modifier
+                    .clip(CircleShape)
+                    .background(colorScheme.surfaceContainerLow)
+                    .border(
+                        width = 0.6.dp,
+                        color = colorScheme.outlineVariant.copy(alpha = 0.40f),
+                        shape = CircleShape
+                    )
             }
 
             Row(
-                modifier = modifier
-                    .clip(cellShape)
-                    .then(selectedModifier)
+                modifier = Modifier
+                    .height(30.dp)
+                    .liquidGlassPress(maxScale = 1.04f)
+                    .then(pillModifier)
                     .combinedClickable(
                         onClick = { onSelectCurrency(pill.code) },
-                        onLongClick = onLongClickCell
+                        onLongClick = onLongClickPill
                     )
-                    .padding(horizontal = 9.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    if (pill.flag.isNotEmpty()) {
-                        Text(
-                            text = pill.flag,
-                            fontSize = 12.sp,
-                            lineHeight = 14.sp,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
+                if (pill.flag.isNotEmpty()) {
                     Text(
-                        text = pill.code,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 11.sp,
-                            lineHeight = 14.sp,
-                            letterSpacing = 0.2.sp
-                        ),
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (selected) colorScheme.primary else colorScheme.onSurface.copy(alpha = 0.86f),
+                        text = pill.flag,
+                        fontSize = 13.5.sp,
+                        lineHeight = 15.sp,
                         maxLines = 1,
                         softWrap = false
                     )
                 }
-                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = pill.code,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        letterSpacing = 0.2.sp
+                    ),
+                    fontWeight = FontWeight.Bold,
+                    color = if (selected) colorScheme.primary else colorScheme.onSurface.copy(alpha = 0.86f),
+                    maxLines = 1,
+                    softWrap = false
+                )
                 when {
                     pill.masked -> {
                         Text(
@@ -868,149 +927,74 @@ private fun HeaderForeignGridSlotCell(
                                 lineHeight = 14.sp
                             ).tabular(),
                             color = colorScheme.onSurfaceVariant.copy(alpha = 0.76f),
-                            textAlign = TextAlign.End,
                             maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.weight(1f)
+                            softWrap = false
                         )
                     }
                     pill.expenseText != null && pill.incomeText != null -> {
                         Row(
-                            modifier = Modifier.weight(1f),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
                                 text = pill.expenseText,
                                 style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 10.sp,
+                                    fontSize = 10.5.sp,
                                     lineHeight = 13.sp
                                 ).tabular(),
                                 fontWeight = FontWeight.SemiBold,
                                 color = semantic.expense,
                                 maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
+                                softWrap = false
                             )
                             Text(
                                 text = "/",
                                 style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 9.5.sp,
+                                    fontSize = 10.sp,
                                     lineHeight = 13.sp
                                 ),
-                                color = colorScheme.onSurfaceVariant.copy(alpha = 0.48f),
+                                color = colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
                                 maxLines = 1,
                                 softWrap = false
                             )
                             Text(
                                 text = pill.incomeText,
                                 style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 10.sp,
+                                    fontSize = 10.5.sp,
                                     lineHeight = 13.sp
                                 ).tabular(),
                                 fontWeight = FontWeight.SemiBold,
                                 color = semantic.income,
                                 maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
+                                softWrap = false
                             )
                         }
                     }
                     else -> {
                         val singleText = pill.expenseText ?: pill.incomeText.orEmpty()
                         val singleColor = if (pill.expenseText != null) semantic.expense else semantic.income
-                        AutoResizeAmountText(
+                        Text(
                             text = singleText,
-                            baseStyle = MaterialTheme.typography.labelSmall.copy(
+                            style = MaterialTheme.typography.labelSmall.copy(
                                 fontSize = 11.5.sp,
                                 lineHeight = 14.sp
                             ).tabular(),
                             fontWeight = FontWeight.SemiBold,
                             color = singleColor,
-                            minFontSize = 9.sp,
-                            textAlign = TextAlign.End,
-                            contentAlignment = Alignment.CenterEnd,
-                            modifier = Modifier.weight(1f)
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
                 if (selected) {
-                    Spacer(modifier = Modifier.width(3.dp))
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = "取消币种筛选",
-                        tint = colorScheme.primary.copy(alpha = 0.86f),
+                        tint = colorScheme.primary.copy(alpha = 0.90f),
                         modifier = Modifier.size(11.dp)
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun HeaderDiscountFeeFootnoteRow(
-    specs: List<HeaderFootnotePillSpec>,
-    showFilterHint: Boolean,
-    hasActiveCurrencyFilter: Boolean,
-    onClick: () -> Unit
-) {
-    val semantic = KairoTheme.semantic
-    val colorScheme = MaterialTheme.colorScheme
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(HeaderActionShape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 1.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Row(
-            modifier = Modifier.weight(1f, fill = false),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            specs.forEachIndexed { index, spec ->
-                if (index > 0) {
-                    Text(
-                        text = "·",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 11.sp,
-                            lineHeight = 14.sp
-                        ),
-                        color = colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-                Text(
-                    text = "${spec.label} ${spec.amountText}",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 11.sp,
-                        lineHeight = 14.sp
-                    ).tabular(),
-                    fontWeight = FontWeight.Medium,
-                    color = if (spec.isDiscount) semantic.income else colorScheme.onSurfaceVariant.copy(alpha = 0.84f),
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-        if (showFilterHint) {
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = if (hasActiveCurrencyFilter) "再点取消筛选" else "点币种筛选",
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 10.sp,
-                    lineHeight = 14.sp
-                ),
-                color = colorScheme.onSurfaceVariant.copy(alpha = 0.56f),
-                maxLines = 1,
-                softWrap = false
-            )
         }
     }
 }
@@ -1026,7 +1010,7 @@ private fun MinimalHeaderIconButton(
     val isGlass = KairoTheme.semantic.isLiquidGlass
     Box(
         modifier = Modifier
-            .size(32.dp)
+            .size(30.dp)
             .liquidGlassPress(maxScale = 1.06f)
             .clip(CircleShape)
             .then(
@@ -1038,7 +1022,7 @@ private fun MinimalHeaderIconButton(
                     )
                     isGlass -> Modifier.liquidGlassWithin(shape = CircleShape, active = false)
                     active -> Modifier.background(colorScheme.primary.copy(alpha = 0.11f))
-                    else -> Modifier
+                    else -> Modifier.background(colorScheme.surfaceContainerLow)
                 }
             )
             .clickable(onClick = onClick),
@@ -1048,52 +1032,7 @@ private fun MinimalHeaderIconButton(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = if (active) colorScheme.primary else colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(18.dp)
-        )
-    }
-}
-
-@Composable
-private fun MinimalSummaryMetricColumn(
-    label: String,
-    amountText: String,
-    valueColor: Color,
-    isGlass: Boolean,
-    modifier: Modifier = Modifier
-) {
-    val tileModifier = if (isGlass) {
-        modifier
-            .clip(SummaryClickShape)
-            .liquidGlassWithin(shape = SummaryClickShape, active = false)
-            .padding(horizontal = 8.dp, vertical = 6.dp)
-    } else {
-        modifier.padding(end = 6.dp)
-    }
-    Column(
-        modifier = tileModifier,
-        verticalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 11.sp,
-                lineHeight = 14.sp
-            ),
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.80f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        AutoResizeAmountText(
-            text = amountText,
-            baseStyle = MaterialTheme.typography.titleMedium.copy(
-                fontSize = 17.5.sp,
-                lineHeight = 22.sp,
-                letterSpacing = (-0.25).sp
-            ).tabular(),
-            fontWeight = FontWeight.SemiBold,
-            color = valueColor,
-            minFontSize = 10.sp,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.size(16.dp)
         )
     }
 }
