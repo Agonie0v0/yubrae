@@ -263,6 +263,17 @@ internal fun TransactionsMinimalHeader(
 
     val activeGlass = if (semantic.isLiquidGlass) semantic.glass else null
     val isGlass = activeGlass != null
+    val innerPillFill = when {
+        activeGlass != null && activeGlass.isOledPureBlack -> Color(0xFF1A2232).copy(alpha = 0.88f)
+        activeGlass != null && activeGlass.isDark -> Color.White.copy(alpha = 0.08f)
+        activeGlass != null -> Color.White.copy(alpha = 0.88f)
+        else -> colorScheme.surfaceContainerLowest
+    }
+    val innerPillBorderColor = when {
+        activeGlass != null && activeGlass.isDark -> Color.White.copy(alpha = 0.14f)
+        activeGlass != null -> Color(0xFF94A3B8).copy(alpha = 0.24f)
+        else -> colorScheme.outlineVariant.copy(alpha = 0.38f)
+    }
 
     val headerInnerContent: @Composable () -> Unit = {
         Column(
@@ -275,15 +286,15 @@ internal fun TransactionsMinimalHeader(
                     start = 14.dp,
                     end = 14.dp,
                     top = if (isGlass) 11.dp else 8.dp,
-                    bottom = if (isGlass) 13.dp else 11.dp
+                    bottom = if (isGlass) 12.dp else 10.dp
                 ),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // 第 1 行：三段绝对居中导航（左账本 · 绝对居中月份胶囊 · 右日历/搜索）
+            // 第 1 行：三段绝对居中导航（左账本 · 绝对居中瓷白月份胶囊 · 右日历/搜索）
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 34.dp)
+                    .heightIn(min = 32.dp)
             ) {
                 Row(
                     modifier = Modifier
@@ -323,40 +334,24 @@ internal fun TransactionsMinimalHeader(
                     )
                 }
 
-                // 相对整卡绝对居中的紧凑月份切换胶囊
-                val monthPillModifier = if (isGlass) {
-                    Modifier
-                        .clip(CircleShape)
-                        .liquidGlassWithin(
-                            shape = CircleShape,
-                            active = !isCurrentMonth,
-                            accentTint = if (!isCurrentMonth) colorScheme.primary else null
-                        )
+                // 相对整卡绝对居中的紧凑月份切换胶囊（瓷白浮层质感，告别发灰闷底）
+                val monthPillBg = if (!isCurrentMonth) {
+                    colorScheme.primary.copy(alpha = if (semantic.isDark) 0.20f else 0.11f)
                 } else {
-                    Modifier
-                        .clip(CircleShape)
-                        .background(
-                            if (!isCurrentMonth) {
-                                colorScheme.primary.copy(alpha = 0.10f)
-                            } else {
-                                colorScheme.surfaceContainerLow
-                            }
-                        )
-                        .border(
-                            width = 0.6.dp,
-                            color = if (!isCurrentMonth) {
-                                colorScheme.primary.copy(alpha = 0.30f)
-                            } else {
-                                colorScheme.outlineVariant.copy(alpha = 0.38f)
-                            },
-                            shape = CircleShape
-                        )
+                    innerPillFill
+                }
+                val monthPillBorder = if (!isCurrentMonth) {
+                    colorScheme.primary.copy(alpha = if (semantic.isDark) 0.45f else 0.34f)
+                } else {
+                    innerPillBorderColor
                 }
                 Row(
                     modifier = Modifier
                         .align(Alignment.Center)
                         .height(28.dp)
-                        .then(monthPillModifier)
+                        .clip(CircleShape)
+                        .background(monthPillBg)
+                        .border(0.75.dp, monthPillBorder, CircleShape)
                         .padding(horizontal = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -372,7 +367,7 @@ internal fun TransactionsMinimalHeader(
                             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
                             contentDescription = "上个月",
                             tint = colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(15.dp)
                         )
                     }
                     Row(
@@ -422,7 +417,7 @@ internal fun TransactionsMinimalHeader(
                             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                             contentDescription = "下个月",
                             tint = colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(15.dp)
                         )
                     }
                 }
@@ -440,18 +435,22 @@ internal fun TransactionsMinimalHeader(
                         },
                         contentDescription = if (viewMode == TxViewMode.LIST) "切换日历视图" else "切换列表视图",
                         active = viewMode == TxViewMode.CALENDAR,
+                        pillFill = innerPillFill,
+                        pillBorderColor = innerPillBorderColor,
                         onClick = onToggleViewMode
                     )
                     MinimalHeaderIconButton(
                         icon = Icons.Rounded.Search,
                         contentDescription = if (searchExpanded) "收起搜索筛选" else "展开搜索筛选",
                         active = searchExpanded || hasActiveFilter,
+                        pillFill = innerPillFill,
+                        pillBorderColor = innerPillBorderColor,
                         onClick = onToggleSearch
                     )
                 }
             }
 
-            // 第 2 行：与资产页镜像统一的收支 Hero 仪表盘（左主支出 + 清晰隐私眼 + 省/费微胶囊 | 右对称收入与结余）
+            // 第 2 行：与资产页镜像统一的收支 Hero 仪表盘（黄金左右比 + 轻盈瓷白隐私开关 + 省/费微胶囊）
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -463,10 +462,10 @@ internal fun TransactionsMinimalHeader(
                     .padding(horizontal = 2.dp, vertical = 1.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // 左侧主指标：本月支出 + 清晰圆底隐私开关 + 紧凑省/费微胶囊
+                // 左侧主指标：本月支出 + 轻盈 21dp 瓷白隐私开关 + 紧凑省/费微胶囊
                 Column(
-                    modifier = Modifier.weight(1.16f),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                    modifier = Modifier.weight(1.04f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -483,34 +482,31 @@ internal fun TransactionsMinimalHeader(
                             maxLines = 1,
                             softWrap = false
                         )
+                        val eyeBg = if (privacyMasked) {
+                            colorScheme.primary.copy(alpha = if (semantic.isDark) 0.22f else 0.13f)
+                        } else {
+                            innerPillFill
+                        }
+                        val eyeBorder = if (privacyMasked) {
+                            colorScheme.primary.copy(alpha = 0.40f)
+                        } else {
+                            innerPillBorderColor
+                        }
                         Box(
                             modifier = Modifier
-                                .size(24.dp)
+                                .size(21.dp)
                                 .liquidGlassPress(maxScale = 1.08f)
                                 .clip(CircleShape)
-                                .then(
-                                    when {
-                                        isGlass && privacyMasked -> Modifier.liquidGlassWithin(
-                                            shape = CircleShape,
-                                            active = true,
-                                            accentTint = colorScheme.primary
-                                        )
-                                        isGlass -> Modifier.liquidGlassWithin(
-                                            shape = CircleShape,
-                                            active = false
-                                        )
-                                        privacyMasked -> Modifier.background(colorScheme.primary.copy(alpha = 0.14f))
-                                        else -> Modifier.background(colorScheme.surfaceContainerHigh.copy(alpha = 0.85f))
-                                    }
-                                )
+                                .background(eyeBg)
+                                .border(0.65.dp, eyeBorder, CircleShape)
                                 .clickable(onClick = onTogglePrivacy),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = if (privacyMasked) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
                                 contentDescription = if (privacyMasked) "关闭隐私遮罩" else "开启隐私遮罩",
-                                tint = if (privacyMasked) colorScheme.primary else colorScheme.onSurface.copy(alpha = 0.78f),
-                                modifier = Modifier.size(14.dp)
+                                tint = if (privacyMasked) colorScheme.primary else colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(12.5.dp)
                             )
                         }
                         footnotePills.firstOrNull()?.let { primaryFootnote ->
@@ -540,8 +536,8 @@ internal fun TransactionsMinimalHeader(
                     AutoResizeAmountText(
                         text = expenseText,
                         baseStyle = MaterialTheme.typography.headlineMedium.copy(
-                            fontSize = 24.5.sp,
-                            lineHeight = 29.sp,
+                            fontSize = 25.5.sp,
+                            lineHeight = 30.sp,
                             letterSpacing = (-0.5).sp
                         ).tabular(),
                         fontWeight = FontWeight.Bold,
@@ -554,17 +550,17 @@ internal fun TransactionsMinimalHeader(
                 // 中轴极细垂直分隔线
                 Box(
                     modifier = Modifier
-                        .padding(horizontal = 10.dp)
-                        .width(0.8.dp)
-                        .height(38.dp)
+                        .padding(horizontal = 12.dp)
+                        .width(0.75.dp)
+                        .height(36.dp)
                         .background(
-                            colorScheme.outlineVariant.copy(alpha = if (semantic.isDark) 0.30f else 0.38f)
+                            colorScheme.outlineVariant.copy(alpha = if (semantic.isDark) 0.28f else 0.34f)
                         )
                 )
 
                 // 右侧对称双行：收入 + 结余
                 Column(
-                    modifier = Modifier.weight(0.94f),
+                    modifier = Modifier.weight(0.96f),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     HeaderSecondaryMetricRow(
@@ -580,7 +576,7 @@ internal fun TransactionsMinimalHeader(
                 }
             }
 
-            // 第 2.5 行：纤细 4dp 收支比例进度条（与资产页构成条统一视觉基因；无收支时隐藏）
+            // 第 2.5 行：纤细 4dp 柔和渐变收支比例进度条（无收支时隐藏）
             val absExpense = abs(expenseMicros)
             val absIncome = abs(incomeMicros)
             val totalFlow = absExpense + absIncome
@@ -596,6 +592,18 @@ internal fun TransactionsMinimalHeader(
                 } else {
                     val expenseRatio = (absExpense.toDouble() / totalFlow.toDouble()).toFloat()
                     val incomeRatio = (absIncome.toDouble() / totalFlow.toDouble()).toFloat()
+                    val expenseBrush = Brush.horizontalGradient(
+                        listOf(
+                            semantic.expense.copy(alpha = if (semantic.isDark) 0.92f else 0.88f),
+                            semantic.expense.copy(alpha = if (semantic.isDark) 0.68f else 0.62f)
+                        )
+                    )
+                    val incomeBrush = Brush.horizontalGradient(
+                        listOf(
+                            semantic.income.copy(alpha = if (semantic.isDark) 0.92f else 0.88f),
+                            semantic.income.copy(alpha = if (semantic.isDark) 0.68f else 0.62f)
+                        )
+                    )
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -609,7 +617,7 @@ internal fun TransactionsMinimalHeader(
                                     .weight(expenseRatio.coerceAtLeast(0.06f))
                                     .fillMaxHeight()
                                     .clip(CircleShape)
-                                    .background(semantic.expense.copy(alpha = if (semantic.isDark) 0.88f else 0.84f))
+                                    .background(expenseBrush)
                             )
                         }
                         if (absIncome > 0L) {
@@ -618,19 +626,20 @@ internal fun TransactionsMinimalHeader(
                                     .weight(incomeRatio.coerceAtLeast(0.06f))
                                     .fillMaxHeight()
                                     .clip(CircleShape)
-                                    .background(semantic.income.copy(alpha = if (semantic.isDark) 0.88f else 0.84f))
+                                    .background(incomeBrush)
                             )
                         }
                     }
                 }
             }
 
-            // 第 3 行：单行横向滑动外币胶囊带（彻底消除 2 列奇数空洞，点击即可筛选）
+            // 第 3 行：单行横向滑动外币胶囊带（国旗 + 货币符号 + 金额，瓷白浮层质感）
             if (orderedForeignPills.isNotEmpty()) {
                 HeaderForeignCurrencyPillStrip(
                     pills = orderedForeignPills,
                     selectedCurrencyCode = normalizedSelectedCurrency,
-                    isGlass = isGlass,
+                    pillFill = innerPillFill,
+                    pillBorderColor = innerPillBorderColor,
                     onSelectCurrency = { code ->
                         if (onToggleCurrencyFilter != null) {
                             onToggleCurrencyFilter(code)
@@ -645,10 +654,16 @@ internal fun TransactionsMinimalHeader(
     }
 
     if (isGlass) {
-        val tint = if (activeGlass!!.isOledPureBlack) {
-            null
-        } else {
-            semantic.heroGradient.firstOrNull()?.copy(alpha = if (activeGlass.isDark) 0.24f else 0.30f)
+        val heroGradientBrush = remember(semantic.heroGradient, activeGlass) {
+            val colors = semantic.heroGradient.mapIndexed { idx, color ->
+                val alpha = when {
+                    activeGlass!!.isOledPureBlack -> if (idx == 1) 0.30f else 0.18f
+                    activeGlass.isDark -> if (idx == 1) 0.44f else 0.30f
+                    else -> if (idx == 1) 0.46f else 0.32f
+                }
+                color.copy(alpha = alpha)
+            }
+            Brush.linearGradient(colors = colors)
         }
         Box(
             modifier = Modifier
@@ -663,12 +678,14 @@ internal fun TransactionsMinimalHeader(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clip(HeaderGlassCardShape)
                     .liquidGlassSurface(
                         shape = HeaderGlassCardShape,
                         elevated = true,
-                        tintColor = tint,
-                        borderWidth = 0.95.dp
+                        tintColor = null,
+                        borderWidth = 1.0.dp
                     )
+                    .background(heroGradientBrush)
             ) {
                 headerInnerContent()
             }
@@ -805,12 +822,38 @@ private fun HeaderSecondaryMetricRow(
     }
 }
 
+internal fun formatHeaderForeignSymbolAmount(
+    signedText: String,
+    currencyCode: String
+): String {
+    val trimmed = signedText.trim()
+    if (trimmed.isEmpty()) return ""
+    val sign = when (trimmed.first()) {
+        '+', '-' -> trimmed.first().toString()
+        else -> ""
+    }
+    val unsigned = if (sign.isNotEmpty()) trimmed.substring(1).trimStart() else trimmed
+    val rawSymbol = CurrencyCatalog.find(currencyCode).symbol.trim()
+    val compactSymbol = when {
+        currencyCode.equals("JPY", ignoreCase = true) -> "¥"
+        rawSymbol.isNotEmpty() -> rawSymbol
+        else -> currencyCode.uppercase()
+    }
+    val needsSpacer = compactSymbol.lastOrNull()?.isLetter() == true
+    return if (needsSpacer) {
+        "$sign$compactSymbol\u2009$unsigned"
+    } else {
+        "$sign$compactSymbol$unsigned"
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HeaderForeignCurrencyPillStrip(
     pills: List<HeaderForeignCurrencyPillModel>,
     selectedCurrencyCode: String?,
-    isGlass: Boolean,
+    pillFill: Color,
+    pillBorderColor: Color,
     onSelectCurrency: (String) -> Unit,
     onLongClickPill: () -> Unit
 ) {
@@ -834,7 +877,7 @@ private fun HeaderForeignCurrencyPillStrip(
                             drawRect(
                                 brush = Brush.horizontalGradient(
                                     0.0f to Color.Black,
-                                    0.86f to Color.Black,
+                                    0.88f to Color.Black,
                                     1.0f to Color.Transparent
                                 ),
                                 blendMode = BlendMode.DstIn
@@ -850,45 +893,25 @@ private fun HeaderForeignCurrencyPillStrip(
         items(pills, key = { it.code }) { pill ->
             val selected = selectedCurrencyCode != null &&
                 selectedCurrencyCode.equals(pill.code, ignoreCase = true)
-            val pillModifier = when {
-                isGlass && selected -> Modifier
-                    .clip(CircleShape)
-                    .liquidGlassWithin(
-                        shape = CircleShape,
-                        active = true,
-                        accentTint = colorScheme.primary
-                    )
-                    .border(
-                        width = 0.9.dp,
-                        color = colorScheme.primary.copy(alpha = if (semantic.isDark) 0.52f else 0.42f),
-                        shape = CircleShape
-                    )
-                isGlass -> Modifier
-                    .clip(CircleShape)
-                    .liquidGlassWithin(shape = CircleShape, active = false)
-                selected -> Modifier
-                    .clip(CircleShape)
-                    .background(colorScheme.primary.copy(alpha = if (semantic.isDark) 0.20f else 0.12f))
-                    .border(
-                        width = 0.9.dp,
-                        color = colorScheme.primary.copy(alpha = if (semantic.isDark) 0.52f else 0.42f),
-                        shape = CircleShape
-                    )
-                else -> Modifier
-                    .clip(CircleShape)
-                    .background(colorScheme.surfaceContainerLow)
-                    .border(
-                        width = 0.6.dp,
-                        color = colorScheme.outlineVariant.copy(alpha = 0.40f),
-                        shape = CircleShape
-                    )
+            val bg = if (selected) {
+                colorScheme.primary.copy(alpha = if (semantic.isDark) 0.22f else 0.12f)
+            } else {
+                pillFill
             }
+            val borderColor = if (selected) {
+                colorScheme.primary.copy(alpha = if (semantic.isDark) 0.54f else 0.45f)
+            } else {
+                pillBorderColor
+            }
+            val borderWidth = if (selected) 1.dp else 0.75.dp
 
             Row(
                 modifier = Modifier
-                    .height(30.dp)
+                    .height(29.dp)
                     .liquidGlassPress(maxScale = 1.04f)
-                    .then(pillModifier)
+                    .clip(CircleShape)
+                    .background(bg)
+                    .border(borderWidth, borderColor, CircleShape)
                     .combinedClickable(
                         onClick = { onSelectCurrency(pill.code) },
                         onLongClick = onLongClickPill
@@ -900,30 +923,18 @@ private fun HeaderForeignCurrencyPillStrip(
                 if (pill.flag.isNotEmpty()) {
                     Text(
                         text = pill.flag,
-                        fontSize = 13.5.sp,
-                        lineHeight = 15.sp,
+                        fontSize = 14.sp,
+                        lineHeight = 16.sp,
                         maxLines = 1,
                         softWrap = false
                     )
                 }
-                Text(
-                    text = pill.code,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 11.sp,
-                        lineHeight = 14.sp,
-                        letterSpacing = 0.2.sp
-                    ),
-                    fontWeight = FontWeight.Bold,
-                    color = if (selected) colorScheme.primary else colorScheme.onSurface.copy(alpha = 0.86f),
-                    maxLines = 1,
-                    softWrap = false
-                )
                 when {
                     pill.masked -> {
                         Text(
                             text = "****",
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 11.sp,
+                                fontSize = 11.5.sp,
                                 lineHeight = 14.sp
                             ).tabular(),
                             color = colorScheme.onSurfaceVariant.copy(alpha = 0.76f),
@@ -932,15 +943,21 @@ private fun HeaderForeignCurrencyPillStrip(
                         )
                     }
                     pill.expenseText != null && pill.incomeText != null -> {
+                        val expFormatted = remember(pill.expenseText, pill.code) {
+                            formatHeaderForeignSymbolAmount(pill.expenseText, pill.code)
+                        }
+                        val incFormatted = remember(pill.incomeText, pill.code) {
+                            formatHeaderForeignSymbolAmount(pill.incomeText, pill.code)
+                        }
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = pill.expenseText,
+                                text = expFormatted,
                                 style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 10.5.sp,
-                                    lineHeight = 13.sp
+                                    fontSize = 11.sp,
+                                    lineHeight = 14.sp
                                 ).tabular(),
                                 fontWeight = FontWeight.SemiBold,
                                 color = semantic.expense,
@@ -951,17 +968,17 @@ private fun HeaderForeignCurrencyPillStrip(
                                 text = "/",
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontSize = 10.sp,
-                                    lineHeight = 13.sp
+                                    lineHeight = 14.sp
                                 ),
                                 color = colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
                                 maxLines = 1,
                                 softWrap = false
                             )
                             Text(
-                                text = pill.incomeText,
+                                text = incFormatted,
                                 style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 10.5.sp,
-                                    lineHeight = 13.sp
+                                    fontSize = 11.sp,
+                                    lineHeight = 14.sp
                                 ).tabular(),
                                 fontWeight = FontWeight.SemiBold,
                                 color = semantic.income,
@@ -971,13 +988,16 @@ private fun HeaderForeignCurrencyPillStrip(
                         }
                     }
                     else -> {
-                        val singleText = pill.expenseText ?: pill.incomeText.orEmpty()
+                        val singleRaw = pill.expenseText ?: pill.incomeText.orEmpty()
+                        val singleFormatted = remember(singleRaw, pill.code) {
+                            formatHeaderForeignSymbolAmount(singleRaw, pill.code)
+                        }
                         val singleColor = if (pill.expenseText != null) semantic.expense else semantic.income
                         Text(
-                            text = singleText,
+                            text = singleFormatted,
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 11.5.sp,
-                                lineHeight = 14.sp
+                                fontSize = 12.sp,
+                                lineHeight = 15.sp
                             ).tabular(),
                             fontWeight = FontWeight.SemiBold,
                             color = singleColor,
@@ -1004,27 +1024,29 @@ private fun MinimalHeaderIconButton(
     icon: ImageVector,
     contentDescription: String,
     active: Boolean,
+    pillFill: Color,
+    pillBorderColor: Color,
     onClick: () -> Unit
 ) {
+    val semantic = KairoTheme.semantic
     val colorScheme = MaterialTheme.colorScheme
-    val isGlass = KairoTheme.semantic.isLiquidGlass
+    val bg = if (active) {
+        colorScheme.primary.copy(alpha = if (semantic.isDark) 0.22f else 0.12f)
+    } else {
+        pillFill
+    }
+    val borderColor = if (active) {
+        colorScheme.primary.copy(alpha = if (semantic.isDark) 0.50f else 0.38f)
+    } else {
+        pillBorderColor
+    }
     Box(
         modifier = Modifier
             .size(30.dp)
             .liquidGlassPress(maxScale = 1.06f)
             .clip(CircleShape)
-            .then(
-                when {
-                    isGlass && active -> Modifier.liquidGlassWithin(
-                        shape = CircleShape,
-                        active = true,
-                        accentTint = colorScheme.primary
-                    )
-                    isGlass -> Modifier.liquidGlassWithin(shape = CircleShape, active = false)
-                    active -> Modifier.background(colorScheme.primary.copy(alpha = 0.11f))
-                    else -> Modifier.background(colorScheme.surfaceContainerLow)
-                }
-            )
+            .background(bg)
+            .border(0.75.dp, borderColor, CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {

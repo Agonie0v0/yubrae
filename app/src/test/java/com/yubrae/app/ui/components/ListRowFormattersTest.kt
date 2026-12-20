@@ -9,6 +9,7 @@ import com.yubrae.app.ui.screens.transactions.HeaderForeignCurrencyPillModel
 import com.yubrae.app.ui.screens.transactions.buildCompactRowDetail
 import com.yubrae.app.ui.screens.transactions.buildHeaderForeignCurrencyPills
 import com.yubrae.app.ui.screens.transactions.buildHeaderMetaFootnotePills
+import com.yubrae.app.ui.screens.transactions.formatHeaderForeignSymbolAmount
 import com.yubrae.app.ui.screens.transactions.formatRefundNetExpenseAmount
 import com.yubrae.app.ui.screens.transactions.resolveVisibleForeignCurrencyPills
 import com.yubrae.app.ui.viewmodel.aggregateForeignCurrencySummaries
@@ -213,6 +214,16 @@ class ListRowFormattersTest {
             listOf(HeaderForeignCurrencyPillModel("USD", "🇺🇸", null, null, masked = true)),
             maskedPills
         )
+    }
+
+    @Test
+    fun formatHeaderForeignSymbolAmount_prefixesCurrencySymbolBeforeNumber() {
+        assertEquals("+$280.39", formatHeaderForeignSymbolAmount("+280.39", "USD"))
+        assertEquals("-€14.80", formatHeaderForeignSymbolAmount("-14.80", "EUR"))
+        assertEquals("-¥2,160", formatHeaderForeignSymbolAmount("-2,160", "JPY"))
+        assertEquals("-₺225.00", formatHeaderForeignSymbolAmount("-225.00", "TRY"))
+        assertEquals("-S$0.38", formatHeaderForeignSymbolAmount("-0.38", "SGD"))
+        assertEquals("-CHF\u200912.00", formatHeaderForeignSymbolAmount("-12.00", "CHF"))
     }
 
     @Test
