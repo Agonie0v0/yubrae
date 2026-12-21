@@ -185,4 +185,62 @@ class KairoAccessibilityEventFastPathTest {
             }
         }
     }
+
+    @Test
+    fun resolvesWeChatPayOverlayDialogsWithoutStickingToBlockedChatWindowClass() {
+        val wechatPkg = "com.tencent.mm"
+        val launcherCls = "com.tencent.mm.ui.LauncherUI"
+        val chattingCls = "com.tencent.mm.ui.chatting.ChattingUI"
+        val orderInfoCls = "com.tencent.mm.plugin.wallet_core.ui.WalletOrderInfoNewUI"
+
+        // 1. 微信 Kinda / Wallet 支付弹窗覆盖在聊天窗口上时，直接切换为该安全支付弹窗类名（不再停留在 LauncherUI/ChattingUI）
+        val kindaDialog = "com.tencent.kinda.framework.widget.base.KindaPayDialog"
+        assertEquals(
+            kindaDialog,
+            KairoAccessibilityService.resolveNextTrackedWindowClass(
+                packageName = wechatPkg,
+                currentTrackedClass = chattingCls,
+                eventClassName = kindaDialog,
+                windowChanged = false,
+                isFullScreen = false
+            )
+        )
+        assertFalse(ScreenBillParser.isBlockedChatOrFeedWindow(wechatPkg, kindaDialog))
+
+        // 2. 微信全屏通用 Dialog 覆盖在被屏蔽的聊天窗口上时清空旧聊天类名，避免锁死后续事件
+        assertEquals(
+            "",
+            KairoAccessibilityService.resolveNextTrackedWindowClass(
+                packageName = wechatPkg,
+                currentTrackedClass = launcherCls,
+                eventClassName = "android.app.Dialog",
+                windowChanged = false,
+                isFullScreen = true
+            )
+        )
+
+        // 3. 聊天窗口上的普通非全屏菜单/小弹窗继续保持原聊天类名拦截，避免额外扫描
+        assertEquals(
+            chattingCls,
+            KairoAccessibilityService.resolveNextTrackedWindowClass(
+                packageName = wechatPkg,
+                currentTrackedClass = chattingCls,
+                eventClassName = "com.tencent.mm.ui.widget.dialog.MMAlertDialog",
+                windowChanged = false,
+                isFullScreen = false
+            )
+        )
+
+        // 4. 支付结果页上的普通小弹窗继续保留原支付页 Activity 类名
+        assertEquals(
+            orderInfoCls,
+            KairoAccessibilityService.resolveNextTrackedWindowClass(
+                packageName = wechatPkg,
+                currentTrackedClass = orderInfoCls,
+                eventClassName = "android.app.AlertDialog",
+                windowChanged = false,
+                isFullScreen = false
+            )
+        )
+    }
 }

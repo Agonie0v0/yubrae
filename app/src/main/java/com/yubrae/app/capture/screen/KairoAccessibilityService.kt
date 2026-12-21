@@ -321,11 +321,13 @@ class KairoAccessibilityService : AccessibilityService() {
 
         if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             val cls = event.className?.toString()?.trim().orEmpty()
-            if (isWindowClassCandidate(cls)) {
-                latestWindowClassName = cls
-            } else if (windowChanged || isFullScreenContainerSwitch(event, cls)) {
-                latestWindowClassName = ""
-            }
+            latestWindowClassName = resolveNextTrackedWindowClass(
+                packageName = pkg,
+                currentTrackedClass = latestWindowClassName,
+                eventClassName = cls,
+                windowChanged = windowChanged,
+                isFullScreen = event.isFullScreen
+            )
             if (ScreenBillParser.isBlockedChatOrFeedWindow(pkg, latestWindowClassName)) {
                 debugLog("event=WINDOW_STATE blocked pkg=$pkg cls=$latestWindowClassName")
                 flushPendingScanDiagnosticIfNeeded()
@@ -547,7 +549,13 @@ class KairoAccessibilityService : AccessibilityService() {
             val isDebugEnabled = settings?.accessibilityDiagnosticCaptureEnabled == true
             val shouldTrackEmptyDiag = isDebugEnabled || (
                 checkoutSessionTracker.hasActivePendingCheckout(nowMillis) &&
-                    (expectedPackage == PKG_ALIPAY || expectedPackage == PKG_TAOBAO)
+                    (expectedPackage == PKG_ALIPAY ||
+                        expectedPackage == PKG_TAOBAO ||
+                        expectedPackage == PKG_WECHAT)
+                ) || (
+                expectedPackage == PKG_WECHAT &&
+                    latestWindowPackage == PKG_WECHAT &&
+                    ScreenBillParser.isWeChatStrictPayWindowClass(expectedPackage, latestWindowClassName)
                 )
             if (shouldTrackEmptyDiag) {
                 if (isFinalAttempt) {
@@ -788,7 +796,7 @@ class KairoAccessibilityService : AccessibilityService() {
         }
         if (outcome.ignoredReason.isNotBlank() && outcome.draft == null && !outcome.shouldFallbackToLlm) {
             debugLog("attempt=$attempt pkg=${snapshot.packageName} -> IGNORED: ${outcome.ignoredReason}")
-            if (outcome.ignoredReason != "聊天或服务号对话框不触发") {
+            if (!shouldSuppressChatOrServiceIgnoredLog(snapshot, outcome.ignoredReason)) {
                 recordExplicitlyIgnoredDiagnosticIfNeeded(
                     snapshot = snapshot,
                     settings = settings,
@@ -1046,7 +1054,7 @@ class KairoAccessibilityService : AccessibilityService() {
         isFinalAttempt: Boolean
     ) {
         val baseReason = outcome?.ignoredReason.orEmpty().trim()
-        if (baseReason == "聊天或服务号对话框不触发") {
+        if (shouldSuppressChatOrServiceIgnoredLog(snapshot, baseReason)) {
             clearPendingScanDiagnostic()
             return
         }
@@ -1161,7 +1169,7 @@ class KairoAccessibilityService : AccessibilityService() {
         nodeStats: String = ""
     ) {
         val baseReason = outcome?.ignoredReason.orEmpty().trim()
-        if (baseReason == "聊天或服务号对话框不触发") return
+        if (shouldSuppressChatOrServiceIgnoredLog(snapshot, baseReason)) return
 
         val debugCaptureEnabled = settings?.accessibilityDiagnosticCaptureEnabled == true
         val isExplicitWeChatP2pDetail = screenBillParser.isExplicitWeChatTransferOrRedPacketDetailWindow(
@@ -1179,7 +1187,7 @@ class KairoAccessibilityService : AccessibilityService() {
         } else {
             ""
         }
-        if (probeReason == "聊天或服务号对话框不触发") return
+        if (shouldSuppressChatOrServiceIgnoredLog(snapshot, probeReason)) return
 
         val resolvedReason = when {
             isExplicitUnpaidOrFailed -> "待付款/支付失败/已取消页面，不触发记账"
@@ -1945,12 +1953,11 @@ class KairoAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun isFullScreenContainerSwitch(event: AccessibilityEvent, cls: String): Boolean {
-        if (!event.isFullScreen || cls.isBlank()) return false
-        return !cls.endsWith("Dialog", ignoreCase = true) &&
-            !cls.endsWith("PopupWindow", ignoreCase = true) &&
-            !cls.endsWith("Toast", ignoreCase = true)
-    }
+    private fun shouldSuppressChatOrServiceIgnoredLog(
+        snapshot: ScreenSnapshot,
+        reason: String
+    ): Boolean = reason == "聊天或服务号对话框不触发" &&
+        !ScreenBillParser.isWeChatStrictPayWindowClass(snapshot.packageName, snapshot.className)
 
     private fun debugLog(msg: String) {
         if (BuildConfig.DEBUG) {
@@ -1962,6 +1969,7 @@ class KairoAccessibilityService : AccessibilityService() {
         private const val TAG = "KairoA11y"
         private const val PKG_ALIPAY = "com.eg.android.AlipayGphone"
         private const val PKG_TAOBAO = "com.taobao.taobao"
+        private const val PKG_WECHAT = "com.tencent.mm"
         private const val EMPTY_SECURE_WINDOW_REASON =
             "支付或结账窗口节点采集为空（可能受系统安全窗口 FLAG_SECURE 限制）"
         private val WINDOW_STATE_RETRY_DELAYS = longArrayOf(60L, 220L, 500L, 900L, 1500L)
@@ -2028,6 +2036,41 @@ class KairoAccessibilityService : AccessibilityService() {
             }
             if (hasForbidden) return emptyList()
             return lines.toList()
+        }
+
+        internal fun isFullScreenContainerSwitch(isFullScreen: Boolean, cls: String): Boolean {
+            if (!isFullScreen || cls.isBlank()) return false
+            return !cls.endsWith("Dialog", ignoreCase = true) &&
+                !cls.endsWith("PopupWindow", ignoreCase = true) &&
+                !cls.endsWith("Toast", ignoreCase = true)
+        }
+
+        internal fun resolveNextTrackedWindowClass(
+            packageName: String,
+            currentTrackedClass: String,
+            eventClassName: String,
+            windowChanged: Boolean,
+            isFullScreen: Boolean
+        ): String {
+            val cls = eventClassName.trim()
+            if (isWindowClassCandidate(cls) ||
+                (packageName.equals(PKG_WECHAT, ignoreCase = true) &&
+                    cls.endsWith("Dialog", ignoreCase = true) &&
+                    ScreenBillParser.isWeChatStrictPayWindowClass(packageName, cls))
+            ) {
+                return cls
+            }
+            if (windowChanged || isFullScreenContainerSwitch(isFullScreen, cls)) {
+                return ""
+            }
+            if (packageName.equals(PKG_WECHAT, ignoreCase = true) &&
+                isFullScreen &&
+                cls.endsWith("Dialog", ignoreCase = true) &&
+                ScreenBillParser.isBlockedChatOrFeedWindow(packageName, currentTrackedClass)
+            ) {
+                return ""
+            }
+            return currentTrackedClass
         }
 
         internal fun isWindowClassCandidate(cls: String): Boolean {

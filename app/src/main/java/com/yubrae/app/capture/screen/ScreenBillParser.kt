@@ -215,7 +215,15 @@ class ScreenBillParser(
         val fieldResult = extractFields(lines)
         val fields = fieldResult.fields
 
-        if (isChatOrServiceFeedContext(snapshot.packageName, lowerLines, fields)) return null
+        val isChatOrService = isChatOrServiceFeedContext(
+            packageName = snapshot.packageName,
+            className = snapshot.className,
+            lines = lines,
+            lowerLines = lowerLines,
+            fields = fields,
+            ignoredLineIndices = fieldResult.ignoredLineIndices
+        )
+        if (isChatOrService) return null
         if (hasExplicitFailureOrCancelMarker(lowerLines)) return null
 
         val hasDetailHeader = lowerLines.any { line ->
@@ -289,17 +297,32 @@ class ScreenBillParser(
                     line.startsWith("已选中,") ||
                     line.startsWith("已选中，")
             }
+            val hasWeChatQrPayButton = pkgLower == PKG_WECHAT &&
+                lowerLines.any { line ->
+                    line == "付款" || line == "支付" || line == "确认付款" || line == "立即付款"
+                } &&
+                lowerLines.any { line ->
+                    line.startsWith("付款给") ||
+                        line.contains("向商家付款") ||
+                        line.contains("向商户付款") ||
+                        line.contains("给商户付款") ||
+                        line.contains("向个人付款") ||
+                        line == "金额" ||
+                        line.startsWith("付款金额")
+                } &&
+                !lowerLines.any { it.contains("二维码收款") || it.contains("赞赏码") }
             val hasPopupCashierSignal = (isAlipayMspCashierClass && !hasHardCartOrBrowseBlocker) ||
                 hasCashierAuthOrPopupAnchor ||
                 hasStrongCashierAction ||
                 hasMspPayButton ||
+                hasWeChatQrPayButton ||
                 (hasSoftCashierAnchor && hasAlipayMethodCue)
             val isStage1Cashier = when {
                 hasHardCartOrBrowseBlocker -> false
                 isAlipayMspCashierClass -> true
                 hasStage0SubmitOrConfirm && pkgLower in ECOMMERCE_AND_DELIVERY_PACKAGES -> hasPopupCashierSignal
                 hasStandaloneCartOnly -> hasPopupCashierSignal
-                hasStrongCashierAction || hasMspPayButton -> true
+                hasStrongCashierAction || hasMspPayButton || hasWeChatQrPayButton -> true
                 (hasSoftCashierAnchor || hasMspAmountAnchor) && !hasStage0SubmitOrConfirm && !hasUnpaidOrderCue -> true
                 else -> false
             }
@@ -520,7 +543,15 @@ class ScreenBillParser(
         val hasStandaloneCartIcon = lowerLines.any { it.contains("购物车") }
 
         // 严守防误触：排除聊天/服务号/账单列表/多卡片订单列表/已忽略状态
-        if (isChatOrServiceFeedContext(snapshot.packageName, lowerLines, fields)) return null
+        val isChatOrService = isChatOrServiceFeedContext(
+            packageName = snapshot.packageName,
+            className = snapshot.className,
+            lines = lines,
+            lowerLines = lowerLines,
+            fields = fields,
+            ignoredLineIndices = fieldResult.ignoredLineIndices
+        )
+        if (isChatOrService) return null
         if (isBillListOverviewScreen(lowerLines, fields)) return null
         if (isMultiCardOrderList(lowerLines)) return null
         if (detectIgnoredStatus(lines, fields) != null) return null
@@ -674,7 +705,8 @@ class ScreenBillParser(
     ): Boolean {
         if (!isWatchedPackage(snapshot.packageName)) return false
         if (isBlockedChatOrFeedWindow(snapshot.packageName, snapshot.className)) return false
-        if (parseIgnoredReason == "聊天或服务号对话框不触发") return false
+        val isWeChatStrictPayWindow = isWeChatStrictPayWindowClass(snapshot.packageName, snapshot.className)
+        if (parseIgnoredReason == "聊天或服务号对话框不触发" && !isWeChatStrictPayWindow) return false
         if (isExplicitWeChatTransferOrRedPacketDetailWindow(snapshot.packageName, snapshot.className)) {
             return snapshot.texts.isNotEmpty() || snapshot.nodes.isNotEmpty()
         }
@@ -728,13 +760,21 @@ class ScreenBillParser(
             return true
         }
 
-        if (!isChatOrServiceFeedContext(snapshot.packageName, lowerLines, fields) &&
+        val isChatOrService = isChatOrServiceFeedContext(
+            packageName = snapshot.packageName,
+            className = snapshot.className,
+            lines = lines,
+            lowerLines = lowerLines,
+            fields = fields,
+            ignoredLineIndices = fieldResult.ignoredLineIndices
+        )
+        if (!isChatOrService &&
             isWeChatThirdPartyGroupTransfer(lines, lowerLines, fields)
         ) {
             return true
         }
 
-        if (isChatOrServiceFeedContext(snapshot.packageName, lowerLines, fields)) return false
+        if (isChatOrService && !isWeChatStrictPayWindow) return false
 
         return lowerLines.any { line ->
             DIAGNOSTIC_STRONG_CUES.any { cue -> line.contains(cue) }
@@ -3895,16 +3935,7 @@ class ScreenBillParser(
             .toSet()
             .size
 
-        // 微信支付 / 支付宝服务号通知卡片标题（若已有账单详情头、详情锚点或 >=2 个强详情字段，避免误杀含「微信支付分」的真实账单）
-        if (!hasDetailHeader &&
-            !hasDetailAnchorMarker &&
-            strongDetailOnlyCount < 2 &&
-            SERVICE_CARD_TITLES.any { title -> lowerLines.any { it.contains(title) } }
-        ) {
-            return ScreenPageKind.UNKNOWN to "聊天或服务号对话框不触发"
-        }
-
-        // 微信支付服务号对话框底部菜单特征
+        // 微信支付服务号对话框底部菜单特征（优先于任何支付成功短语，严格屏蔽服务号消息流）
         val hasServiceBottomMenu = (lowerLines.contains("我的账单") && lowerLines.contains("支付服务")) ||
             (lowerLines.contains("我的账单") && lowerLines.contains("更多服务")) ||
             (lowerLines.contains("账单") && lowerLines.contains("支付服务"))
@@ -3923,10 +3954,51 @@ class ScreenBillParser(
             voucherKeyCounts[matchedKey] = nextCount
         }
 
-        // 聊天红包 / 转账消息气泡强特征（排除带完整账单服务锚点的真实详情页）
+        val hasStrictPaySuccessPhrase = hasStrictPaySuccessResultPhrase(lines, fields)
+        val hasPrepayCheckoutMarker = visibleLowerLines.any { line ->
+            PREPAY_CHECKOUT_MARKERS.any { line == it || line.startsWith(it) }
+        }
+        val isWeChatOrAlipay = packageName.equals(PKG_WECHAT, ignoreCase = true) ||
+            packageName.equals(PKG_ALIPAY, ignoreCase = true)
+        val doneKeywords = if (isWeChatOrAlipay) {
+            WALLET_STRICT_DONE_ANCHOR_KEYWORDS
+        } else {
+            DONE_ANCHOR_KEYWORDS
+        }
+        val hasDoneAnchor = lowerLines.any { line ->
+            doneKeywords.any { line == it || line.startsWith("$it(") || line.startsWith("$it（") }
+        }
+        val isLikelyRealPaySuccessWithPromo = hasStrictPaySuccessPhrase &&
+            !hasPrepayCheckoutMarker &&
+            (hasDoneAnchor ||
+                isWeChatStrictPayWindowClass(packageName, className) ||
+                hasValidStandalonePositiveAmountLine(lines, ignoredLineIndices))
+
+        // 微信支付 / 支付宝服务号通知卡片标题（若已有账单详情头、详情锚点或 >=2 个强详情字段，避免误杀含「微信支付分」的真实账单；
+        // 真实支付成功页底部常带「微信支付分 / 微信支付小助手」推广位，需避免误杀，但仍严格拦截「微信支付凭证 / 付款成功通知」等服务号卡片）
+        val blockedServiceCardTitles = if (isLikelyRealPaySuccessWithPromo) {
+            SERVICE_CARD_TITLES.filterNot { it in PAY_SUCCESS_PROMO_SERVICE_TITLES }
+        } else {
+            SERVICE_CARD_TITLES
+        }
+        if (!hasDetailHeader &&
+            !hasDetailAnchorMarker &&
+            strongDetailOnlyCount < 2 &&
+            blockedServiceCardTitles.any { title -> lowerLines.any { it.contains(title) } }
+        ) {
+            return ScreenPageKind.UNKNOWN to "聊天或服务号对话框不触发"
+        }
+
+        // 聊天红包 / 转账消息气泡强特征（排除带完整账单服务锚点的真实详情页；
+        // 真实支付成功页底部优惠卡片常带「点击领取 / 领取红包」，仅对这两项营销文案在强支付成功页上豁免，其余聊天红包/转账气泡词保持 100% 严格屏蔽）
+        val blockedChatBubbleMarkers = if (isLikelyRealPaySuccessWithPromo) {
+            CHAT_BUBBLE_MARKERS.filterNot { it in PAY_SUCCESS_PROMO_BUBBLE_MARKERS }
+        } else {
+            CHAT_BUBBLE_MARKERS
+        }
         if (!hasDetailAnchorMarker &&
             strongDetailOnlyCount < 2 &&
-            CHAT_BUBBLE_MARKERS.any { marker -> lowerLines.any { matchesChatBubbleMarker(it, marker) } }
+            blockedChatBubbleMarkers.any { marker -> lowerLines.any { matchesChatBubbleMarker(it, marker) } }
         ) {
             return ScreenPageKind.UNKNOWN to "聊天或服务号对话框不触发"
         }
@@ -3990,23 +4062,10 @@ class ScreenBillParser(
             }
         }
 
-        val hasPrepayCheckoutMarker = visibleLowerLines.any { line ->
-            PREPAY_CHECKOUT_MARKERS.any { line == it || line.startsWith(it) }
-        }
         if (hasPrepayCheckoutMarker && !hasPaySuccessPhrase && !hasDetailHeader && distinctDetailKeys < 2) {
             return ScreenPageKind.UNKNOWN to "待付款/收银台页面不触发"
         }
 
-        val isWeChatOrAlipay = packageName.equals(PKG_WECHAT, ignoreCase = true) ||
-            packageName.equals(PKG_ALIPAY, ignoreCase = true)
-        val doneKeywords = if (isWeChatOrAlipay) {
-            WALLET_STRICT_DONE_ANCHOR_KEYWORDS
-        } else {
-            DONE_ANCHOR_KEYWORDS
-        }
-        val hasDoneAnchor = lowerLines.any { line ->
-            doneKeywords.any { line == it || line.startsWith("$it(") || line.startsWith("$it（") }
-        }
         val hasStrictResultDoneButton = lowerLines.any { line ->
             STRICT_PAY_RESULT_DONE_BUTTONS.any { line == it || line.startsWith("$it(") || line.startsWith("$it（") }
         }
@@ -4047,7 +4106,10 @@ class ScreenBillParser(
                     BANK_RESULT_ANCHORS.any { line.contains(it) }
                 }
             val matched = when {
-                isWeChat -> hasDoneAnchor || hasDetailHeader || distinctDetailKeys >= 1
+                isWeChat -> hasDoneAnchor || hasDetailHeader || distinctDetailKeys >= 1 ||
+                    (hasStrictPaySuccessPhrase &&
+                        !hasPrepayCheckoutMarker &&
+                        hasValidStandalonePositiveAmountLine(lines, ignoredLineIndices))
                 isAlipay -> hasDoneAnchor || hasDetailHeader || distinctDetailKeys >= 1 ||
                     (!hasPrepayCheckoutMarker && hasValidStandalonePositiveAmountLine(lines, ignoredLineIndices))
                 else -> hasBankOrDetailAnchor
@@ -4507,10 +4569,32 @@ class ScreenBillParser(
         }
     }
 
+    private fun hasStrictPaySuccessResultPhrase(
+        lines: List<String>,
+        fields: List<ExtractedField>
+    ): Boolean = lines.take(16).any { line ->
+        val lower = line.lowercase(Locale.ROOT)
+        !lower.contains('?') && !lower.contains('？') &&
+            STRICT_PAY_SUCCESS_RESULT_PHRASES.any { phrase ->
+                lower == phrase ||
+                    lower.startsWith("$phrase ") ||
+                    lower.startsWith("$phrase，") ||
+                    lower.startsWith("$phrase!") ||
+                    lower.startsWith("$phrase！")
+            }
+    } || fields.any { field ->
+        field.key == FieldKey.STATUS && STRICT_PAY_SUCCESS_RESULT_PHRASES.any {
+            field.value.lowercase(Locale.ROOT).contains(it)
+        }
+    }
+
     private fun isChatOrServiceFeedContext(
         packageName: String,
         lowerLines: List<String>,
-        fields: List<ExtractedField>
+        fields: List<ExtractedField>,
+        className: String = "",
+        lines: List<String> = lowerLines,
+        ignoredLineIndices: Set<Int> = emptySet()
     ): Boolean {
         val lowerJoined = lowerLines.joinToString("\n")
         if (CHAT_STRONG_MARKERS.any { lowerJoined.contains(it) }) return true
@@ -4526,6 +4610,14 @@ class ScreenBillParser(
             (lowerLines.contains("账单") && lowerLines.contains("支付服务"))
         if (hasServiceBottomMenu) return true
 
+        val voucherKeyCounts = HashMap<String, Int>(4)
+        for (line in lowerLines) {
+            val matchedKey = matchRepeatedVoucherKey(line) ?: continue
+            val nextCount = (voucherKeyCounts[matchedKey] ?: 0) + 1
+            if (nextCount >= 2) return true
+            voucherKeyCounts[matchedKey] = nextCount
+        }
+
         val hasDetailHeader = lowerLines.any { line ->
             DETAIL_HEADER_KEYWORDS.any { line == it || line.startsWith("$it ") || line.startsWith("$it·") }
         }
@@ -4538,13 +4630,43 @@ class ScreenBillParser(
             .toSet()
             .size
 
+        val hasStrictPaySuccessPhrase = hasStrictPaySuccessResultPhrase(lines, fields)
+        val hasPrepayCheckoutMarker = lowerLines.any { line ->
+            PREPAY_CHECKOUT_MARKERS.any { line == it || line.startsWith(it) }
+        }
+        val isWeChatOrAlipay = packageName.equals(PKG_WECHAT, ignoreCase = true) ||
+            packageName.equals(PKG_ALIPAY, ignoreCase = true)
+        val doneKeywords = if (isWeChatOrAlipay) {
+            WALLET_STRICT_DONE_ANCHOR_KEYWORDS
+        } else {
+            DONE_ANCHOR_KEYWORDS
+        }
+        val hasDoneAnchor = lowerLines.any { line ->
+            doneKeywords.any { line == it || line.startsWith("$it(") || line.startsWith("$it（") }
+        }
+        val isLikelyRealPaySuccessWithPromo = hasStrictPaySuccessPhrase &&
+            !hasPrepayCheckoutMarker &&
+            (hasDoneAnchor ||
+                isWeChatStrictPayWindowClass(packageName, className) ||
+                hasValidStandalonePositiveAmountLine(lines, ignoredLineIndices))
+
+        val blockedServiceCardTitles = if (isLikelyRealPaySuccessWithPromo) {
+            SERVICE_CARD_TITLES.filterNot { it in PAY_SUCCESS_PROMO_SERVICE_TITLES }
+        } else {
+            SERVICE_CARD_TITLES
+        }
         if (!hasDetailHeader && !hasDetailAnchorMarker && strongDetailOnlyCount < 2 &&
-            SERVICE_CARD_TITLES.any { title -> lowerLines.any { it.contains(title) } }
+            blockedServiceCardTitles.any { title -> lowerLines.any { it.contains(title) } }
         ) {
             return true
         }
+        val blockedChatBubbleMarkers = if (isLikelyRealPaySuccessWithPromo) {
+            CHAT_BUBBLE_MARKERS.filterNot { it in PAY_SUCCESS_PROMO_BUBBLE_MARKERS }
+        } else {
+            CHAT_BUBBLE_MARKERS
+        }
         if (!hasDetailAnchorMarker && strongDetailOnlyCount < 2 &&
-            CHAT_BUBBLE_MARKERS.any { marker -> lowerLines.any { matchesChatBubbleMarker(it, marker) } }
+            blockedChatBubbleMarkers.any { marker -> lowerLines.any { matchesChatBubbleMarker(it, marker) } }
         ) {
             return true
         }
@@ -4554,14 +4676,6 @@ class ScreenBillParser(
             ALIPAY_FEED_CARD_MARKERS.any { marker -> lowerLines.any { it.contains(marker) } }
         ) {
             return true
-        }
-
-        val voucherKeyCounts = HashMap<String, Int>(4)
-        for (line in lowerLines) {
-            val matchedKey = matchRepeatedVoucherKey(line) ?: continue
-            val nextCount = (voucherKeyCounts[matchedKey] ?: 0) + 1
-            if (nextCount >= 2) return true
-            voucherKeyCounts[matchedKey] = nextCount
         }
 
         val cardJumpDetailCount = lowerLines.count { line ->
@@ -7760,6 +7874,32 @@ class ScreenBillParser(
             return rule.blockedTokens.any { lowerCls.contains(it) }
         }
 
+        fun isWeChatStrictPayWindowClass(packageName: String, className: String): Boolean {
+            if (!packageName.equals(PKG_WECHAT, ignoreCase = true)) return false
+            val lowerCls = className.trim().lowercase(Locale.ROOT)
+            if (lowerCls.isEmpty()) return false
+            return WECHAT_STRICT_PAY_WINDOW_CLASSES.any { lowerCls.contains(it) }
+        }
+
+        private val WECHAT_STRICT_PAY_WINDOW_CLASSES = listOf(
+            "walletorderinfonewui",
+            "walletorderinfo",
+            "walletpaidsuccessui",
+            "mallorderdetailinfoui",
+            "mallorder",
+            "uipagefragmentactivity",
+            "remittancedetailui",
+            "remittanceresui",
+            "remittancebusi",
+            "remittanceresult",
+            "remittanceui",
+            "walletrefundsuccessui",
+            "kinda",
+            "tenpay",
+            "wallet",
+            "collect"
+        )
+
         private val WECHAT_SAFE_WINDOW_CLASSES = listOf(
             "mmwebviewui",
             "walletorderinfonewui",
@@ -7770,6 +7910,9 @@ class ScreenBillParser(
             "uipagefragmentactivity",
             "remittancedetailui",
             "remittanceresui",
+            "remittancebusi",
+            "remittanceresult",
+            "remittanceui",
             "walletrefundsuccessui",
             "wxliteapp",
             "liteapp",
@@ -9061,6 +9204,10 @@ class ScreenBillParser(
             "支付成功凭证", "转账过期退还通知", "微信支付分", "微信支付小助手"
         )
 
+        private val PAY_SUCCESS_PROMO_SERVICE_TITLES = setOf(
+            "微信支付分", "微信支付小助手"
+        )
+
         private val CARD_JUMP_DETAIL_BUTTONS = listOf(
             "查看账单详情", "点击查看详情", "查看消费明细"
         )
@@ -9073,6 +9220,10 @@ class ScreenBillParser(
             "恭喜发财", "大吉大利", "领取红包", "查看红包", "发红包给你",
             "转账给你", "待确认收钱", "待确认收款", "朋友已确认收钱",
             "已被对方领取", "已被对方领完", "点击领取", "收款后存入零钱"
+        )
+
+        private val PAY_SUCCESS_PROMO_BUBBLE_MARKERS = setOf(
+            "点击领取", "领取红包"
         )
 
         private val ALIPAY_FEED_CARD_MARKERS = listOf(
@@ -9110,6 +9261,12 @@ class ScreenBillParser(
             "交易单号", "转账单号", "商户单号", "商户订单号", "订单号", "订单编号",
             "本服务由财付通提供", "账单服务", "发起群收款", "申请电子凭证", "申请转账电子凭证",
             "在此商户的交易", "查看往来记录", "查看往来转账", "对订单有疑惑", "对此订单有疑问", "对订单有疑问"
+        )
+
+        private val STRICT_PAY_SUCCESS_RESULT_PHRASES = listOf(
+            "支付成功", "付款成功", "交易成功", "消费成功",
+            "支付完成", "付款完成", "免密支付成功", "扣款成功",
+            "payment successful", "transaction successful"
         )
 
         private val PAY_SUCCESS_PHRASES = listOf(
@@ -9467,12 +9624,12 @@ class ScreenBillParser(
         )
 
         private val PAY_SUCCESS_PROMO_NOISE_REGEX = Regex(
-            "(?:摇一摇|有优惠|可叠加|立减金|随机立减|最高立减|淘宝闪购|京东秒杀|百亿补贴|优惠券|代金券|领券|立即领取|点击领取|去领取|去看看|去使用|去抽奖|抽奖|支付有礼|支付有优惠|天天领红包|免费领|稍等一下|本服务由财付通提供|猜你喜欢|广告|推广|赞助)",
+            "(?:摇一摇|有优惠|可叠加|立减金|随机立减|最高立减|淘宝闪购|京东秒杀|百亿补贴|优惠券|代金券|领券|立即领取|点击领取|领取红包|去领取|去看看|去使用|去抽奖|抽奖|支付有礼|支付有优惠|天天领红包|免费领|稍等一下|微信支付分|微信支付小助手|本服务由财付通提供|猜你喜欢|广告|推广|赞助)",
             RegexOption.IGNORE_CASE
         )
 
         private val TAOBAO_OWN_PAY_SUCCESS_PROMO_NOISE_REGEX = Regex(
-            "(?:摇一摇|有优惠|可叠加|立减金|随机立减|最高立减|京东秒杀|百亿补贴|优惠券|代金券|领券|立即领取|点击领取|去领取|去看看|去使用|去抽奖|抽奖|支付有礼|支付有优惠|天天领红包|免费领|稍等一下|本服务由财付通提供|猜你喜欢|广告|推广|赞助)",
+            "(?:摇一摇|有优惠|可叠加|立减金|随机立减|最高立减|京东秒杀|百亿补贴|优惠券|代金券|领券|立即领取|点击领取|领取红包|去领取|去看看|去使用|去抽奖|抽奖|支付有礼|支付有优惠|天天领红包|免费领|稍等一下|微信支付分|微信支付小助手|本服务由财付通提供|猜你喜欢|广告|推广|赞助)",
             RegexOption.IGNORE_CASE
         )
 

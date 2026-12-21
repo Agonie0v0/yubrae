@@ -7569,4 +7569,140 @@ class ScreenBillParserTest {
         assertEquals("公交卡", genericTransitOutcome.draft!!.merchant)
         assertEquals("地铁公交", genericTransitOutcome.draft!!.categoryName)
     }
+
+    @Test
+    fun parsesWeChatQrScanPaySuccessWithPromoBannersOrMissingDoneAndBlocksRealChatOrServiceCards() = runTest {
+        val (fullAliases, fullAccounts, fullCategories) = loadFullSeedCatalog()
+
+        // 1. 微信扫码支付成功页底部带「微信支付有优惠 · 点击领取」「领取红包」「微信支付分」「微信支付小助手」推广位
+        val promoCases = listOf(
+            Triple(
+                "点击领取优惠卡",
+                "com.tencent.mm.framework.app.UIPageFragmentActivity",
+                listOf("支付成功", "全家便利店(江北店)", "¥12.50", "微信支付有优惠", "点击领取", "完成")
+            ),
+            Triple(
+                "商户领券领取红包",
+                "com.tencent.mm.plugin.remittance.ui.RemittanceBusiResultUI",
+                listOf("支付成功", "蜜雪冰城", "¥7.00", "商户发福利", "领取红包", "完成")
+            ),
+            Triple(
+                "底部微信支付分推荐",
+                "com.tencent.mm.plugin.wallet_core.ui.WalletOrderInfoNewUI",
+                listOf("支付成功", "瑞幸咖啡", "¥19.90", "微信支付分", "先享后付免押", "完成")
+            ),
+            Triple(
+                "底部微信支付小助手推广",
+                "com.tencent.mm.framework.app.UIPageFragmentActivity",
+                listOf("支付成功", "霸王茶姬", "¥18.00", "微信支付小助手", "点击领取", "完成")
+            ),
+            Triple(
+                "完成按钮在首屏外或未渲染的扫码支付成功页",
+                "com.tencent.mm.plugin.remittance.ui.RemittanceBusiResultUI",
+                listOf("支付成功", "罗森便利店", "¥15.80", "微信支付有优惠", "点击领取")
+            )
+        )
+        for ((label, cls, texts) in promoCases) {
+            val snap = ScreenSnapshot(
+                packageName = "com.tencent.mm",
+                className = cls,
+                texts = texts
+            )
+            val outcome = parser.parse(snap, fullAliases, fullAccounts, fullCategories)
+            assertEquals("Expected PAY_SUCCESS for $label", ScreenPageKind.PAY_SUCCESS, outcome.pageKind)
+            assertNotNull("Expected non-null draft for $label", outcome.draft)
+            assertEquals("Expected EXPENSE for $label", TransactionType.EXPENSE, outcome.draft!!.type)
+            assertTrue("Expected positive amount for $label", outcome.draft!!.origAmountMicros > 0L)
+            assertFalse(
+                "Promo text must not leak into merchant for $label: ${outcome.draft!!.merchant}",
+                outcome.draft!!.merchant.contains("点击领取") ||
+                    outcome.draft!!.merchant.contains("领取红包") ||
+                    outcome.draft!!.merchant.contains("微信支付分") ||
+                    outcome.draft!!.merchant.contains("微信支付小助手") ||
+                    outcome.draft!!.merchant.contains("有优惠")
+            )
+            val completionSignal = parser.detectCheckoutCompletionSignal(snap)
+            assertNotNull("Expected completion signal for $label", completionSignal)
+            assertTrue("Expected strong paid signal for $label", completionSignal!!.isStrongPaidSignal)
+        }
+
+        // 2. 微信扫码输金额页（付款给 xxx + 付款按钮 + 金额）提取 Stage 1 收银台上下文
+        val qrScanInputSnap = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.remittance.ui.RemittanceBusiUI",
+            texts = listOf("向商家付款", "付款给 全家便利店", "金额", "¥12.50", "添加备注", "付款")
+        )
+        val stage1 = parser.extractPendingCheckout(qrScanInputSnap)
+        assertNotNull("Expected Stage 1 checkout for WeChat QR scan input", stage1)
+        assertTrue(stage1!!.isCashierStage)
+        assertEquals(MoneyAmount.parseToMicros("12.50"), stage1.origAmountMicros)
+        assertEquals("全家便利店", stage1.merchant)
+
+        // 我的付款码/收款码页面（含二维码收款）不得误触发 Stage 1
+        val myPayCodeSnap = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.offline.ui.WalletOfflineCoinPurseUI",
+            texts = listOf("收付款", "向商家付款", "二维码收款", "优先使用零钱付款", "付款")
+        )
+        assertNull(parser.extractPendingCheckout(myPayCodeSnap))
+
+        // 3. 反向防误触回归：真实聊天红包气泡与微信支付服务号凭证消息流继续严格拦截
+        val chatRedPacketBubble = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "",
+            texts = listOf("微信红包", "恭喜发财，大吉大利", "领取红包")
+        )
+        val chatOutcome = parser.parse(chatRedPacketBubble, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.UNKNOWN, chatOutcome.pageKind)
+        assertEquals("聊天或服务号对话框不触发", chatOutcome.ignoredReason)
+
+        val chatFakeSuccessWithRedPacket = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "",
+            texts = listOf("支付成功", "恭喜发财，大吉大利", "领取红包", "¥20.00")
+        )
+        val chatFakeOutcome = parser.parse(chatFakeSuccessWithRedPacket, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.UNKNOWN, chatFakeOutcome.pageKind)
+        assertEquals("聊天或服务号对话框不触发", chatFakeOutcome.ignoredReason)
+
+        val serviceAccountVoucherCard = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "",
+            texts = listOf("微信支付凭证", "支付成功", "¥12.50", "微信支付分", "查看账单详情")
+        )
+        val serviceOutcome = parser.parse(serviceAccountVoucherCard, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.UNKNOWN, serviceOutcome.pageKind)
+        assertEquals("聊天或服务号对话框不触发", serviceOutcome.ignoredReason)
+
+        val serviceAccountBottomMenu = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "",
+            texts = listOf("支付成功", "全家便利店", "¥12.50", "完成", "我的账单", "支付服务")
+        )
+        val menuOutcome = parser.parse(serviceAccountBottomMenu, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.UNKNOWN, menuOutcome.pageKind)
+        assertEquals("聊天或服务号对话框不触发", menuOutcome.ignoredReason)
+
+        // 4. 微信严格支付窗口白名单与诊断日志不再静默黑盒吞掉
+        assertTrue(
+            ScreenBillParser.isWeChatStrictPayWindowClass(
+                "com.tencent.mm",
+                "com.tencent.mm.plugin.remittance.ui.RemittanceBusiResultUI"
+            )
+        )
+        assertFalse(
+            ScreenBillParser.isWeChatStrictPayWindowClass(
+                "com.tencent.mm",
+                "com.tencent.mm.ui.LauncherUI"
+            )
+        )
+        val strictPayDiagnosticSnap = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.remittance.ui.RemittanceBusiResultUI",
+            texts = listOf("支付成功", "微信支付凭证", "查看账单详情")
+        )
+        assertTrue(
+            parser.shouldRecordDiagnosticLog(strictPayDiagnosticSnap, "聊天或服务号对话框不触发")
+        )
+    }
 }
