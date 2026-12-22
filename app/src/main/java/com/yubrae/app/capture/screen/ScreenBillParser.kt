@@ -212,6 +212,7 @@ class ScreenBillParser(
 
         val lines = effectiveLines.map { it.text }
         val lowerLines = lines.map { it.lowercase(Locale.ROOT) }
+        if (hasNumericKeypadInputScreen(lowerLines)) return null
         val fieldResult = extractFields(lines)
         val fields = fieldResult.fields
 
@@ -297,32 +298,17 @@ class ScreenBillParser(
                     line.startsWith("已选中,") ||
                     line.startsWith("已选中，")
             }
-            val hasWeChatQrPayButton = pkgLower == PKG_WECHAT &&
-                lowerLines.any { line ->
-                    line == "付款" || line == "支付" || line == "确认付款" || line == "立即付款"
-                } &&
-                lowerLines.any { line ->
-                    line.startsWith("付款给") ||
-                        line.contains("向商家付款") ||
-                        line.contains("向商户付款") ||
-                        line.contains("给商户付款") ||
-                        line.contains("向个人付款") ||
-                        line == "金额" ||
-                        line.startsWith("付款金额")
-                } &&
-                !lowerLines.any { it.contains("二维码收款") || it.contains("赞赏码") }
             val hasPopupCashierSignal = (isAlipayMspCashierClass && !hasHardCartOrBrowseBlocker) ||
                 hasCashierAuthOrPopupAnchor ||
                 hasStrongCashierAction ||
                 hasMspPayButton ||
-                hasWeChatQrPayButton ||
                 (hasSoftCashierAnchor && hasAlipayMethodCue)
             val isStage1Cashier = when {
                 hasHardCartOrBrowseBlocker -> false
                 isAlipayMspCashierClass -> true
                 hasStage0SubmitOrConfirm && pkgLower in ECOMMERCE_AND_DELIVERY_PACKAGES -> hasPopupCashierSignal
                 hasStandaloneCartOnly -> hasPopupCashierSignal
-                hasStrongCashierAction || hasMspPayButton || hasWeChatQrPayButton -> true
+                hasStrongCashierAction || hasMspPayButton -> true
                 (hasSoftCashierAnchor || hasMspAmountAnchor) && !hasStage0SubmitOrConfirm && !hasUnpaidOrderCue -> true
                 else -> false
             }
@@ -531,6 +517,7 @@ class ScreenBillParser(
 
         val lines = effectiveLines.map { it.text }
         val lowerLines = lines.map { it.lowercase(Locale.ROOT) }
+        if (hasNumericKeypadInputScreen(lowerLines)) return null
         val fieldResult = extractFields(lines)
         val fields = fieldResult.fields
 
@@ -3757,6 +3744,15 @@ class ScreenBillParser(
         return null
     }
 
+    private fun hasNumericKeypadInputScreen(lowerLines: List<String>): Boolean {
+        val distinctDigits = lowerLines
+            .asSequence()
+            .map { it.trim() }
+            .filter { it.length == 1 && it[0] in '0'..'9' }
+            .toSet()
+        return distinctDigits.size >= 8
+    }
+
     private fun classifyPageInternal(
         packageName: String,
         className: String,
@@ -4062,7 +4058,40 @@ class ScreenBillParser(
             }
         }
 
-        if (hasPrepayCheckoutMarker && !hasPaySuccessPhrase && !hasDetailHeader && distinctDetailKeys < 2) {
+        if (hasNumericKeypadInputScreen(lowerLines) &&
+            !hasPaySuccessPhrase &&
+            !hasDetailHeader &&
+            !hasDetailAnchorMarker &&
+            strongDetailOnlyCount < 2
+        ) {
+            return ScreenPageKind.UNKNOWN to "待付款/输入金额页面不触发"
+        }
+
+        val isQrAmountInputOrPrepayScreen = !hasPaySuccessPhrase &&
+            !hasDetailHeader &&
+            !hasDetailAnchorMarker &&
+            strongDetailOnlyCount < 2 &&
+            visibleLowerLines.any { line ->
+                line == "付款" || line == "立即付款" || line == "确认付款" || line == "支付"
+            } &&
+            visibleLowerLines.any { line ->
+                line.startsWith("付款给") ||
+                    line.contains("向商家付款") ||
+                    line.contains("向商户付款") ||
+                    line.contains("给商户付款") ||
+                    line == "消费金额" ||
+                    line == "添加备注信息"
+            }
+        if (isQrAmountInputOrPrepayScreen) {
+            return ScreenPageKind.UNKNOWN to "待付款/收银台页面不触发"
+        }
+
+        if (hasPrepayCheckoutMarker &&
+            !hasPaySuccessPhrase &&
+            !hasDetailHeader &&
+            !hasDetailAnchorMarker &&
+            strongDetailOnlyCount < 2
+        ) {
             return ScreenPageKind.UNKNOWN to "待付款/收银台页面不触发"
         }
 
@@ -8961,7 +8990,9 @@ class ScreenBillParser(
             "实收金额请以资金实际到账",
             "开通记账本",
             "自动生成标签统计",
-            "点击添加备注"
+            "点击添加备注",
+            "添加备注信息",
+            "添加备注"
         )
 
         private val NON_IGNORED_LABEL_EXCLUSIONS = setOf(
@@ -9528,7 +9559,7 @@ class ScreenBillParser(
             "定位到聊天位置", "查看往来记录", "查看往来转账", "全部账单", "查看红包详情", "红包详情",
             "复制链接", "在浏览器打开", "在默认浏览器打开", "刷新", "搜索页面内容", "字体大小", "调整字体", "浮窗",
             "发送给朋友", "分享到朋友圈",
-            "更多", "更多信息", "删除账单", "标签和备注", "添加备注", "备注…", "备注...", "分类", "计入收支", "不计入收支",
+            "更多", "更多信息", "删除账单", "标签和备注", "添加备注", "添加备注信息", "备注…", "备注...", "分类", "计入收支", "不计入收支",
             "红包记录", "查看红包记录", "重发转账消息", "立即退还", "查看零钱明细", "去零钱看看",
             "已存入零钱，可直接消费", "已存入零钱，可直接用于消费", "已存入零钱,可直接消费", "已存入零钱,可直接用于消费",
             "已存入零钱通", "已存入零钱通，可直接消费", "已存入零钱通，可直接用于消费",
@@ -9702,7 +9733,7 @@ class ScreenBillParser(
 
         private val CHROME_NOISE_LINES = setOf(
             "返回", "复制", "已复制", "copy", "常见问题", "对订单有疑惑", "对此订单有疑问", "对订单有疑问",
-            "在此商户的交易记录", "申请开票", "标签和备注", "添加备注", "点击添加备注", "备注…", "备注...",
+            "在此商户的交易记录", "申请开票", "标签和备注", "添加备注", "添加备注信息", "点击添加备注", "备注…", "备注...",
             "联系商家", "联系商户", "aa收款", "查看往来记录", "查看往来转账", "查看关联记录", "往来流水证明",
             "申请电子回单", "申请转账电子凭证",
             "账单管理", "我的消费图鉴", "为您推荐", "服务详情", "进入小程序",

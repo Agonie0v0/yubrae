@@ -7626,17 +7626,16 @@ class ScreenBillParserTest {
             assertTrue("Expected strong paid signal for $label", completionSignal!!.isStrongPaidSignal)
         }
 
-        // 2. 微信扫码输金额页（付款给 xxx + 付款按钮 + 金额）提取 Stage 1 收银台上下文
+        // 2. 微信扫码输金额页（付款给 xxx + 付款按钮 + 金额）不得触发 Stage 1 缓存，也不得误判为账单详情/支付成功
         val qrScanInputSnap = ScreenSnapshot(
             packageName = "com.tencent.mm",
             className = "com.tencent.mm.plugin.remittance.ui.RemittanceBusiUI",
             texts = listOf("向商家付款", "付款给 全家便利店", "金额", "¥12.50", "添加备注", "付款")
         )
-        val stage1 = parser.extractPendingCheckout(qrScanInputSnap)
-        assertNotNull("Expected Stage 1 checkout for WeChat QR scan input", stage1)
-        assertTrue(stage1!!.isCashierStage)
-        assertEquals(MoneyAmount.parseToMicros("12.50"), stage1.origAmountMicros)
-        assertEquals("全家便利店", stage1.merchant)
+        assertNull(parser.extractPendingCheckout(qrScanInputSnap))
+        val qrScanInputOutcome = parser.parse(qrScanInputSnap, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.UNKNOWN, qrScanInputOutcome.pageKind)
+        assertNull(qrScanInputOutcome.draft)
 
         // 我的付款码/收款码页面（含二维码收款）不得误触发 Stage 1
         val myPayCodeSnap = ScreenSnapshot(
@@ -7704,5 +7703,136 @@ class ScreenBillParserTest {
         assertTrue(
             parser.shouldRecordDiagnosticLog(strictPayDiagnosticSnap, "聊天或服务号对话框不触发")
         )
+    }
+
+    @Test
+    fun blocksWeChatQrNumericKeypadAndPrepayScreensWithWeakDetailFieldsWhilePreservingRealPaySuccess() = runTest {
+        val (fullAliases, fullAccounts, fullCategories) = loadFullSeedCatalog()
+
+        // a) 真实用户日志：微信扫码输入金额第 1 帧（刚输入 1）含数字键盘 + 备注/添加备注信息 + 实付金额
+        val keypadInputFrame1 = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.remittance.ui.RemittanceBusiUI",
+            texts = listOf(
+                "向商家付款",
+                "重庆市李纯梅",
+                "消费金额",
+                "¥1",
+                "备注",
+                "添加备注信息",
+                "实付金额：¥1",
+                "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", ".",
+                "付款",
+                "更多",
+                "关闭"
+            )
+        )
+        val outcome1 = parser.parse(keypadInputFrame1, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.UNKNOWN, outcome1.pageKind)
+        assertNull(outcome1.draft)
+        assertEquals("待付款/输入金额页面不触发", outcome1.ignoredReason)
+        assertNull(parser.extractPendingCheckout(keypadInputFrame1))
+        assertNull(parser.detectCheckoutCompletionSignal(keypadInputFrame1))
+
+        // b) 同页面输入第 2 位数字变成 ¥18 -> 同样严格拦截
+        val keypadInputFrame2 = keypadInputFrame1.copy(
+            texts = listOf(
+                "向商家付款",
+                "重庆市李纯梅",
+                "消费金额",
+                "¥18",
+                "备注",
+                "添加备注信息",
+                "实付金额：¥18",
+                "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", ".",
+                "付款",
+                "更多",
+                "关闭"
+            )
+        )
+        val outcome2 = parser.parse(keypadInputFrame2, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.UNKNOWN, outcome2.pageKind)
+        assertNull(outcome2.draft)
+        assertEquals("待付款/输入金额页面不触发", outcome2.ignoredReason)
+        assertNull(parser.extractPendingCheckout(keypadInputFrame2))
+        assertNull(parser.detectCheckoutCompletionSignal(keypadInputFrame2))
+
+        // c) 无数字键盘的扫码输入页（含 向商家付款 + 消费金额 + 备注 + 添加备注信息 + 实付金额：¥18 + 付款）-> 仍判 UNKNOWN
+        val qrInputWithoutKeypad = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.remittance.ui.RemittanceBusiUI",
+            texts = listOf(
+                "向商家付款",
+                "重庆市李纯梅",
+                "消费金额",
+                "¥18",
+                "备注",
+                "添加备注信息",
+                "实付金额：¥18",
+                "付款",
+                "更多",
+                "关闭"
+            )
+        )
+        val noKeypadOutcome = parser.parse(qrInputWithoutKeypad, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.UNKNOWN, noKeypadOutcome.pageKind)
+        assertNull(noKeypadOutcome.draft)
+        assertEquals("待付款/收银台页面不触发", noKeypadOutcome.ignoredReason)
+        assertNull(parser.extractPendingCheckout(qrInputWithoutKeypad))
+
+        // d) 带「确认付款」或「请输入支付密码」且同时有真实「备注」+「实付金额」（distinctDetailKeys >= 2 但 strongDetailOnlyCount == 0）
+        val confirmPayWeakDetailSnap = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.wallet_core.ui.WalletPayUI",
+            texts = listOf(
+                "重庆市李纯梅",
+                "备注",
+                "打包带走",
+                "实付金额：¥18.00",
+                "付款方式",
+                "零钱",
+                "确认付款"
+            )
+        )
+        val confirmPayOutcome = parser.parse(confirmPayWeakDetailSnap, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.UNKNOWN, confirmPayOutcome.pageKind)
+        assertNull(confirmPayOutcome.draft)
+        assertEquals("待付款/收银台页面不触发", confirmPayOutcome.ignoredReason)
+
+        val passwordPayWeakDetailSnap = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.wallet_core.ui.WalletPwdConfirmUI",
+            texts = listOf(
+                "请输入支付密码",
+                "重庆市李纯梅",
+                "备注",
+                "打包带走",
+                "实付金额：¥18.00"
+            )
+        )
+        val passwordPayOutcome = parser.parse(passwordPayWeakDetailSnap, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.UNKNOWN, passwordPayOutcome.pageKind)
+        assertNull(passwordPayOutcome.draft)
+        assertEquals("待付款/收银台页面不触发", passwordPayOutcome.ignoredReason)
+
+        // e) 10 秒后真实支付成功页：必须准确命中 PAY_SUCCESS（18.00，重庆市李纯梅，note == ""）
+        val realPaySuccessSnap = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.plugin.remittance.ui.RemittanceBusiResultUI",
+            texts = listOf(
+                "支付成功",
+                "重庆市李纯梅",
+                "￥18.00",
+                "摇一摇，有优惠"
+            )
+        )
+        val successOutcome = parser.parse(realPaySuccessSnap, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.PAY_SUCCESS, successOutcome.pageKind)
+        val successDraft = successOutcome.draft
+        assertNotNull(successDraft)
+        assertEquals(TransactionType.EXPENSE, successDraft!!.type)
+        assertEquals(MoneyAmount.parseToMicros("18.00"), successDraft.origAmountMicros)
+        assertEquals("重庆市李纯梅", successDraft.merchant)
+        assertEquals("", successDraft.note)
     }
 }

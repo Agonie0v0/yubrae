@@ -243,4 +243,72 @@ class KairoAccessibilityEventFastPathTest {
             )
         )
     }
+
+    @Test
+    fun blocksBackgroundAltWindowFromPromotingOverForegroundStage1Cashier() {
+        val altScores = listOf(
+            KairoAccessibilityService.SCORE_CLASSIFIED_PAGE,
+            KairoAccessibilityService.SCORE_COMPLETION_SIGNAL,
+            KairoAccessibilityService.SCORE_CASHIER_STAGE1,
+            KairoAccessibilityService.SCORE_CHECKOUT_STAGE0,
+            KairoAccessibilityService.SCORE_UNPAID_OR_FAILED,
+            KairoAccessibilityService.SCORE_DIAGNOSTIC_CUE,
+            KairoAccessibilityService.SCORE_FALLBACK_WATCHED
+        )
+        for (altScore in altScores) {
+            assertFalse(
+                "Expected altScore=$altScore to be blocked when primary is SCORE_CASHIER_STAGE1",
+                KairoAccessibilityService.shouldAllowAltWindowToPromoteOverPrimary(
+                    primaryScore = KairoAccessibilityService.SCORE_CASHIER_STAGE1,
+                    altScore = altScore
+                )
+            )
+        }
+    }
+
+    @Test
+    fun allowsHigherScoredAltWindowWhenPrimaryIsNotStage1Cashier() {
+        val nonStage1PrimaryScores = listOf<Int?>(
+            null,
+            KairoAccessibilityService.SCORE_FALLBACK_WATCHED,
+            KairoAccessibilityService.SCORE_DIAGNOSTIC_CUE,
+            KairoAccessibilityService.SCORE_CHECKOUT_STAGE0
+        )
+        val higherAltScores = listOf(
+            KairoAccessibilityService.SCORE_CASHIER_STAGE1,
+            KairoAccessibilityService.SCORE_COMPLETION_SIGNAL,
+            KairoAccessibilityService.SCORE_CLASSIFIED_PAGE
+        )
+        for (primaryScore in nonStage1PrimaryScores) {
+            for (altScore in higherAltScores) {
+                assertTrue(
+                    "Expected altScore=$altScore to be allowed over primaryScore=$primaryScore",
+                    KairoAccessibilityService.shouldAllowAltWindowToPromoteOverPrimary(
+                        primaryScore = primaryScore,
+                        altScore = altScore
+                    )
+                )
+            }
+        }
+
+        // 无主窗候选时允许任意受监控备选窗口成为候选；主窗已有更高或同等分数时不允许低/同分备选窗口覆盖
+        assertTrue(
+            KairoAccessibilityService.shouldAllowAltWindowToPromoteOverPrimary(
+                primaryScore = null,
+                altScore = KairoAccessibilityService.SCORE_FALLBACK_WATCHED
+            )
+        )
+        assertFalse(
+            KairoAccessibilityService.shouldAllowAltWindowToPromoteOverPrimary(
+                primaryScore = KairoAccessibilityService.SCORE_CHECKOUT_STAGE0,
+                altScore = KairoAccessibilityService.SCORE_CHECKOUT_STAGE0
+            )
+        )
+        assertFalse(
+            KairoAccessibilityService.shouldAllowAltWindowToPromoteOverPrimary(
+                primaryScore = KairoAccessibilityService.SCORE_CHECKOUT_STAGE0,
+                altScore = KairoAccessibilityService.SCORE_DIAGNOSTIC_CUE
+            )
+        )
+    }
 }

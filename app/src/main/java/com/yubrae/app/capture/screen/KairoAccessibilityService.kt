@@ -1586,6 +1586,8 @@ class KairoAccessibilityService : AccessibilityService() {
             activeRoot?.safeRecycle()
         }
 
+        val primaryScore = bestEval?.score
+
         // 多窗口并存选举（如支付宝弹窗浮在淘宝之上、淘宝内嵌 MSP 浮在确认订单之上、微信 :tools/:appbrand）
         val altRoots = collectWatchedWindowRoots(
             expectedPackage = expectedPackage,
@@ -1608,6 +1610,9 @@ class KairoAccessibilityService : AccessibilityService() {
                 )
                 if (altEval.pendingContext != null && !altEval.pendingContext.isCashierStage && companionStage0 == null) {
                     companionStage0 = altEval.pendingContext
+                }
+                if (!shouldAllowAltWindowToPromoteOverPrimary(primaryScore, altEval.score)) {
+                    continue
                 }
                 if (altEval.score >= SCORE_CLASSIFIED_PAGE) {
                     return SnapshotCaptureResult(
@@ -1989,13 +1994,21 @@ class KairoAccessibilityService : AccessibilityService() {
         internal const val PENDING_DIAG_AUTO_FLUSH_DELAY_MS = 2_500L
         internal const val ACTIVE_WINDOW_IDLE_RESET_MS = 12_000L
 
-        private const val SCORE_CLASSIFIED_PAGE = 500
-        private const val SCORE_COMPLETION_SIGNAL = 400
-        private const val SCORE_CASHIER_STAGE1 = 300
-        private const val SCORE_CHECKOUT_STAGE0 = 200
-        private const val SCORE_UNPAID_OR_FAILED = 150
-        private const val SCORE_DIAGNOSTIC_CUE = 100
-        private const val SCORE_FALLBACK_WATCHED = 10
+        internal const val SCORE_CLASSIFIED_PAGE = 500
+        internal const val SCORE_COMPLETION_SIGNAL = 400
+        internal const val SCORE_CASHIER_STAGE1 = 300
+        internal const val SCORE_CHECKOUT_STAGE0 = 200
+        internal const val SCORE_UNPAID_OR_FAILED = 150
+        internal const val SCORE_DIAGNOSTIC_CUE = 100
+        internal const val SCORE_FALLBACK_WATCHED = 10
+
+        internal fun shouldAllowAltWindowToPromoteOverPrimary(
+            primaryScore: Int?,
+            altScore: Int
+        ): Boolean {
+            if (primaryScore == SCORE_CASHIER_STAGE1) return false
+            return primaryScore == null || altScore > primaryScore
+        }
 
         private val FAST_PATH_PAY_SUCCESS_PHRASES = listOf(
             "付款成功", "支付成功", "支付已完成", "交易成功"
