@@ -1062,7 +1062,7 @@ class CaptureOrchestrator(
                 accountsById = accountsById,
                 categoriesById = categoriesById,
                 customWindowMillis = dedupWindowMillis,
-                allowPlatformShellMerge = isOrderDetail || isBillDetail
+                allowPlatformShellMerge = isOrderDetail || isBillDetail || isPaySuccess
             ) ?: if (isOrderDetail && abs(capturedAtMillis - finalDraft.timestamp) > 60_000L) {
                 deduplicator.findMatchAndMerge(
                     incomingDraft = finalDraft.copy(timestamp = capturedAtMillis),

@@ -7835,4 +7835,97 @@ class ScreenBillParserTest {
         assertEquals("重庆市李纯梅", successDraft.merchant)
         assertEquals("", successDraft.note)
     }
+
+    @Test
+    fun parsesJdPaySuccessChannelPrefixedAmountAndTruncatesLotterySubsidyAndTreasureVoucherNoise() = runTest {
+        val (fullAliases, fullAccounts, fullCategories) = loadFullSeedCatalog()
+        val wechatAccount = fullAccounts.first { it.name == "微信零钱" }
+
+        // 完整复现京东微信支付跳回后的支付成功页：
+        // 顶部为「支付成功 / 回首页 / 微信支付¥14.31 / 查看订单 / ¥500大额补贴」，
+        // 下方为「以旧换新 / 下单抽抽乐 / 恭喜你，抽中3项奖励 / 12元宝藏金券 / 推荐商品 ¥12.9」
+        val jdPaySuccessSnap = ScreenSnapshot(
+            packageName = "com.jingdong.app.mall",
+            className = "com.jd.lib.cashier.complete.view.CashierCompleteActivity",
+            texts = listOf(
+                "支付成功",
+                "回首页",
+                "微信支付¥14.31",
+                "查看订单",
+                "¥500大额补贴",
+                "以旧换新",
+                "本单可享以旧换新，最高补贴1000元",
+                "立即领取 >",
+                "下单抽抽乐",
+                "活动规则",
+                "恭喜你，抽中3项奖励",
+                "试用领取",
+                "罗姿混搭色潮流机械键盘",
+                "立即抢",
+                "满3.01减3",
+                "仅可购买部分商品",
+                "立即使用",
+                "满1500减150",
+                "仅可购买部分商品",
+                "立即使用",
+                "可前往「我的-更多」，点击「奖品」查看领取详情 >",
+                "12元宝藏金券",
+                "¥12.00",
+                "胜为USB多接口扩展器",
+                "¥12.9",
+                "¥9.96",
+                "政府补贴价"
+            ),
+            nodes = listOf(
+                ScreenTextNode("支付成功", topPx = 120, heightPx = 70),
+                ScreenTextNode("回首页", topPx = 120, heightPx = 56),
+                ScreenTextNode("微信支付¥14.31", topPx = 220, heightPx = 52),
+                ScreenTextNode("查看订单", topPx = 310, heightPx = 64),
+                ScreenTextNode("¥500大额补贴", topPx = 310, heightPx = 64),
+                ScreenTextNode("以旧换新", topPx = 460, heightPx = 48),
+                ScreenTextNode("本单可享以旧换新，最高补贴1000元", topPx = 520, heightPx = 44),
+                ScreenTextNode("下单抽抽乐", topPx = 700, heightPx = 56),
+                ScreenTextNode("恭喜你，抽中3项奖励", topPx = 800, heightPx = 52),
+                ScreenTextNode("12元宝藏金券", topPx = 1480, heightPx = 88),
+                ScreenTextNode("¥12.00", topPx = 1560, heightPx = 96),
+                ScreenTextNode("胜为USB多接口扩展器", topPx = 1700, heightPx = 44),
+                ScreenTextNode("¥12.9", topPx = 1760, heightPx = 64)
+            ),
+            screenHeightPx = 2400
+        )
+
+        val outcome = parser.parse(jdPaySuccessSnap, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.PAY_SUCCESS, outcome.pageKind)
+        val draft = outcome.draft
+        assertNotNull(draft)
+        assertEquals(TransactionType.EXPENSE, draft!!.type)
+        assertEquals(MoneyAmount.parseToMicros("14.31"), draft.origAmountMicros)
+        assertEquals("CNY", draft.origCurrency)
+        assertEquals(wechatAccount.id, draft.accountId)
+        assertFalse(
+            "Treasure voucher or promo text must not leak into merchant: ${draft.merchant}",
+            draft.merchant.contains("宝藏金券") ||
+                draft.merchant.contains("金券") ||
+                draft.merchant.contains("大额补贴") ||
+                draft.merchant.contains("抽抽乐") ||
+                draft.merchant.contains("以旧换新") ||
+                draft.merchant.contains("微信支付")
+        )
+
+        // 即使没有边界词截断，「12元宝藏金券」紧邻「微信支付¥14.31」时仍必须优先取 14.31 且不污染商户
+        val inlineNoBoundarySnap = ScreenSnapshot(
+            packageName = "com.jingdong.app.mall",
+            className = "com.jd.lib.cashier.complete.view.CashierCompleteActivity",
+            texts = listOf(
+                "支付成功",
+                "微信支付¥14.31",
+                "12元宝藏金券",
+                "查看订单"
+            )
+        )
+        val inlineOutcome = parser.parse(inlineNoBoundarySnap, fullAliases, fullAccounts, fullCategories)
+        assertEquals(ScreenPageKind.PAY_SUCCESS, inlineOutcome.pageKind)
+        assertEquals(MoneyAmount.parseToMicros("14.31"), inlineOutcome.draft!!.origAmountMicros)
+        assertEquals("", inlineOutcome.draft!!.merchant)
+    }
 }

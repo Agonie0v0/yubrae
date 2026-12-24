@@ -3906,4 +3906,59 @@ class CaptureOrchestratorPaySuccessTest {
         assertEquals(ParseStatus.MATCHED_LOCAL, mcdRefundRes.status)
         assertEquals(otherIncome.id, transactionDao.getById(mcdRefundRes.transactionId!!)!!.categoryId)
     }
+
+    @Test
+    fun deduplicatesJdPaySuccessReturnAfterWeChatPaySuccessEvenWithRealStoreMerchantAndPromoNoise() = runTest {
+        val orchestrator = buildOrchestrator()
+        val parser = ScreenBillParser()
+        val aliases = aliasDao.getAll()
+        val accounts = accountDao.getAll()
+        val categories = categoryDao.getAll()
+        val baseTime = 1_798_098_060_000L
+
+        // 1. 微信支付成功页先触发自动记账（¥14.31，京东平台/自营商户）
+        val wechatSnap = ScreenSnapshot(
+            packageName = "com.tencent.mm",
+            className = "com.tencent.mm.framework.app.UIPageFragmentActivity",
+            texts = listOf("支付成功", "京东商城平台商户", "￥14.31", "完成"),
+            capturedAtMillis = baseTime
+        )
+        val wechatOutcome = parser.parse(wechatSnap, aliases, accounts, categories)
+        assertEquals(ScreenPageKind.PAY_SUCCESS, wechatOutcome.pageKind)
+        assertEquals(MoneyAmount.parseToMicros("14.31"), wechatOutcome.draft!!.origAmountMicros)
+
+        val firstRes = orchestrator.handleScreenCapture(wechatSnap, wechatOutcome)
+        assertEquals(ParseStatus.MATCHED_LOCAL, firstRes.status)
+        val firstTxId = requireNotNull(firstRes.transactionId)
+
+        // 2. 4 秒后跳回京东支付成功页（微信支付¥14.31 + 下单抽抽乐 + 12元宝藏金券）-> 必须静默融合到第一笔交易
+        val jdSnap = ScreenSnapshot(
+            packageName = "com.jingdong.app.mall",
+            className = "com.jd.lib.cashier.complete.view.CashierCompleteActivity",
+            texts = listOf(
+                "支付成功",
+                "回首页",
+                "微信支付¥14.31",
+                "查看订单",
+                "¥500大额补贴",
+                "以旧换新",
+                "本单可享以旧换新，最高补贴1000元",
+                "下单抽抽乐",
+                "恭喜你，抽中3项奖励",
+                "12元宝藏金券",
+                "¥12.00"
+            ),
+            capturedAtMillis = baseTime + 4_000L
+        )
+        val jdOutcome = parser.parse(jdSnap, aliases, accounts, categories)
+        assertEquals(ScreenPageKind.PAY_SUCCESS, jdOutcome.pageKind)
+        assertEquals(MoneyAmount.parseToMicros("14.31"), jdOutcome.draft!!.origAmountMicros)
+
+        val secondRes = orchestrator.handleScreenCapture(jdSnap, jdOutcome)
+        assertEquals(ParseStatus.MERGED_DEDUP, secondRes.status)
+        assertTrue(secondRes.mergedIntoExisting)
+        assertEquals(firstTxId, secondRes.transactionId)
+        assertEquals(1, transactionDao.getAll().size)
+        assertEquals(MoneyAmount.parseToMicros("14.31"), transactionDao.getById(firstTxId)!!.origAmountMicros)
+    }
 }

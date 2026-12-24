@@ -1144,9 +1144,18 @@ class ScreenBillParser(
             capturedAtMillis = snapshot.capturedAtMillis
         )
         val rawPaymentMethod = sanitizePaymentMethodText(extractFirstFieldValue(fields, FieldKey.PAYMENT_METHOD))
-        val basePaymentMethodText = rawPaymentMethod.ifBlank {
-            if (pageKind == ScreenPageKind.PAY_SUCCESS) extractStandalonePaymentMethodLine(lines) else ""
-        }
+        val channelAmountPaymentMethod = fields
+            .firstOrNull {
+                it.key == FieldKey.ACTUAL_AMOUNT &&
+                    CHANNEL_AMOUNT_LABEL_TO_PAYMENT_METHOD.containsKey(it.rawLabel.trim().lowercase(Locale.ROOT))
+            }
+            ?.let { CHANNEL_AMOUNT_LABEL_TO_PAYMENT_METHOD[it.rawLabel.trim().lowercase(Locale.ROOT)] }
+            .orEmpty()
+        val basePaymentMethodText = rawPaymentMethod
+            .ifBlank { channelAmountPaymentMethod }
+            .ifBlank {
+                if (pageKind == ScreenPageKind.PAY_SUCCESS) extractStandalonePaymentMethodLine(lines) else ""
+            }
         val paymentMethodText = resolvePaymentMethodWithGiftCard(
             baseMethod = basePaymentMethodText,
             resolvedAmount = resolvedAmount
@@ -3498,6 +3507,19 @@ class ScreenBillParser(
                 val inlineActual = INLINE_ACTUAL_PAID_REGEX.find(line)?.groupValues?.getOrNull(1)?.trim().orEmpty()
                 if (inlineActual.isNotEmpty() && !line.contains("不实付") && !line.contains("非实付")) {
                     result.add(ExtractedField(FieldKey.ACTUAL_AMOUNT, "实付", inlineActual, i, i))
+                } else if (!containsNoiseAmountKeyword(line) && !isMixedPaymentBreakdownLine(line)) {
+                    val channelMatch = CHANNEL_PREFIXED_ACTUAL_PAID_REGEX.matchEntire(line.trim())
+                    if (channelMatch != null) {
+                        val channelLabel = channelMatch.groupValues[1].trim()
+                        val amountText = channelMatch.groupValues[2].trim()
+                        val compactAmount = amountText.replace(WHITESPACE_RUN_REGEX, "")
+                        if (channelLabel.isNotEmpty() &&
+                            amountText.isNotEmpty() &&
+                            !ZERO_ONLY_AMOUNT_VALUE_REGEX.matches(compactAmount)
+                        ) {
+                            result.add(ExtractedField(FieldKey.ACTUAL_AMOUNT, channelLabel, amountText, i, i))
+                        }
+                    }
                 }
             }
 
@@ -4369,6 +4391,7 @@ class ScreenBillParser(
                 lower.startsWith("付款时间") ||
                 lower.startsWith("支付时间") ||
                 lower.startsWith("成交时间") ||
+                CHANNEL_PREFIXED_ACTUAL_PAID_REGEX.matches(trimmed) ||
                 EXPLICIT_VIEW_ORDER_DETAIL_PHRASES.any { lower.contains(it) }
             ) {
                 return true
@@ -4384,6 +4407,7 @@ class ScreenBillParser(
             lower == "完成" ||
             lower == "done" ||
             lower == "订单详情" ||
+            lower == "回首页" ||
             lower == "返回首页" ||
             lower == "回到首页" ||
             lower.startsWith("在线支付") ||
@@ -4396,7 +4420,8 @@ class ScreenBillParser(
             lower.startsWith("付款时间") ||
             lower.startsWith("支付时间") ||
             lower.startsWith("下单时间") ||
-            lower.startsWith("成交时间")
+            lower.startsWith("成交时间") ||
+            CHANNEL_PREFIXED_ACTUAL_PAID_REGEX.matches(trimmed)
         ) {
             return true
         }
@@ -6824,6 +6849,7 @@ class ScreenBillParser(
                 if (sepKey != null) break
             }
             if (NOISE_MERCHANT_LINE_REGEX.containsMatchIn(line)) continue
+            if (CHANNEL_PREFIXED_ACTUAL_PAID_REGEX.matches(line.trim())) continue
             if (ORDER_ADDRESS_OR_LOGISTICS_REGEX.containsMatchIn(line) && !STORE_NAME_SUFFIX_REGEX.containsMatchIn(line)) continue
             if (MASKED_PHONE_REGEX.containsMatchIn(line)) continue
             if (isStandaloneAmountLine(line)) continue
@@ -9173,6 +9199,25 @@ class ScreenBillParser(
             RegexOption.IGNORE_CASE
         )
 
+        private val CHANNEL_PREFIXED_ACTUAL_PAID_REGEX = Regex(
+            "^(微信支付|支付宝支付|云闪付支付|京东支付|白条支付|在线支付|花呗支付|零钱支付|余额支付|银行卡支付|储蓄卡支付|信用卡支付)(?:[:：\\s]*)" +
+                "((?:US\\$|HK\\$|NT\\$|S\\$|A\\$|C\\$|JP¥|USD|EUR|GBP|HKD|JPY|SGD|CNY|RMB|[¥￥$€£₩])\\s*[0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?|" +
+                "[0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?\\s*(?:元|USD|EUR|GBP|CNY|RMB))$",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val CHANNEL_AMOUNT_LABEL_TO_PAYMENT_METHOD = mapOf(
+            "微信支付" to "微信支付",
+            "支付宝支付" to "支付宝",
+            "云闪付支付" to "云闪付",
+            "白条支付" to "京东白条",
+            "花呗支付" to "花呗",
+            "零钱支付" to "微信零钱",
+            "银行卡支付" to "银行卡",
+            "储蓄卡支付" to "储蓄卡",
+            "信用卡支付" to "信用卡"
+        )
+
         private val DETAIL_SIGNAL_KEYS = setOf(
             FieldKey.STATUS,
             FieldKey.TIME,
@@ -9428,7 +9473,7 @@ class ScreenBillParser(
             "支付优惠", "优惠信息", "优惠说明", "优惠明细", "商家优惠", "平台优惠", "店铺优惠", "店铺立减",
             "跨店满减", "百亿补贴", "官方立减", "立减金",
             "减减卡", "省钱卡", "立减卡", "福利金", "权益金", "膨胀金", "美团神券", "神券", "美团红包", "美团津贴",
-            "抵扣金", "支付奖励", "贴纸", "兑换好礼", "下单返现",
+            "抵扣金", "支付奖励", "贴纸", "兑换好礼", "下单返现", "宝藏金券", "金券", "大额补贴", "抽抽乐", "下单抽抽乐",
             "消费券", "代金券", "优惠券", "商家券", "消费金", "花呗金", "体验金", "鼓励金", "淘金币", "京豆",
             "满减", "抵扣", "抵用", "已优惠", "优惠了", "已减", "共减", "直降", "免单",
             "已省", "共省", "省了", "立省", "省钱", "节省", "返现", "补贴", "减免", "集分宝",
@@ -9495,11 +9540,11 @@ class ScreenBillParser(
             RegexOption.IGNORE_CASE
         )
         private val USAGE_DISCOUNT_STRIP_REGEX = Regex(
-            "(?:已?使用|用了|使用|叠加|含|共)?\\s*[+-]?\\s*(?:US\\$|HK\\$|NT\\$|S\\$|A\\$|C\\$|JP¥|USD|EUR|GBP|HKD|JPY|SGD|AUD|CAD|CHF|TWD|KRW|CNY|RMB|[¥￥$€£₩])?\\s*[0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?\\s*(?:元|块|USD|EUR|GBP|CNY|RMB)?\\s*(?:的)?(?:立减金|代金券|优惠券|消费券|商家券|消费金|花呗金|体验金|鼓励金|淘金币|抵用券|红包|集分宝|积分|折扣券)",
+            "(?:已?使用|用了|使用|叠加|含|共)?\\s*[+-]?\\s*(?:US\\$|HK\\$|NT\\$|S\\$|A\\$|C\\$|JP¥|USD|EUR|GBP|HKD|JPY|SGD|AUD|CAD|CHF|TWD|KRW|CNY|RMB|[¥￥$€£₩])?\\s*[0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?\\s*(?:元|块|USD|EUR|GBP|CNY|RMB)?\\s*(?:的)?(?:立减金|代金券|优惠券|消费券|商家券|宝藏金券|金券|消费金|花呗金|体验金|鼓励金|淘金币|抵用券|红包|集分宝|积分|折扣券)",
             RegexOption.IGNORE_CASE
         )
         private val DISCOUNT_BALANCE_STRIP_REGEX = Regex(
-            "(?:当前余额|可用余额|账户余额|卡内余额|卡余额|卡上余额|剩余金额|剩余余额|余额|参考汇率|汇率|支付优惠|优惠信息|优惠说明|优惠明细|商家优惠|平台优惠|店铺优惠|店铺立减|跨店满减|百亿补贴|碰一下立减|碰一下|官方立减|微信立减金|立减金|立减|已优惠|优惠了|优惠金额|优惠|支付宝红包|美团红包|美团津贴|美团神券|神券|红包抵扣|红包优惠|满减|代金券|优惠券|消费券|商家券|消费金|花呗金|体验金|鼓励金|淘金币抵扣|淘金币|京豆抵扣|京豆|下单返现|折扣|抵扣|抵用|补贴|减免|已减|共减|直降|免单|返现|笔笔攒|运费险|配送费|打包费|餐盒费|餐具费|运费|组合支付|集分宝|积分|手续费|服务费|费率|已省|共省|立省|省了|省钱|节省|(?<![\\u4e00-\\u9fa5])省|discount|coupon|voucher|cashback|balance|service\\s+fee|fee)(?:为|：|:|\\s)*[+-]?\\s*(?:US\\$|HK\\$|NT\\$|S\\$|A\\$|C\\$|JP¥|USD|EUR|GBP|HKD|JPY|SGD|AUD|CAD|CHF|TWD|KRW|CNY|RMB|[¥￥$€£₩])?\\s*[+-]?\\s*[0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?\\s*(?:元|块|USD|EUR|GBP|CNY|RMB)?",
+            "(?:当前余额|可用余额|账户余额|卡内余额|卡余额|卡上余额|剩余金额|剩余余额|余额|参考汇率|汇率|支付优惠|优惠信息|优惠说明|优惠明细|商家优惠|平台优惠|店铺优惠|店铺立减|跨店满减|百亿补贴|大额补贴|碰一下立减|碰一下|官方立减|微信立减金|立减金|立减|已优惠|优惠了|优惠金额|优惠|支付宝红包|美团红包|美团津贴|美团神券|神券|红包抵扣|红包优惠|满减|代金券|优惠券|消费券|商家券|宝藏金券|金券|消费金|花呗金|体验金|鼓励金|淘金币抵扣|淘金币|京豆抵扣|京豆|下单返现|折扣|抵扣|抵用|补贴|减免|已减|共减|直降|免单|返现|笔笔攒|运费险|配送费|打包费|餐盒费|餐具费|运费|组合支付|集分宝|积分|手续费|服务费|费率|已省|共省|立省|省了|省钱|节省|(?<![\\u4e00-\\u9fa5])省|discount|coupon|voucher|cashback|balance|service\\s+fee|fee)(?:为|：|:|\\s)*[+-]?\\s*(?:US\\$|HK\\$|NT\\$|S\\$|A\\$|C\\$|JP¥|USD|EUR|GBP|HKD|JPY|SGD|AUD|CAD|CHF|TWD|KRW|CNY|RMB|[¥￥$€£₩])?\\s*[+-]?\\s*[0-9]+(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?\\s*(?:元|块|USD|EUR|GBP|CNY|RMB)?",
             RegexOption.IGNORE_CASE
         )
 
@@ -9655,12 +9700,12 @@ class ScreenBillParser(
         )
 
         private val PAY_SUCCESS_PROMO_NOISE_REGEX = Regex(
-            "(?:摇一摇|有优惠|可叠加|立减金|随机立减|最高立减|淘宝闪购|京东秒杀|百亿补贴|优惠券|代金券|领券|立即领取|点击领取|领取红包|去领取|去看看|去使用|去抽奖|抽奖|支付有礼|支付有优惠|天天领红包|免费领|稍等一下|微信支付分|微信支付小助手|本服务由财付通提供|猜你喜欢|广告|推广|赞助)",
+            "(?:摇一摇|有优惠|可叠加|立减金|随机立减|最高立减|淘宝闪购|京东秒杀|百亿补贴|大额补贴|优惠券|代金券|宝藏金券|金券|领券|立即领取|点击领取|领取红包|去领取|去看看|去使用|去抽奖|抽奖|抽抽乐|下单抽抽乐|以旧换新|试用领取|活动规则|恭喜你|支付有礼|支付有优惠|天天领红包|免费领|稍等一下|微信支付分|微信支付小助手|本服务由财付通提供|猜你喜欢|广告|推广|赞助)",
             RegexOption.IGNORE_CASE
         )
 
         private val TAOBAO_OWN_PAY_SUCCESS_PROMO_NOISE_REGEX = Regex(
-            "(?:摇一摇|有优惠|可叠加|立减金|随机立减|最高立减|京东秒杀|百亿补贴|优惠券|代金券|领券|立即领取|点击领取|领取红包|去领取|去看看|去使用|去抽奖|抽奖|支付有礼|支付有优惠|天天领红包|免费领|稍等一下|微信支付分|微信支付小助手|本服务由财付通提供|猜你喜欢|广告|推广|赞助)",
+            "(?:摇一摇|有优惠|可叠加|立减金|随机立减|最高立减|京东秒杀|百亿补贴|大额补贴|优惠券|代金券|宝藏金券|金券|领券|立即领取|点击领取|领取红包|去领取|去看看|去使用|去抽奖|抽奖|抽抽乐|下单抽抽乐|以旧换新|试用领取|活动规则|恭喜你|支付有礼|支付有优惠|天天领红包|免费领|稍等一下|微信支付分|微信支付小助手|本服务由财付通提供|猜你喜欢|广告|推广|赞助)",
             RegexOption.IGNORE_CASE
         )
 
@@ -9832,15 +9877,16 @@ class ScreenBillParser(
 
         private val PAY_RESULT_REWARD_BOUNDARY_KEYWORDS = listOf(
             "本单奖励", "分享得外卖券", "分享领外卖券", "分享领券", "邀请好友领券",
-            "支付有礼", "下单奖励", "本单返现", "领券中心"
+            "支付有礼", "下单奖励", "本单返现", "领券中心",
+            "下单抽抽乐", "抽抽乐", "下单抽奖", "恭喜你，抽中", "恭喜你,抽中", "项奖励", "宝藏金券"
         )
 
         private val PAY_RESULT_COUPON_CARD_BOUNDARY_KEYWORDS = listOf(
-            "品类专属券", "店铺专属券", "满减神券", "专享神券"
+            "品类专属券", "店铺专属券", "满减神券", "专享神券", "宝藏金券"
         )
 
         private val PAY_RESULT_CONDITIONAL_BANNER_BOUNDARY_KEYWORDS = listOf(
-            "点击领百元券", "点击领券", "领百元券"
+            "点击领百元券", "点击领券", "领百元券", "以旧换新", "本单可享以旧换新", "大额补贴", "政府补贴"
         )
 
         private val RECOMMENDATION_FEED_CARD_REGEX = Regex(
