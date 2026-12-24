@@ -495,6 +495,9 @@ internal class InMemorySyncDatabase {
         private fun publish() { flow.value = items.values.toList() }
 
         override fun observeAll(): Flow<List<RecurringRuleEntity>> = flow
+        override suspend fun getById(id: Long): RecurringRuleEntity? = items[id]
+        override suspend fun getEnabled(): List<RecurringRuleEntity> =
+            items.values.filter { it.enabled }.sortedBy { it.nextRunEpochMillis }
         override suspend fun getDueRules(nowMillis: Long): List<RecurringRuleEntity> =
             items.values.filter { it.enabled && it.nextRunEpochMillis <= nowMillis }
         override suspend fun getAll(): List<RecurringRuleEntity> = items.values.toList()
@@ -513,6 +516,12 @@ internal class InMemorySyncDatabase {
 
         override suspend fun update(rule: RecurringRuleEntity) {
             items[rule.id] = rule
+            publish()
+        }
+
+        override suspend fun markReminded(id: Long, cycleMillis: Long) {
+            val cur = items[id] ?: return
+            items[id] = cur.copy(lastRemindedCycleMillis = cycleMillis)
             publish()
         }
 

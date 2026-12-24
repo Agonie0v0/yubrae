@@ -105,6 +105,7 @@ import com.yubrae.app.capture.AndroidPermissionHelper
 import com.yubrae.app.capture.DeviceRomProfile
 import com.yubrae.app.capture.FloatingConfirmService
 import com.yubrae.app.core.contract.DevicePermissionReport
+import com.yubrae.app.core.model.MoneyAmount
 import com.yubrae.app.data.prefs.ThemeMode
 import com.yubrae.app.data.prefs.ThemeStyle
 import com.yubrae.app.ui.components.CompactHairlineDivider
@@ -112,6 +113,7 @@ import com.yubrae.app.ui.components.CompactSwitchRow
 import com.yubrae.app.ui.components.CurrencyPickerDialog
 import com.yubrae.app.ui.components.GlassAdaptivePill
 import com.yubrae.app.ui.components.GlassAdaptiveSurface
+import com.yubrae.app.ui.components.LocalPrivacyMasked
 import com.yubrae.app.ui.components.QuickCurrencySelectorRow
 import com.yubrae.app.ui.components.TopStatusBarScrim
 import com.yubrae.app.ui.components.YimuCard
@@ -194,6 +196,8 @@ fun MineHubScreen(
     val rules by viewModel.parseRules.collectAsStateWithLifecycle()
     val cloudRuleStatus by viewModel.cloudRuleStatus.collectAsStateWithLifecycle()
     val recurringRules by viewModel.recurringRules.collectAsStateWithLifecycle()
+    val subscriptionOverview by viewModel.subscriptionOverview.collectAsStateWithLifecycle()
+    val privacyMasked = LocalPrivacyMasked.current
     val transactions by viewModel.allTransactions.collectAsStateWithLifecycle()
     val ledgers by viewModel.ledgers.collectAsStateWithLifecycle()
     val categories by viewModel.categories.collectAsStateWithLifecycle()
@@ -387,11 +391,29 @@ fun MineHubScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 4.dp)
                             )
+                            val subscriptionSubtitle = if (subscriptionOverview.monthlyExpenseBaseMicros > 0L) {
+                                val monthlyText = if (privacyMasked) {
+                                    "****"
+                                } else {
+                                    MoneyAmount.format(
+                                        subscriptionOverview.monthlyExpenseBaseMicros,
+                                        subscriptionOverview.baseCurrency
+                                    )
+                                }
+                                "月均 $monthlyText · 续费预警与试用追踪"
+                            } else {
+                                "续费预警、试用追踪与定期自动入账"
+                            }
+                            val subscriptionStatus = when {
+                                subscriptionOverview.warningCount > 0 -> "${subscriptionOverview.warningCount} 项待续费"
+                                else -> "${recurringRules.count { it.enabled }} 条在订"
+                            }
                             HubNavRow(
                                 icon = Icons.Rounded.EventRepeat,
-                                title = "周期账单",
-                                subtitle = "定期自动入账与订阅扣费管理",
-                                statusText = "${recurringRules.count { it.enabled }} 条",
+                                title = "订阅与周期账单",
+                                subtitle = subscriptionSubtitle,
+                                statusText = subscriptionStatus,
+                                highlightStatus = subscriptionOverview.warningCount > 0,
                                 onClick = { onNavigate(SettingsRoutes.RECURRING) }
                             )
                             CompactHairlineDivider(startIndent = 58.dp)

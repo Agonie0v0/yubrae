@@ -427,6 +427,11 @@ class FakeRecurringRuleDao : RecurringRuleDao {
 
     override fun observeAll(): Flow<List<RecurringRuleEntity>> = flow
 
+    override suspend fun getById(id: Long): RecurringRuleEntity? = items.firstOrNull { it.id == id }
+
+    override suspend fun getEnabled(): List<RecurringRuleEntity> =
+        items.filter { it.enabled }.sortedBy { it.nextRunEpochMillis }
+
     override suspend fun getDueRules(nowMillis: Long): List<RecurringRuleEntity> =
         items.filter { it.enabled && it.nextRunEpochMillis <= nowMillis }
 
@@ -451,6 +456,14 @@ class FakeRecurringRuleDao : RecurringRuleDao {
         val index = items.indexOfFirst { it.id == rule.id }
         if (index >= 0) {
             items[index] = rule
+            emit()
+        }
+    }
+
+    override suspend fun markReminded(id: Long, cycleMillis: Long) {
+        val index = items.indexOfFirst { it.id == id }
+        if (index >= 0) {
+            items[index] = items[index].copy(lastRemindedCycleMillis = cycleMillis)
             emit()
         }
     }

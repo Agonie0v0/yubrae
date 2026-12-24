@@ -220,6 +220,7 @@ fun KairoAppRoot(
     initialTab: Int? = null,
     initialOpenSmartInput: Boolean = false,
     initialReceiptImagePath: String? = null,
+    initialOpenRecurring: Boolean = false,
     onConsumeLaunchArgs: () -> Unit = {}
 ) {
     val viewModel: KairoMainViewModel = viewModel(
@@ -248,6 +249,7 @@ fun KairoAppRoot(
     val pendingReimburseCount by viewModel.pendingReimburseCount.collectAsStateWithLifecycle()
     val openDebtCount by viewModel.openDebtCount.collectAsStateWithLifecycle()
     val hasAvailableUpdate by viewModel.hasAvailableUpdate.collectAsStateWithLifecycle()
+    val upcomingRecurringCount by viewModel.upcomingRecurringCount.collectAsStateWithLifecycle()
     val showUpdateDialog by viewModel.showUpdateDialog.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
@@ -394,16 +396,27 @@ fun KairoAppRoot(
             }
     }
 
-    // 处理桌面小组件 / 悬浮窗 / 外部协议 / 图片分享启动参数
+    // 处理桌面小组件 / 悬浮窗 / 外部协议 / 图片分享 / 订阅通知启动参数
     LaunchedEffect(
         initialOpenQuickRecord,
         initialEditTransactionId,
         initialTab,
         initialOpenSmartInput,
-        initialReceiptImagePath
+        initialReceiptImagePath,
+        initialOpenRecurring
     ) {
         var consumed = false
-        if (initialTab != null) {
+        if (initialOpenRecurring) {
+            tabScrollJob?.cancel()
+            tabScrollJob = null
+            tabScrollToken++
+            programmaticTargetTab = null
+            selectedTab = 3
+            overlayKind = OverlayRouteKinds.NONE
+            settingsSubRoute = SettingsRoutes.RECURRING
+            pagerState.scrollToPage(3)
+            consumed = true
+        } else if (initialTab != null) {
             val targetTab = initialTab.coerceIn(0, 3)
             tabScrollJob?.cancel()
             tabScrollJob = null
@@ -776,7 +789,7 @@ fun KairoAppRoot(
                                     YubraeBottomBar(
                                         selectedTab = selectedTab,
                                         pendingCount = pendingCount,
-                                        hasUpdateBadge = hasAvailableUpdate,
+                                        hasUpdateBadge = hasAvailableUpdate || upcomingRecurringCount > 0,
                                         isPagerDragging = isPagerDragging,
                                         pagerOffsetProvider = {
                                             (pagerState.currentPage + pagerState.currentPageOffsetFraction)

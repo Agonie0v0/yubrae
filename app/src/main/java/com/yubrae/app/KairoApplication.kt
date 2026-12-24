@@ -29,6 +29,7 @@ class KairoApplication : Application() {
         container = AppContainer(this)
 
         WorkScheduler.schedulePeriodicWork(this)
+        WorkScheduler.triggerImmediateRecurringCheck(this)
 
         appScope.launch {
             DefaultSeedData.ensureSeeded(container.database, container.settingsStore)

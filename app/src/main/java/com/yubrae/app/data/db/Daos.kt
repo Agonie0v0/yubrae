@@ -306,6 +306,12 @@ interface RecurringRuleDao {
     @Query("SELECT * FROM recurring_rules ORDER BY next_run_epoch_millis ASC")
     fun observeAll(): Flow<List<RecurringRuleEntity>>
 
+    @Query("SELECT * FROM recurring_rules WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): RecurringRuleEntity?
+
+    @Query("SELECT * FROM recurring_rules WHERE enabled = 1 ORDER BY next_run_epoch_millis ASC")
+    suspend fun getEnabled(): List<RecurringRuleEntity>
+
     @Query("SELECT * FROM recurring_rules WHERE enabled = 1 AND next_run_epoch_millis <= :nowMillis")
     suspend fun getDueRules(nowMillis: Long): List<RecurringRuleEntity>
 
@@ -320,6 +326,9 @@ interface RecurringRuleDao {
 
     @Update
     suspend fun update(rule: RecurringRuleEntity)
+
+    @Query("UPDATE recurring_rules SET last_reminded_cycle_millis = :cycleMillis WHERE id = :id")
+    suspend fun markReminded(id: Long, cycleMillis: Long)
 
     @Query("DELETE FROM recurring_rules WHERE id = :id")
     suspend fun deleteById(id: Long)

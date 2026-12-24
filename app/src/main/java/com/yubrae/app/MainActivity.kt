@@ -22,6 +22,7 @@ class MainActivity : FragmentActivity() {
     private var launchInitialTab by mutableStateOf<Int?>(null)
     private var launchOpenSmartInput by mutableStateOf(false)
     private var launchReceiptImagePath by mutableStateOf<String?>(null)
+    private var launchOpenRecurring by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -37,12 +38,14 @@ class MainActivity : FragmentActivity() {
                 initialTab = launchInitialTab,
                 initialOpenSmartInput = launchOpenSmartInput,
                 initialReceiptImagePath = launchReceiptImagePath,
+                initialOpenRecurring = launchOpenRecurring,
                 onConsumeLaunchArgs = {
                     launchOpenQuickRecord = false
                     launchEditTransactionId = null
                     launchInitialTab = null
                     launchOpenSmartInput = false
                     launchReceiptImagePath = null
+                    launchOpenRecurring = false
                 }
             )
         }
@@ -96,6 +99,9 @@ class MainActivity : FragmentActivity() {
         val receiptPath = intent.getStringExtra(IntentConstants.EXTRA_RECEIPT_IMAGE_PATH)
         if (!receiptPath.isNullOrBlank()) {
             launchReceiptImagePath = receiptPath
+        }
+        if (intent.getBooleanExtra(IntentConstants.EXTRA_OPEN_RECURRING, false)) {
+            launchOpenRecurring = true
         }
     }
 }

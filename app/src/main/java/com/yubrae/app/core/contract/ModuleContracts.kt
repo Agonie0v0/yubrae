@@ -197,6 +197,18 @@ interface LedgerService {
     suspend fun saveRecurringRule(rule: RecurringRuleEntity): Long
     suspend fun deleteRecurringRule(ruleId: Long)
     suspend fun processDueRecurringRules(nowMillis: Long = System.currentTimeMillis()): Int
+    suspend fun confirmRecurringRuleRenewed(
+        ruleId: Long,
+        overrideAmountMicros: Long? = null,
+        recordTransaction: Boolean = true,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Result<RecurringRuleEntity> = Result.failure(UnsupportedOperationException("Not implemented"))
+    suspend fun cancelRecurringRule(ruleId: Long): Result<RecurringRuleEntity> =
+        Result.failure(UnsupportedOperationException("Not implemented"))
+    suspend fun collectPendingRecurringReminders(
+        nowMillis: Long = System.currentTimeMillis()
+    ): List<RecurringRuleEntity> = emptyList()
+    suspend fun markRecurringRuleReminded(ruleId: Long, cycleMillis: Long) {}
 
     suspend fun computeNetWorth(displayCurrency: String): NetWorthSummary
     suspend fun computeMonthlyTrend(monthsBack: Int = 6, displayCurrency: String): List<MonthlyPoint>
@@ -407,5 +419,6 @@ object IntentConstants {
     const val EXTRA_INITIAL_TAB = "com.yubrae.app.EXTRA_INITIAL_TAB"
     const val EXTRA_OPEN_SMART_INPUT = "com.yubrae.app.EXTRA_OPEN_SMART_INPUT"
     const val EXTRA_RECEIPT_IMAGE_PATH = "com.yubrae.app.EXTRA_RECEIPT_IMAGE_PATH"
+    const val EXTRA_OPEN_RECURRING = "com.yubrae.app.EXTRA_OPEN_RECURRING"
 }
 

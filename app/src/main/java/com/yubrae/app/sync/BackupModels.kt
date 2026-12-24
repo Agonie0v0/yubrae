@@ -13,6 +13,7 @@ import com.yubrae.app.data.db.InstallmentPlanEntity
 import com.yubrae.app.data.db.LedgerEntity
 import com.yubrae.app.data.db.ParseRuleEntity
 import com.yubrae.app.data.db.RawCaptureLogEntity
+import com.yubrae.app.data.db.RecurringExecutionMode
 import com.yubrae.app.data.db.RecurringRuleEntity
 import com.yubrae.app.data.db.ReimburseStatus
 import com.yubrae.app.data.db.TagEntity
@@ -292,7 +293,13 @@ data class RecurringRuleDto(
     val cycleType: String = "MONTHLY",
     val dayOfCycle: Int = 1,
     val nextRunEpochMillis: Long,
-    val enabled: Boolean = true
+    val enabled: Boolean = true,
+    val remindDaysBefore: Int = 3,
+    val executionMode: String = RecurringExecutionMode.AUTO_RECORD,
+    val isTrial: Boolean = false,
+    val trialEndEpochMillis: Long? = null,
+    val lastRemindedCycleMillis: Long = 0L,
+    val tags: String = ""
 )
 
 @Serializable
@@ -491,13 +498,49 @@ internal fun InstallmentPlanDto.toEntity() = InstallmentPlanEntity(
 )
 
 internal fun RecurringRuleEntity.toDto() = RecurringRuleDto(
-    id, name, type, amountMicros, currencyCode, accountId, toAccountId,
-    categoryId, merchant, note, cycleType, dayOfCycle, nextRunEpochMillis, enabled
+    id = id,
+    name = name,
+    type = type,
+    amountMicros = amountMicros,
+    currencyCode = currencyCode,
+    accountId = accountId,
+    toAccountId = toAccountId,
+    categoryId = categoryId,
+    merchant = merchant,
+    note = note,
+    cycleType = cycleType,
+    dayOfCycle = dayOfCycle,
+    nextRunEpochMillis = nextRunEpochMillis,
+    enabled = enabled,
+    remindDaysBefore = remindDaysBefore,
+    executionMode = executionMode,
+    isTrial = isTrial,
+    trialEndEpochMillis = trialEndEpochMillis,
+    lastRemindedCycleMillis = lastRemindedCycleMillis,
+    tags = tags
 )
 
 internal fun RecurringRuleDto.toEntity() = RecurringRuleEntity(
-    id, name, type, amountMicros, currencyCode, accountId, toAccountId,
-    categoryId, merchant, note, cycleType, dayOfCycle, nextRunEpochMillis, enabled
+    id = id,
+    name = name,
+    type = type,
+    amountMicros = amountMicros,
+    currencyCode = currencyCode,
+    accountId = accountId,
+    toAccountId = toAccountId,
+    categoryId = categoryId,
+    merchant = merchant,
+    note = note,
+    cycleType = cycleType,
+    dayOfCycle = dayOfCycle,
+    nextRunEpochMillis = nextRunEpochMillis,
+    enabled = enabled,
+    remindDaysBefore = remindDaysBefore,
+    executionMode = executionMode.ifBlank { RecurringExecutionMode.AUTO_RECORD },
+    isTrial = isTrial,
+    trialEndEpochMillis = trialEndEpochMillis,
+    lastRemindedCycleMillis = lastRemindedCycleMillis,
+    tags = tags
 )
 
 internal fun TagEntity.toDto() = TagDto(

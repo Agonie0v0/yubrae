@@ -304,6 +304,11 @@ data class BudgetEntity(
     @ColumnInfo(name = "rollover_enabled") val rolloverEnabled: Boolean = false
 )
 
+object RecurringExecutionMode {
+    const val AUTO_RECORD = "AUTO_RECORD"
+    const val REMIND_ONLY = "REMIND_ONLY"
+}
+
 @Entity(tableName = "recurring_rules")
 data class RecurringRuleEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
@@ -319,7 +324,13 @@ data class RecurringRuleEntity(
     @ColumnInfo(name = "cycle_type") val cycleType: String = "MONTHLY",
     @ColumnInfo(name = "day_of_cycle") val dayOfCycle: Int = 1,
     @ColumnInfo(name = "next_run_epoch_millis") val nextRunEpochMillis: Long,
-    val enabled: Boolean = true
+    val enabled: Boolean = true,
+    @ColumnInfo(name = "remind_days_before") val remindDaysBefore: Int = 3,
+    @ColumnInfo(name = "execution_mode") val executionMode: String = RecurringExecutionMode.AUTO_RECORD,
+    @ColumnInfo(name = "is_trial") val isTrial: Boolean = false,
+    @ColumnInfo(name = "trial_end_epoch_millis") val trialEndEpochMillis: Long? = null,
+    @ColumnInfo(name = "last_reminded_cycle_millis") val lastRemindedCycleMillis: Long = 0L,
+    val tags: String = ""
 )
 
 @Entity(

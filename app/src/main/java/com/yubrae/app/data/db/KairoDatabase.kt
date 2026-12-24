@@ -23,7 +23,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         InstallmentPlanEntity::class,
         TagEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = true
 )
 abstract class KairoDatabase : RoomDatabase() {
@@ -171,6 +171,29 @@ abstract class KairoDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_7_8: Migration = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `recurring_rules` ADD COLUMN `remind_days_before` INTEGER NOT NULL DEFAULT 3"
+                )
+                db.execSQL(
+                    "ALTER TABLE `recurring_rules` ADD COLUMN `execution_mode` TEXT NOT NULL DEFAULT 'AUTO_RECORD'"
+                )
+                db.execSQL(
+                    "ALTER TABLE `recurring_rules` ADD COLUMN `is_trial` INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE `recurring_rules` ADD COLUMN `trial_end_epoch_millis` INTEGER"
+                )
+                db.execSQL(
+                    "ALTER TABLE `recurring_rules` ADD COLUMN `last_reminded_cycle_millis` INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE `recurring_rules` ADD COLUMN `tags` TEXT NOT NULL DEFAULT ''"
+                )
+            }
+        }
+
         fun build(context: Context): KairoDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
@@ -183,7 +206,8 @@ abstract class KairoDatabase : RoomDatabase() {
                     MIGRATION_3_4,
                     MIGRATION_4_5,
                     MIGRATION_5_6,
-                    MIGRATION_6_7
+                    MIGRATION_6_7,
+                    MIGRATION_7_8
                 )
                 .fallbackToDestructiveMigrationOnDowngrade()
                 .build()

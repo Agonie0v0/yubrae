@@ -58,6 +58,9 @@ import com.yubrae.app.data.prefs.normalizeAssetGroupTitleOverrides
 import com.yubrae.app.data.prefs.normalizeCustomAssetGroups
 import com.yubrae.app.domain.LedgerAnalytics
 import com.yubrae.app.domain.PresetCatalog
+import com.yubrae.app.domain.RecurringScheduleCalculator
+import com.yubrae.app.domain.SubscriptionAnalytics
+import com.yubrae.app.domain.SubscriptionOverview
 import com.yubrae.app.ui.components.KairoIcons
 import com.yubrae.app.update.AppUpdateInfo
 import com.yubrae.app.update.AppUpdateManager
@@ -525,7 +528,45 @@ class KairoMainViewModel(
         .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val recurringRules: StateFlow<List<RecurringRuleEntity>> = ledgerService.observeRecurringRules()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    val subscriptionOverview: StateFlow<SubscriptionOverview> = combine(
+        recurringRules,
+        exchangeRates,
+        settings
+    ) { rules, rates, appSettings ->
+        SubscriptionAnalytics.computeOverview(
+            rules = rules,
+            baseCurrency = appSettings.baseCurrency,
+            rates = rates
+        )
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            viewModelScope,
+            SharingStarted.Lazily,
+            SubscriptionOverview(
+                baseCurrency = CurrencyCatalog.DEFAULT_BASE_CURRENCY,
+                items = emptyList(),
+                warningItems = emptyList(),
+                monthlyExpenseBaseMicros = 0L,
+                yearlyExpenseBaseMicros = 0L,
+                remainingThisMonthExpenseBaseMicros = 0L,
+                activeExpenseCount = 0,
+                activeOtherTypeCount = 0,
+                trialCount = 0,
+                warningCount = 0,
+                pausedCount = 0,
+                dueAutoRecordCount = 0,
+                allTags = emptyList()
+            )
+        )
+
+    val upcomingRecurringCount: StateFlow<Int> = recurringRules
+        .map { rules -> rules.count { RecurringScheduleCalculator.isUpcomingWarning(it) } }
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Lazily, 0)
 
     // Tab 1: Transactions filters & derived state
     private val _txFilters = MutableStateFlow(TransactionFilters())
@@ -2353,7 +2394,49 @@ class KairoMainViewModel(
                 runCatching { ledgerService.processDueRecurringRules() }.getOrDefault(0)
             }
             _isBusy.value = false
-            showMessage(if (count > 0) "已自动执行 $count 笔到期周期账单" else "当前暂无到期的周期订阅账单")
+            showMessage(if (count > 0) "已自动执行 $count 笔到期周期账单" else "当前暂无待自动入账的周期账单")
+        }
+    }
+
+    fun confirmRecurringRuleRenewed(
+        ruleId: Long,
+        overrideAmountMicros: Long? = null,
+        recordTransaction: Boolean = true,
+        onDone: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                ledgerService.confirmRecurringRuleRenewed(
+                    ruleId = ruleId,
+                    overrideAmountMicros = overrideAmountMicros,
+                    recordTransaction = recordTransaction
+                )
+            }
+            result.onSuccess { updated ->
+                val msg = when {
+                    overrideAmountMicros != null && recordTransaction -> "已改价续费「${updated.name}」并入账"
+                    overrideAmountMicros != null -> "已更新「${updated.name}」价格并顺延至下期"
+                    recordTransaction -> "已确认续费「${updated.name}」并生成流水"
+                    else -> "已将「${updated.name}」顺延至下一周期"
+                }
+                showMessage(msg)
+                onDone()
+            }.onFailure { err ->
+                showMessage("处理订阅失败：${err.message ?: "未知错误"}")
+            }
+        }
+    }
+
+    fun cancelRecurringRule(ruleId: Long, ruleName: String) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                ledgerService.cancelRecurringRule(ruleId)
+            }
+            result.onSuccess {
+                showMessage("已停用「$ruleName」，可在「已停用」中随时恢复")
+            }.onFailure { err ->
+                showMessage("停用订阅失败：${err.message ?: "未知错误"}")
+            }
         }
     }
 

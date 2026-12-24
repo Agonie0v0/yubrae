@@ -30,6 +30,7 @@ import com.yubrae.app.data.db.InstallmentPlanEntity
 import com.yubrae.app.data.db.KairoDatabase
 import com.yubrae.app.data.db.LedgerDao
 import com.yubrae.app.data.db.LedgerEntity
+import com.yubrae.app.data.db.RecurringExecutionMode
 import com.yubrae.app.data.db.RecurringRuleDao
 import com.yubrae.app.data.db.RecurringRuleEntity
 import com.yubrae.app.data.db.ReimburseStatus
@@ -698,12 +699,43 @@ class LedgerRepositoryImpl(
     }
 
     override suspend fun saveRecurringRule(rule: RecurringRuleEntity): Long {
-        val exists = rule.id > 0L && recurringRuleDao.getAll().any { it.id == rule.id }
-        return if (!exists) {
-            recurringRuleDao.insert(rule)
+        val existing = if (rule.id > 0L) recurringRuleDao.getById(rule.id) else null
+        val normalizedExecutionMode = rule.executionMode.trim().uppercase().let { mode ->
+            if (mode == RecurringExecutionMode.REMIND_ONLY) {
+                RecurringExecutionMode.REMIND_ONLY
+            } else {
+                RecurringExecutionMode.AUTO_RECORD
+            }
+        }
+        val normalizedTrialEnd = if (rule.isTrial) {
+            rule.trialEndEpochMillis?.takeIf { it > 0L } ?: rule.nextRunEpochMillis
         } else {
-            recurringRuleDao.update(rule)
-            rule.id
+            null
+        }
+        val normalizedTags = TagTextCodec.format(TagTextCodec.parse(rule.tags))
+        val candidate = rule.copy(
+            executionMode = normalizedExecutionMode,
+            isTrial = rule.isTrial,
+            trialEndEpochMillis = normalizedTrialEnd,
+            remindDaysBefore = rule.remindDaysBefore.coerceIn(RecurringScheduleCalculator.REMIND_DISABLED, 60),
+            tags = normalizedTags
+        )
+        val oldDue = existing?.let { RecurringScheduleCalculator.effectiveDueEpochMillis(it) }
+        val newDue = RecurringScheduleCalculator.effectiveDueEpochMillis(candidate)
+        val resetReminder = existing == null ||
+            oldDue != newDue ||
+            existing.isTrial != candidate.isTrial ||
+            existing.remindDaysBefore != candidate.remindDaysBefore
+        val sanitized = if (resetReminder) {
+            candidate.copy(lastRemindedCycleMillis = 0L)
+        } else {
+            candidate.copy(lastRemindedCycleMillis = existing.lastRemindedCycleMillis)
+        }
+        return if (existing == null) {
+            recurringRuleDao.insert(sanitized)
+        } else {
+            recurringRuleDao.update(sanitized)
+            sanitized.id
         }
     }
 
@@ -718,6 +750,10 @@ class LedgerRepositoryImpl(
         var executedTransactions = 0
         for (rule in dueRules) {
             if (!rule.enabled || rule.nextRunEpochMillis <= 0L) continue
+            // 仅提醒待确认或试用期规则绝不静默扣款入账，交由用户确认决策
+            if (rule.isTrial || !rule.executionMode.equals(RecurringExecutionMode.AUTO_RECORD, ignoreCase = true)) {
+                continue
+            }
             val createdForRule = runInTransaction {
                 var currentRun = rule.nextRunEpochMillis
                 var iterations = 0
@@ -735,6 +771,7 @@ class LedgerRepositoryImpl(
                             categoryId = rule.categoryId,
                             merchant = rule.merchant.ifBlank { rule.name },
                             note = rule.note.ifBlank { "周期自动记账：${rule.name}" },
+                            tags = rule.tags,
                             sourceType = CaptureChannel.RECURRING,
                             status = TransactionStatus.CONFIRMED
                         )
@@ -754,13 +791,100 @@ class LedgerRepositoryImpl(
                 }
 
                 if (ruleCount > 0) {
-                    recurringRuleDao.update(rule.copy(nextRunEpochMillis = currentRun))
+                    recurringRuleDao.update(
+                        rule.copy(
+                            nextRunEpochMillis = currentRun,
+                            lastRemindedCycleMillis = 0L
+                        )
+                    )
                 }
                 ruleCount
             }
             executedTransactions += createdForRule
         }
         return executedTransactions
+    }
+
+    override suspend fun confirmRecurringRuleRenewed(
+        ruleId: Long,
+        overrideAmountMicros: Long?,
+        recordTransaction: Boolean,
+        nowMillis: Long
+    ): Result<RecurringRuleEntity> = runCatching {
+        runInTransaction {
+            val existing = recurringRuleDao.getById(ruleId)
+                ?: throw IllegalArgumentException("未找到对应周期订阅 #$ruleId")
+            val finalAmount = overrideAmountMicros?.also {
+                require(it > 0L) { "更新金额必须大于 0" }
+            } ?: existing.amountMicros
+            val anchorMillis = RecurringScheduleCalculator.effectiveDueEpochMillis(existing)
+                .takeIf { it > 0L } ?: nowMillis
+
+            if (recordTransaction) {
+                val txNote = existing.note.ifBlank {
+                    if (existing.isTrial) "试用转正续费：${existing.name}" else "周期订阅续费：${existing.name}"
+                }
+                saveTransactionInternal(
+                    RecordTransactionRequest(
+                        type = existing.type,
+                        timestamp = nowMillis,
+                        origAmountMicros = finalAmount,
+                        origCurrency = existing.currencyCode,
+                        accountId = existing.accountId,
+                        toAccountId = existing.toAccountId,
+                        categoryId = existing.categoryId,
+                        merchant = existing.merchant.ifBlank { existing.name },
+                        note = txNote,
+                        tags = existing.tags,
+                        sourceType = CaptureChannel.RECURRING,
+                        status = TransactionStatus.CONFIRMED
+                    )
+                ).getOrThrow()
+            }
+
+            val advanceTemplate = existing.copy(
+                amountMicros = finalAmount,
+                isTrial = false,
+                trialEndEpochMillis = null
+            )
+            val nextRun = RecurringScheduleCalculator.advancePastRenewal(
+                rule = advanceTemplate,
+                anchorMillis = anchorMillis,
+                nowMillis = nowMillis,
+                zoneId = zoneId
+            )
+            val updated = advanceTemplate.copy(
+                enabled = true,
+                nextRunEpochMillis = nextRun,
+                lastRemindedCycleMillis = 0L
+            )
+            recurringRuleDao.update(updated)
+            updated
+        }
+    }
+
+    override suspend fun cancelRecurringRule(ruleId: Long): Result<RecurringRuleEntity> = runCatching {
+        runInTransaction {
+            val existing = recurringRuleDao.getById(ruleId)
+                ?: throw IllegalArgumentException("未找到对应周期订阅 #$ruleId")
+            val updated = existing.copy(enabled = false)
+            recurringRuleDao.update(updated)
+            updated
+        }
+    }
+
+    override suspend fun collectPendingRecurringReminders(nowMillis: Long): List<RecurringRuleEntity> {
+        return recurringRuleDao.getEnabled().filter { rule ->
+            RecurringScheduleCalculator.shouldTriggerReminder(
+                rule = rule,
+                nowMillis = nowMillis,
+                zoneId = zoneId
+            )
+        }
+    }
+
+    override suspend fun markRecurringRuleReminded(ruleId: Long, cycleMillis: Long) {
+        recurringRuleDao.markReminded(ruleId, cycleMillis)
     }
 
     override suspend fun computeNetWorth(displayCurrency: String): NetWorthSummary {
