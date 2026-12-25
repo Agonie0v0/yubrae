@@ -613,6 +613,7 @@ class CaptureOrchestrator(
             capturedAtMillis = snapshot.capturedAtMillis,
             sourceBadge = sourceBadge,
             aliases = aliases,
+            discountAmountMicros = outcome.discountAmountMicros.coerceAtLeast(0L),
             screenHasExplicitTimestamp = outcome.hasExplicitTimestamp,
             screenIsPostFulfillmentReview = outcome.isPostFulfillmentReview
         )
@@ -844,7 +845,8 @@ class CaptureOrchestrator(
                             base = histDedupMatch.mergedRequest,
                             incomingDraft = dedupIncomingDraft,
                             orderNo = effectiveOrderNo,
-                            accountsById = accountsById
+                            accountsById = accountsById,
+                            incomingDiscountMicros = discountAmountMicros
                         )
                         val mergeResult = ledgerService.saveTransaction(enrichedRequest)
                         if (mergeResult.isSuccess) {
@@ -937,7 +939,8 @@ class CaptureOrchestrator(
                                 base = dedupMatch.mergedRequest,
                                 incomingDraft = dedupIncomingDraft,
                                 orderNo = effectiveOrderNo,
-                                accountsById = accountsById
+                                accountsById = accountsById,
+                                incomingDiscountMicros = discountAmountMicros
                             )
                             val mergeResult = ledgerService.saveTransaction(enrichedRequest)
                             if (mergeResult.isSuccess) {
@@ -998,10 +1001,12 @@ class CaptureOrchestrator(
                 .filter { it.linkedTransactionId != null && it.id != logId }
                 .groupBy { it.linkedTransactionId!! }
 
+            val isEligibleScreenPaySuccessOrRealtimeBill =
+                channel.equals(CaptureChannel.SCREEN, ignoreCase = true) &&
+                    (isPaySuccess || (screenPageKind == ScreenPageKind.BILL_DETAIL && !isHistoricalBillDetail))
+
             // 3b. 同应用支付成功页重复刷新（如底部摇一摇/淘宝闪购广告刷新）或支付成功页后紧接点开账单详情页的实时去重
-            if (channel.equals(CaptureChannel.SCREEN, ignoreCase = true) &&
-                (isPaySuccess || (screenPageKind == ScreenPageKind.BILL_DETAIL && !isHistoricalBillDetail))
-            ) {
+            if (isEligibleScreenPaySuccessOrRealtimeBill) {
                 val existingPaySuccessTx = findRecentScreenPaySuccessMatch(
                     finalDraft = finalDraft,
                     sourcePackage = sourcePackage,
@@ -1023,8 +1028,22 @@ class CaptureOrchestrator(
                         orderNo = effectiveOrderNo,
                         accountsById = accountsById,
                         categoriesById = categoriesById,
-                        allowRichEnrichment = allowRichEnrichment
+                        allowRichEnrichment = allowRichEnrichment,
+                        incomingDiscountMicros = discountAmountMicros
                     )
+                    if (discountAmountMicros > 0L) {
+                        cleanupShadowOriginalPricePaySuccessTx(
+                            primaryTxId = enrichedTxId,
+                            finalDraft = finalDraft,
+                            sourcePackage = sourcePackage,
+                            incomingOrderNo = effectiveOrderNo,
+                            discountAmountMicros = discountAmountMicros,
+                            step3bTxs = step3bTxs,
+                            logsGroupedByTxId = logsGroupedByTxId,
+                            categoriesById = categoriesById,
+                            accountsById = accountsById
+                        )
+                    }
                     val dedupMessage = if (isPaySuccess) {
                         "同笔支付成功页重复刷新，已合并至交易 #$enrichedTxId"
                     } else {
@@ -1085,11 +1104,25 @@ class CaptureOrchestrator(
                     base = dedupMatch.mergedRequest,
                     incomingDraft = finalDraft,
                     orderNo = effectiveOrderNo,
-                    accountsById = accountsById
+                    accountsById = accountsById,
+                    incomingDiscountMicros = discountAmountMicros
                 )
                 val mergeResult = ledgerService.saveTransaction(enrichedRequest)
                 return@withLock mergeResult.fold(
                     onSuccess = { updatedTx ->
+                        if (isEligibleScreenPaySuccessOrRealtimeBill && discountAmountMicros > 0L) {
+                            cleanupShadowOriginalPricePaySuccessTx(
+                                primaryTxId = updatedTx.id,
+                                finalDraft = finalDraft,
+                                sourcePackage = sourcePackage,
+                                incomingOrderNo = effectiveOrderNo,
+                                discountAmountMicros = discountAmountMicros,
+                                step3bTxs = step3bTxs,
+                                logsGroupedByTxId = logsGroupedByTxId,
+                                categoriesById = categoriesById,
+                                accountsById = accountsById
+                            )
+                        }
                         rawCaptureLogDao.update(
                             initialLog.copy(
                                 id = logId,
@@ -1128,6 +1161,68 @@ class CaptureOrchestrator(
                         )
                     }
                 )
+            }
+
+            // 3b-discount. 短窗口（30s）同应用同商户「原价 → 实付+优惠」原地更正融合
+            // 位于等额融合（步骤 3b/3）之后：并发实付短信已先到达时优先融合实付主单并删除原价影子单，未命中等额主单时再原地更正原价单。
+            if (isEligibleScreenPaySuccessOrRealtimeBill && discountAmountMicros > 0L) {
+                val discountCorrectionTx = findRecentScreenPaySuccessDiscountCorrectionMatch(
+                    finalDraft = finalDraft,
+                    sourcePackage = sourcePackage,
+                    incomingOrderNo = effectiveOrderNo,
+                    discountAmountMicros = discountAmountMicros,
+                    recentTxs = step3bTxs,
+                    logsGroupedByTxId = logsGroupedByTxId,
+                    categoriesById = categoriesById,
+                    accountsById = accountsById
+                )
+                if (discountCorrectionTx != null) {
+                    val correctionResult = applyPaySuccessDiscountCorrection(
+                        existing = discountCorrectionTx,
+                        existingLog = logsByTxId[discountCorrectionTx.id],
+                        finalDraft = finalDraft,
+                        incomingChannel = channel,
+                        incomingSourcePackage = sourcePackage,
+                        orderNo = effectiveOrderNo,
+                        discountAmountMicros = discountAmountMicros,
+                        accountsById = accountsById,
+                        categoriesById = categoriesById,
+                        settings = settings,
+                        showFloatingPrompt = showFloatingPrompt,
+                        sourceBadge = sourceBadge
+                    )
+                    return@withLock correctionResult.fold(
+                        onSuccess = { updatedTx ->
+                            val correctionMsg = "同笔支付成功页优惠实付更新，已更正交易 #${updatedTx.id} 金额并合并"
+                            markLogMergedAndBuildResult(
+                                logId = logId,
+                                initialLog = initialLog,
+                                finalDraft = finalDraft,
+                                draftJson = draftJson,
+                                transactionId = updatedTx.id,
+                                message = correctionMsg
+                            )
+                        },
+                        onFailure = { err ->
+                            val errMsg = err.message ?: "优惠实付更正交易失败"
+                            rawCaptureLogDao.update(
+                                initialLog.copy(
+                                    id = logId,
+                                    parseStatus = ParseStatus.FAILED,
+                                    parserUsed = finalDraft.parserUsed,
+                                    extractedJson = draftJson,
+                                    errorMessage = errMsg
+                                )
+                            )
+                            CaptureHandleResult(
+                                logId = logId,
+                                status = ParseStatus.FAILED,
+                                draft = finalDraft,
+                                message = errMsg
+                            )
+                        }
+                    )
+                }
             }
 
             // 3c. 策略 A：历史或已发货/已完成订单复查门控（未命中已有账单时跳过新建，避免查物流/拆单误报）
@@ -1901,7 +1996,8 @@ class CaptureOrchestrator(
         base: RecordTransactionRequest,
         incomingDraft: ParsedBillDraft,
         orderNo: String,
-        accountsById: Map<Long, AccountEntity>
+        accountsById: Map<Long, AccountEntity>,
+        incomingDiscountMicros: Long = 0L
     ): RecordTransactionRequest {
         val targetAccCurrency = accountsById[base.accountId]?.currencyCode.orEmpty()
         val enrichedManualAmount = if (
@@ -1916,10 +2012,302 @@ class CaptureOrchestrator(
             base.manualAccountAmountMicros
         }
         val enrichedNote = appendOrderNoIfMissing(base.note, orderNo)
+        val enrichedDiscount = if (
+            base.discountAmountMicros == 0L &&
+            incomingDiscountMicros > 0L &&
+            base.type == TransactionType.EXPENSE
+        ) {
+            incomingDiscountMicros
+        } else {
+            base.discountAmountMicros
+        }
         return base.copy(
             manualAccountAmountMicros = enrichedManualAmount,
-            note = enrichedNote
+            note = enrichedNote,
+            discountAmountMicros = enrichedDiscount
         )
+    }
+
+    private fun extractCardLast4ForMatch(text: String): String {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return ""
+        if (trimmed.length == 4 && trimmed.all(Char::isDigit)) return trimmed
+        localRuleParser.extractAccountHint(trimmed).takeIf { it.isNotBlank() }?.let { return it }
+        return CARD_LAST4_EXTRACT_REGEX.find(trimmed)?.groupValues?.getOrNull(1).orEmpty()
+    }
+
+    private fun findRecentScreenPaySuccessDiscountCorrectionMatch(
+        finalDraft: ParsedBillDraft,
+        sourcePackage: String,
+        incomingOrderNo: String,
+        discountAmountMicros: Long,
+        recentTxs: List<TransactionEntity>,
+        logsGroupedByTxId: Map<Long, List<RawCaptureLogEntity>>,
+        categoriesById: Map<Long, CategoryEntity> = emptyMap(),
+        accountsById: Map<Long, AccountEntity> = emptyMap()
+    ): TransactionEntity? {
+        if (finalDraft.type != TransactionType.EXPENSE || discountAmountMicros <= 0L) return null
+        if (finalDraft.origAmountMicros <= 0L) return null
+        val incomingNormMerchant = normalizeMerchantForMatch(finalDraft.merchant)
+        if (incomingNormMerchant.isBlank() ||
+            CaptureDeduplicator.isGenericPlatformMerchant(incomingNormMerchant) ||
+            isBankIssuerShellMerchant(incomingNormMerchant)
+        ) {
+            return null
+        }
+
+        val incomingCleanOrder = incomingOrderNo.trim()
+        val incomingLast4 = extractCardLast4ForMatch(finalDraft.accountHint)
+        val incomingAccountName = finalDraft.accountId?.let { accountsById[it]?.name }.orEmpty()
+        val expectedOriginalMicros = finalDraft.origAmountMicros + discountAmountMicros
+
+        return recentTxs
+            .asSequence()
+            .filter { tx ->
+                if (tx.type != TransactionType.EXPENSE) return@filter false
+                if (!tx.origCurrency.equals(finalDraft.origCurrency, ignoreCase = true)) return@filter false
+                if (tx.discountAmountMicros != 0L) return@filter false
+                if (abs(tx.timestamp - finalDraft.timestamp) > PAY_SUCCESS_DISCOUNT_CORRECTION_WINDOW_MILLIS) {
+                    return@filter false
+                }
+                if (finalDraft.origAmountMicros >= tx.origAmountMicros) return@filter false
+                if (!deduplicator.isSameCurrencyAmountClose(tx.origAmountMicros, expectedOriginalMicros)) {
+                    return@filter false
+                }
+
+                val txLogs = logsGroupedByTxId[tx.id].orEmpty()
+                val hasMatchingPaySuccessLog = txLogs.any { log ->
+                    (tx.sourceType.equals(CaptureChannel.SCREEN, ignoreCase = true) ||
+                        log.channel.equals(CaptureChannel.SCREEN, ignoreCase = true)) &&
+                        log.sourcePackage.equals(sourcePackage, ignoreCase = true) &&
+                        (log.title.contains("支付成功") || log.parserUsed == "SCREEN_PAY_SUCCESS")
+                }
+                if (!hasMatchingPaySuccessLog) return@filter false
+
+                val existingOrderNo = extractOrderNoFromRecord(tx, txLogs)
+                if (existingOrderNo.isNotBlank() &&
+                    incomingCleanOrder.isNotBlank() &&
+                    !existingOrderNo.equals(incomingCleanOrder, ignoreCase = true)
+                ) {
+                    return@filter false
+                }
+
+                if (incomingLast4.isNotBlank()) {
+                    val existingLast4 = extractCardLast4ForMatch(tx.note).ifBlank {
+                        txLogs.firstNotNullOfOrNull { log ->
+                            extractCardLast4ForMatch("${log.title} ${log.content}").takeIf { it.isNotBlank() }
+                        }.orEmpty()
+                    }
+                    if (existingLast4.isNotBlank() && existingLast4 != incomingLast4) {
+                        return@filter false
+                    }
+                }
+
+                val existingNormMerchant = normalizeMerchantForMatch(tx.merchant)
+                if (existingNormMerchant.isBlank() ||
+                    CaptureDeduplicator.isGenericPlatformMerchant(existingNormMerchant) ||
+                    isBankIssuerShellMerchant(existingNormMerchant)
+                ) {
+                    return@filter false
+                }
+                val primaryLog = txLogs.firstOrNull()
+                if (!deduplicator.isMerchantCompatible(
+                        existing = tx,
+                        incomingDraft = finalDraft,
+                        allowPlatformShellMerge = false,
+                        existingLog = primaryLog,
+                        incomingRawText = "",
+                        incomingSourcePackage = sourcePackage,
+                        existingCategoryName = tx.categoryId?.let { categoriesById[it]?.name }.orEmpty(),
+                        existingAccountName = accountsById[tx.accountId]?.name.orEmpty(),
+                        incomingAccountName = incomingAccountName
+                    )
+                ) {
+                    return@filter false
+                }
+                existingNormMerchant == incomingNormMerchant ||
+                    existingNormMerchant.contains(incomingNormMerchant) ||
+                    incomingNormMerchant.contains(existingNormMerchant)
+            }
+            .minByOrNull { abs(it.timestamp - finalDraft.timestamp) }
+    }
+
+    private suspend fun applyPaySuccessDiscountCorrection(
+        existing: TransactionEntity,
+        existingLog: RawCaptureLogEntity?,
+        finalDraft: ParsedBillDraft,
+        incomingChannel: String,
+        incomingSourcePackage: String,
+        orderNo: String,
+        discountAmountMicros: Long,
+        accountsById: Map<Long, AccountEntity>,
+        categoriesById: Map<Long, CategoryEntity>,
+        settings: AppSettings,
+        showFloatingPrompt: Boolean,
+        sourceBadge: String
+    ): Result<TransactionEntity> {
+        val existingAccName = accountsById[existing.accountId]?.name.orEmpty().trim()
+        val incomingAccName = finalDraft.accountId?.let { accountsById[it]?.name.orEmpty().trim() }.orEmpty()
+        val existingHasCardHint = CARD_LAST4_NOTE_REGEX.containsMatchIn(existing.note)
+        val newAccountId = if (
+            finalDraft.accountId != null &&
+            finalDraft.accountId != existing.accountId &&
+            (
+                (finalDraft.accountHint.isNotBlank() && !existing.note.contains(finalDraft.accountHint)) ||
+                    (!existingHasCardHint &&
+                        existingAccName in GENERIC_WALLET_ACCOUNT_NAMES &&
+                        incomingAccName.isNotBlank() &&
+                        incomingAccName !in GENERIC_WALLET_ACCOUNT_NAMES)
+                )
+        ) {
+            finalDraft.accountId
+        } else {
+            existing.accountId
+        }
+
+        val targetAccCurrency = accountsById[newAccountId]?.currencyCode ?: existing.accountCurrency
+        val manualAccountAmount = if (
+            !targetAccCurrency.equals(finalDraft.origCurrency, ignoreCase = true) &&
+            finalDraft.manualAccountAmountMicros != null &&
+            finalDraft.manualAccountAmountMicros > 0L
+        ) {
+            finalDraft.manualAccountAmountMicros
+        } else {
+            null
+        }
+
+        val betterMerchant = chooseUnmaskedMerchant(existing.merchant, finalDraft.merchant)
+        val mergedNote = appendOrderNoIfMissing(
+            deduplicator.mergeNotesForEnrichment(
+                existingNote = existing.note,
+                incomingAccountHint = finalDraft.accountHint,
+                incomingNote = finalDraft.note
+            ),
+            orderNo
+        )
+        val mergedTags = deduplicator.mergeTagsForEnrichment(
+            existingTags = existing.tags,
+            incomingTags = finalDraft.tags,
+            existing = existing,
+            existingLog = existingLog,
+            incomingDraft = finalDraft,
+            incomingChannel = incomingChannel,
+            incomingSourcePackage = incomingSourcePackage
+        )
+        val finalCategoryId = deduplicator.chooseBetterCategoryId(
+            existing = existing,
+            existingLog = existingLog,
+            incomingCategoryId = finalDraft.categoryId,
+            categoriesById = categoriesById
+        )
+
+        val req = RecordTransactionRequest(
+            existingId = existing.id,
+            type = existing.type,
+            timestamp = minOf(existing.timestamp, finalDraft.timestamp),
+            origAmountMicros = finalDraft.origAmountMicros,
+            origCurrency = finalDraft.origCurrency,
+            accountId = newAccountId,
+            manualAccountAmountMicros = manualAccountAmount,
+            toAccountId = existing.toAccountId,
+            manualToAmountMicros = existing.toAmountMicros,
+            categoryId = finalCategoryId,
+            merchant = betterMerchant,
+            note = mergedNote,
+            tags = mergedTags,
+            reimburseStatus = existing.reimburseStatus,
+            sourceType = existing.sourceType,
+            rawEventId = existing.rawEventId,
+            status = existing.status
+        ).preserveDetailsOf(existing).copy(
+            discountAmountMicros = discountAmountMicros.coerceAtLeast(0L)
+        )
+
+        val saveResult = ledgerService.saveTransaction(req)
+        saveResult.onSuccess { updatedTx ->
+            if (updatedTx.status == TransactionStatus.PENDING &&
+                showFloatingPrompt &&
+                settings.floatingConfirmEnabled
+            ) {
+                val updatedCategoryName = updatedTx.categoryId?.let { categoriesById[it]?.name }.orEmpty()
+                val updatedDraft = finalDraft.copy(
+                    type = updatedTx.type,
+                    origAmountMicros = updatedTx.origAmountMicros,
+                    origCurrency = updatedTx.origCurrency,
+                    accountId = updatedTx.accountId,
+                    categoryId = updatedTx.categoryId,
+                    categoryName = updatedCategoryName,
+                    merchant = updatedTx.merchant,
+                    note = updatedTx.note,
+                    tags = updatedTx.tags,
+                    timestamp = updatedTx.timestamp,
+                    manualAccountAmountMicros = manualAccountAmount
+                )
+                val accountName = accountsById[updatedTx.accountId]?.name.orEmpty()
+                runCatching {
+                    if (richFloatingPromptLauncher != null) {
+                        richFloatingPromptLauncher.invoke(
+                            updatedTx.id,
+                            updatedDraft,
+                            accountName,
+                            updatedTx.accountAmountMicros,
+                            updatedTx.accountCurrency,
+                            sourceBadge,
+                            settings
+                        )
+                    } else {
+                        floatingPromptLauncher(updatedTx.id, updatedDraft, accountName, settings)
+                    }
+                }
+            }
+        }
+        return saveResult
+    }
+
+    private suspend fun cleanupShadowOriginalPricePaySuccessTx(
+        primaryTxId: Long,
+        finalDraft: ParsedBillDraft,
+        sourcePackage: String,
+        incomingOrderNo: String,
+        discountAmountMicros: Long,
+        step3bTxs: List<TransactionEntity>,
+        logsGroupedByTxId: Map<Long, List<RawCaptureLogEntity>>,
+        categoriesById: Map<Long, CategoryEntity>,
+        accountsById: Map<Long, AccountEntity>
+    ) {
+        if (discountAmountMicros <= 0L) return
+        val shadowCandidates = step3bTxs.filter {
+            it.id != primaryTxId && !it.sourceType.equals(CaptureChannel.MANUAL, ignoreCase = true)
+        }
+        if (shadowCandidates.isEmpty()) return
+
+        val shadowTx = findRecentScreenPaySuccessDiscountCorrectionMatch(
+            finalDraft = finalDraft,
+            sourcePackage = sourcePackage,
+            incomingOrderNo = incomingOrderNo,
+            discountAmountMicros = discountAmountMicros,
+            recentTxs = shadowCandidates,
+            logsGroupedByTxId = logsGroupedByTxId,
+            categoriesById = categoriesById,
+            accountsById = accountsById
+        ) ?: return
+
+        val shadowLogs = logsGroupedByTxId[shadowTx.id].orEmpty().ifEmpty {
+            shadowTx.rawEventId?.let { rawCaptureLogDao.getById(it) }?.let(::listOf).orEmpty()
+        }
+        val deleteResult = ledgerService.deleteTransaction(shadowTx.id)
+        if (deleteResult.isSuccess) {
+            val shadowMsg = "原价过渡支付成功页已由实付交易 #$primaryTxId 替换并合并"
+            for (shadowLog in shadowLogs) {
+                rawCaptureLogDao.update(
+                    shadowLog.copy(
+                        parseStatus = ParseStatus.MERGED_DEDUP,
+                        linkedTransactionId = primaryTxId,
+                        errorMessage = shadowMsg
+                    )
+                )
+            }
+        }
     }
 
     private fun findRecentScreenPaySuccessMatch(
@@ -2537,7 +2925,8 @@ class CaptureOrchestrator(
         orderNo: String,
         accountsById: Map<Long, AccountEntity>,
         categoriesById: Map<Long, CategoryEntity>,
-        allowRichEnrichment: Boolean
+        allowRichEnrichment: Boolean,
+        incomingDiscountMicros: Long = 0L
     ): Long {
         val mergedNoteBody = if (allowRichEnrichment) {
             deduplicator.mergeNotesForEnrichment(
@@ -2596,12 +2985,22 @@ class CaptureOrchestrator(
         } else {
             existing.categoryId
         }
+        val updatedDiscountMicros = if (
+            existing.discountAmountMicros == 0L &&
+            incomingDiscountMicros > 0L &&
+            existing.type == TransactionType.EXPENSE
+        ) {
+            incomingDiscountMicros
+        } else {
+            existing.discountAmountMicros
+        }
         val needsUpdate = updatedNote != existing.note ||
             newAccountId != existing.accountId ||
             newManualAccountAmount != null ||
             betterMerchant != existing.merchant ||
             mergedTags != existing.tags ||
-            finalCategoryId != existing.categoryId
+            finalCategoryId != existing.categoryId ||
+            updatedDiscountMicros != existing.discountAmountMicros
         if (!needsUpdate) return existing.id
 
         val req = RecordTransactionRequest(
@@ -2630,7 +3029,9 @@ class CaptureOrchestrator(
             sourceType = existing.sourceType,
             rawEventId = existing.rawEventId,
             status = existing.status
-        ).preserveDetailsOf(existing)
+        ).preserveDetailsOf(existing).copy(
+            discountAmountMicros = updatedDiscountMicros
+        )
         return ledgerService.saveTransaction(req).getOrNull()?.id ?: existing.id
     }
 
@@ -2932,6 +3333,7 @@ class CaptureOrchestrator(
         private const val RED_PACKET_NAMED_LOOKBACK_MILLIS = 30L * 86_400_000L
         private const val RED_PACKET_TIME_ONLY_MAX_DELTA_MILLIS = 86_400_000L + 300_000L
         private const val PAY_SUCCESS_DEDUP_WINDOW_MILLIS = 120_000L
+        private const val PAY_SUCCESS_DISCOUNT_CORRECTION_WINDOW_MILLIS = 30_000L
 
         private val SMS_BRACKET_PREFIX_REGEX = Regex("^\\[\\d+条\\]\\s*")
         private val EXTERNAL_TAG_SPLIT_REGEX = Regex("[,，;；|#\\s]+")
@@ -2959,6 +3361,10 @@ class CaptureOrchestrator(
         )
 
         private val CARD_LAST4_NOTE_REGEX = Regex("(?:尾号|末四位|[(（])\\s*\\d{4}")
+        private val CARD_LAST4_EXTRACT_REGEX = Regex(
+            "(?:尾号|末四位|ending\\s+in|(?:信用|储蓄|借记|贷记|银行)卡(?:尾号)?|(?:账户|账号)(?:尾号)?|银行)\\s*[(（]?\\s*(\\d{4})\\s*[)）]?(?!\\d|\\.|元|块|年)",
+            RegexOption.IGNORE_CASE
+        )
 
         private val GENERIC_MERCHANT_MEMORY_EXCLUSIONS = setOf(
             "微信支付", "微信红包", "微信转账", "支付宝", "支付宝红包", "qq红包", "qq钱包", "财付通", "银联", "云闪付",

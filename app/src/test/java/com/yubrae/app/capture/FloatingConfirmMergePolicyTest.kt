@@ -411,4 +411,125 @@ class FloatingConfirmMergePolicyTest {
         assertNull(request.manualRateToAccountMicros)
         assertEquals("ChatGPT Plus", request.note)
     }
+
+    @Test
+    fun inPlaceRefreshPolicy_alipayNfcCorrectedToActualPaid_prefersLatestDbFields() {
+        val accounts = sampleAccounts + AccountEntity(
+            id = 5L,
+            name = "网商银行储蓄卡(6978)",
+            groupType = AccountGroup.DEBIT,
+            currencyCode = "CNY"
+        )
+        val categories = listOf(
+            CategoryEntity(id = 10L, name = "餐饮美食", type = TransactionType.EXPENSE),
+            CategoryEntity(id = 11L, name = "购物消费", type = TransactionType.EXPENSE),
+            CategoryEntity(id = 99L, name = "其他支出", type = TransactionType.EXPENSE)
+        )
+
+        // 首次碰一下弹出原价 ¥19.00（支付宝、空备注），随后后台原地更正 DB 为实付 ¥15.24 并再次通知刷新
+        val incomingPayload = FloatingConfirmService.OverlayPayload(
+            transactionId = 3448L,
+            type = TransactionType.EXPENSE,
+            origAmountMicros = 19_000_000L,
+            origCurrency = "CNY",
+            merchant = "美宜佳",
+            categoryName = "其他支出",
+            accountName = "支付宝",
+            parserUsed = "ALIPAY_NFC",
+            autoConfirmSeconds = 8
+        )
+        val latestDbTx = TransactionEntity(
+            id = 3448L,
+            type = TransactionType.EXPENSE,
+            timestamp = 1_733_000_030_000L,
+            origAmountMicros = 15_240_000L,
+            origCurrency = "CNY",
+            accountId = 5L,
+            accountAmountMicros = 15_240_000L,
+            accountCurrency = "CNY",
+            rateToAccountMicros = 1_000_000L,
+            categoryId = 10L,
+            merchant = "美宜佳便利店",
+            note = "网商银行储蓄卡(6978)",
+            tags = "支付宝碰一下,立减优惠",
+            reimburseStatus = ReimburseStatus.PENDING,
+            sourceType = CaptureChannel.NOTIFICATION,
+            status = TransactionStatus.PENDING,
+            ledgerId = 2L,
+            excludeFromStats = false,
+            excludeFromBudget = true
+        )
+
+        val refreshed = FloatingConfirmInPlaceRefreshPolicy.resolveRefreshedFields(
+            payload = incomingPayload,
+            latestDbTx = latestDbTx,
+            accounts = accounts,
+            categories = categories,
+            ledgerId = 1L
+        )
+
+        assertEquals(TransactionType.EXPENSE, refreshed.type)
+        assertEquals(15_240_000L, refreshed.origAmountMicros)
+        assertEquals("CNY", refreshed.origCurrency)
+        assertEquals(5L, refreshed.accountId)
+        assertEquals(10L, refreshed.categoryId)
+        assertEquals(2L, refreshed.ledgerId)
+        assertEquals("美宜佳便利店", refreshed.merchant)
+        assertEquals("网商银行储蓄卡(6978)", refreshed.note)
+        assertEquals("支付宝碰一下,立减优惠", refreshed.tags)
+        assertEquals(ReimburseStatus.PENDING, refreshed.reimburseStatus)
+        assertFalse(refreshed.excludeFromStats)
+        assertTrue(refreshed.excludeFromBudget)
+        assertTrue(refreshed.preserveInitialRate)
+        assertEquals(15_240_000L, refreshed.accountAmountMicros)
+        assertEquals("CNY", refreshed.accountCurrency)
+        assertEquals(1_000_000L, refreshed.rateToAccountMicros)
+    }
+
+    @Test
+    fun inPlaceRefreshPolicy_whenLatestDbTxIsNull_fallsBackSafelyToOverlayPayload() {
+        val categories = listOf(
+            CategoryEntity(id = 10L, name = "餐饮美食", type = TransactionType.EXPENSE),
+            CategoryEntity(id = 99L, name = "其他支出", type = TransactionType.EXPENSE)
+        )
+        val payload = FloatingConfirmService.OverlayPayload(
+            transactionId = 3449L,
+            type = TransactionType.EXPENSE,
+            origAmountMicros = 15_240_000L,
+            origCurrency = "cny",
+            merchant = "全家便利店",
+            categoryName = "餐饮美食",
+            accountName = "招商信用卡6688",
+            parserUsed = "LOCAL_RULE",
+            autoConfirmSeconds = 8,
+            accountAmountMicros = 0L,
+            accountCurrency = ""
+        )
+
+        val refreshed = FloatingConfirmInPlaceRefreshPolicy.resolveRefreshedFields(
+            payload = payload,
+            latestDbTx = null,
+            accounts = sampleAccounts,
+            categories = categories,
+            ledgerId = 3L
+        )
+
+        assertEquals(TransactionType.EXPENSE, refreshed.type)
+        assertEquals(15_240_000L, refreshed.origAmountMicros)
+        assertEquals("CNY", refreshed.origCurrency)
+        assertEquals(2L, refreshed.accountId)
+        assertEquals(1L, refreshed.toAccountId)
+        assertEquals(10L, refreshed.categoryId)
+        assertEquals(3L, refreshed.ledgerId)
+        assertEquals("全家便利店", refreshed.merchant)
+        assertEquals("", refreshed.note)
+        assertEquals("", refreshed.tags)
+        assertEquals(ReimburseStatus.NONE, refreshed.reimburseStatus)
+        assertFalse(refreshed.excludeFromStats)
+        assertFalse(refreshed.excludeFromBudget)
+        assertTrue(refreshed.preserveInitialRate)
+        assertEquals(15_240_000L, refreshed.accountAmountMicros)
+        assertEquals("CNY", refreshed.accountCurrency)
+        assertEquals(1_000_000L, refreshed.rateToAccountMicros)
+    }
 }

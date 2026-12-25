@@ -1479,6 +1479,7 @@ class ScreenBillParserTest {
         assertEquals(MoneyAmount.parseToMicros("25.00"), draft.origAmountMicros)
         assertEquals("CNY", draft.origCurrency)
         assertEquals("肯德基", draft.merchant)
+        assertEquals(MoneyAmount.parseToMicros("13.00"), outcome.discountAmountMicros)
     }
 
     @Test
@@ -7927,5 +7928,80 @@ class ScreenBillParserTest {
         assertEquals(ScreenPageKind.PAY_SUCCESS, inlineOutcome.pageKind)
         assertEquals(MoneyAmount.parseToMicros("14.31"), inlineOutcome.draft!!.origAmountMicros)
         assertEquals("", inlineOutcome.draft!!.merchant)
+    }
+
+    @Test
+    fun parsesAlipayTouchPayTwoFramePaySuccessAndPropagatesDiscountAmount() {
+        val frame1Snapshot = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.android.msp.ui.views.MspContainerActivity",
+            texts = listOf(
+                "支付成功",
+                "钟大强猪脚饭（蔡家店）",
+                "￥19.00",
+                "完成"
+            )
+        )
+        val frame1Outcome = parser.parse(frame1Snapshot, aliases, accounts, categories)
+        assertEquals(ScreenPageKind.PAY_SUCCESS, frame1Outcome.pageKind)
+        val frame1Draft = frame1Outcome.draft
+        assertNotNull(frame1Draft)
+        assertEquals(TransactionType.EXPENSE, frame1Draft!!.type)
+        assertEquals(190000L, frame1Draft.origAmountMicros)
+        assertEquals(0L, frame1Outcome.discountAmountMicros)
+        assertEquals("钟大强猪脚饭（蔡家店）", frame1Draft.merchant)
+
+        val frame2Snapshot = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.android.msp.ui.views.MspContainerActivity",
+            texts = listOf(
+                "支付成功",
+                "￥15.24",
+                "钟大强猪脚饭（蔡家店）",
+                "￥19.00",
+                "碰一下立减",
+                "-￥3.76",
+                "付款方式",
+                "网商银行储蓄卡(6978)"
+            )
+        )
+        val frame2Outcome = parser.parse(frame2Snapshot, aliases, accounts, categories)
+        assertEquals(ScreenPageKind.PAY_SUCCESS, frame2Outcome.pageKind)
+        val frame2Draft = frame2Outcome.draft
+        assertNotNull(frame2Draft)
+        assertEquals(TransactionType.EXPENSE, frame2Draft!!.type)
+        assertEquals(152400L, frame2Draft.origAmountMicros)
+        assertEquals(37600L, frame2Outcome.discountAmountMicros)
+        assertEquals("6978", frame2Draft.accountHint)
+        assertEquals("钟大强猪脚饭（蔡家店）", frame2Draft.merchant)
+    }
+
+    @Test
+    fun accumulatesStackedDiscountsWithoutSummaryAndAvoidsDuplicateCounting() {
+        val stackedSnapshot = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.android.msp.ui.views.MspContainerActivity",
+            texts = listOf(
+                "支付成功",
+                "￥15.24",
+                "钟大强猪脚饭（蔡家店）",
+                "￥19.00",
+                "碰一下立减",
+                "-￥2.00",
+                "消费金",
+                "-￥1.76",
+                "付款方式",
+                "网商银行储蓄卡(6978)"
+            )
+        )
+        val stackedOutcome = parser.parse(stackedSnapshot, aliases, accounts, categories)
+        assertEquals(ScreenPageKind.PAY_SUCCESS, stackedOutcome.pageKind)
+        val stackedDraft = stackedOutcome.draft
+        assertNotNull(stackedDraft)
+        assertEquals(TransactionType.EXPENSE, stackedDraft!!.type)
+        assertEquals(152400L, stackedDraft.origAmountMicros)
+        assertEquals(37600L, stackedOutcome.discountAmountMicros)
+        assertEquals("6978", stackedDraft.accountHint)
+        assertEquals("钟大强猪脚饭（蔡家店）", stackedDraft.merchant)
     }
 }

@@ -30,7 +30,8 @@ data class ScreenParseOutcome(
     val shouldFallbackToLlm: Boolean = false,
     val ignoredReason: String = "",
     val hasExplicitTimestamp: Boolean = false,
-    val isPostFulfillmentReview: Boolean = false
+    val isPostFulfillmentReview: Boolean = false,
+    val discountAmountMicros: Long = 0L
 )
 
 /**

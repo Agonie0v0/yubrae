@@ -366,6 +366,57 @@ class FloatingConfirmService : Service() {
                 LoadedContext(settings, tx, activeAccounts, categories, activeLedgers, ledgerId, tags, recentTxs)
             }
 
+            val currentState = activeUiState
+            if (!isPreview &&
+                overlayWrapper?.isAttachedToWindow == true &&
+                currentState != null &&
+                currentState.txId == txId
+            ) {
+                if (isCurrentOverlayBeingEdited()) {
+                    debugLog("loadAndShowPayload: user entered editing during load, keep current overlay tx=$txId")
+                    return@launch
+                }
+                val refreshed = FloatingConfirmInPlaceRefreshPolicy.resolveRefreshedFields(
+                    payload = payload,
+                    latestDbTx = loaded.tx,
+                    accounts = loaded.accounts,
+                    categories = loaded.categories,
+                    ledgerId = loaded.ledgerId
+                )
+                currentState.type = refreshed.type
+                currentState.origAmountMicros = refreshed.origAmountMicros
+                currentState.origCurrency = refreshed.origCurrency
+                currentState.accountId = refreshed.accountId
+                currentState.toAccountId = refreshed.toAccountId
+                currentState.categoryId = refreshed.categoryId
+                currentState.ledgerId = refreshed.ledgerId.takeIf { id ->
+                    loaded.ledgers.any { it.id == id }
+                } ?: loaded.ledgerId
+                currentState.merchant = refreshed.merchant
+                currentState.note = refreshed.note
+                currentState.tags = refreshed.tags
+                currentState.reimburseStatus = refreshed.reimburseStatus
+                currentState.excludeFromStats = refreshed.excludeFromStats
+                currentState.excludeFromBudget = refreshed.excludeFromBudget
+                currentState.preserveInitialRate = refreshed.preserveInitialRate
+                currentState.previewAccountAmountMicros = refreshed.accountAmountMicros
+                currentState.previewAccountCurrency = refreshed.accountCurrency
+                currentState.previewRateToAccountMicros = refreshed.rateToAccountMicros
+                currentState.accounts = loaded.accounts
+                currentState.categories = loaded.categories
+                currentState.ledgers = loaded.ledgers
+                currentState.availableTags = loaded.tags
+                currentState.recentTransactions = loaded.recentTransactions
+                currentState.remainingSeconds = payload.autoConfirmSeconds.coerceAtLeast(0)
+
+                activeInitialSnapshot = captureEditSnapshot(currentState)
+                triggerPreviewConversion(currentState, loaded.settings)
+                startCountdownIfNeeded(currentState, payload.autoConfirmSeconds)
+                preloadOverlayIconsAsync(loaded)
+                debugLog("loadAndShowPayload: refreshed overlay in-place tx=$txId amount=${currentState.origAmountMicros}")
+                return@launch
+            }
+
             val shown = showInteractiveOverlay(payload, loaded)
             if (!shown) {
                 debugWarn("loadAndShowPayload: showInteractiveOverlay failed, fallback notif tx=$txId")
@@ -439,34 +490,16 @@ class FloatingConfirmService : Service() {
 
     private fun buildInitialUiState(payload: OverlayPayload, loaded: LoadedContext): FloatingEditorUiState {
         val tx = loaded.tx
-        val rawType = tx?.type ?: payload.type
-        val normalizedType = when (rawType) {
-            TransactionType.INCOME -> TransactionType.INCOME
-            TransactionType.TRANSFER -> TransactionType.TRANSFER
-            else -> TransactionType.EXPENSE
-        }
-        val origAmount = tx?.origAmountMicros?.takeIf { it > 0L } ?: payload.origAmountMicros
-        val origCur = (tx?.origCurrency ?: payload.origCurrency)
-            .trim()
-            .uppercase()
-            .ifBlank { CurrencyCatalog.DEFAULT_BASE_CURRENCY }
-        val resolvedAccountId = tx?.accountId?.takeIf { id -> loaded.accounts.any { it.id == id } }
-            ?: loaded.accounts.firstOrNull { it.name == payload.accountName }?.id
-            ?: loaded.accounts.firstOrNull()?.id
-            ?: tx?.accountId
-            ?: 0L
-        val resolvedToAccountId = tx?.toAccountId?.takeIf { id ->
-            loaded.accounts.any { it.id == id } && id != resolvedAccountId
-        } ?: loaded.accounts.firstOrNull { it.id != resolvedAccountId }?.id
-        val resolvedCategoryId = resolveOverlayCategoryId(
-            normalizedType, tx?.categoryId, payload.categoryName, loaded.categories
+        val resolved = FloatingConfirmInPlaceRefreshPolicy.resolveRefreshedFields(
+            payload = payload,
+            latestDbTx = tx,
+            accounts = loaded.accounts,
+            categories = loaded.categories,
+            ledgerId = loaded.ledgerId
         )
-
-        val initialAccAmt = tx?.accountAmountMicros?.takeIf { it > 0L } ?: payload.accountAmountMicros
-        val initialAccCur = tx?.accountCurrency?.takeIf { it.isNotBlank() }
-            ?: payload.accountCurrency.ifBlank {
-                loaded.accounts.firstOrNull { it.id == resolvedAccountId }?.currencyCode.orEmpty()
-            }
+        val resolvedLedgerId = resolved.ledgerId.takeIf { id ->
+            loaded.ledgers.any { it.id == id }
+        } ?: loaded.ledgerId
 
         return FloatingEditorUiState(
             txId = payload.transactionId,
@@ -474,32 +507,32 @@ class FloatingConfirmService : Service() {
             sourceBadge = payload.sourceBadge,
             fallbackCategoryName = payload.categoryName,
             fallbackAccountName = payload.accountName,
-            initialType = normalizedType,
-            initialOrigAmountMicros = origAmount,
-            initialOrigCurrency = origCur,
-            initialAccountId = resolvedAccountId,
-            initialToAccountId = resolvedToAccountId,
-            initialCategoryId = resolvedCategoryId,
-            initialLedgerId = loaded.ledgerId,
-            initialMerchant = tx?.merchant ?: payload.merchant,
-            initialNote = tx?.note.orEmpty(),
-            initialReimburseStatus = tx?.reimburseStatus ?: ReimburseStatus.NONE,
-            initialExcludeFromStats = tx?.excludeFromStats ?: false,
-            initialExcludeFromBudget = tx?.excludeFromBudget ?: false,
+            initialType = resolved.type,
+            initialOrigAmountMicros = resolved.origAmountMicros,
+            initialOrigCurrency = resolved.origCurrency,
+            initialAccountId = resolved.accountId,
+            initialToAccountId = resolved.toAccountId,
+            initialCategoryId = resolved.categoryId,
+            initialLedgerId = resolvedLedgerId,
+            initialMerchant = resolved.merchant,
+            initialNote = resolved.note,
+            initialReimburseStatus = resolved.reimburseStatus,
+            initialExcludeFromStats = resolved.excludeFromStats,
+            initialExcludeFromBudget = resolved.excludeFromBudget,
             timestamp = tx?.timestamp ?: System.currentTimeMillis(),
             sourceType = tx?.sourceType ?: CaptureChannel.AUTO_ACCOUNTING,
             rawEventId = tx?.rawEventId,
-            initialTags = tx?.tags.orEmpty(),
+            initialTags = resolved.tags,
             attachmentPaths = tx?.attachmentPaths.orEmpty(),
             refundOfTxId = tx?.refundOfTxId,
             reimbursedTxId = tx?.reimbursedTxId,
-            initialPreserveRate = initialAccAmt > 0L && initialAccCur.isNotBlank(),
-            initialAccountAmountMicros = initialAccAmt,
-            initialAccountCurrency = initialAccCur,
+            initialPreserveRate = resolved.preserveInitialRate,
+            initialAccountAmountMicros = resolved.accountAmountMicros,
+            initialAccountCurrency = resolved.accountCurrency,
             initialRateToAccountMicros = tx?.rateToAccountMicros?.takeIf { it > 0L },
-            initialPreviewAmountMicros = initialAccAmt,
-            initialPreviewCurrency = initialAccCur,
-            initialPreviewRateMicros = tx?.rateToAccountMicros?.takeIf { it > 0L } ?: 1_000_000L,
+            initialPreviewAmountMicros = resolved.accountAmountMicros,
+            initialPreviewCurrency = resolved.accountCurrency,
+            initialPreviewRateMicros = resolved.rateToAccountMicros,
             initialExpanded = payload.isPreviewMode || loaded.settings.floatingRichEditorEnabled,
             initialRemainingSeconds = payload.autoConfirmSeconds,
             initialAccounts = loaded.accounts,
@@ -717,14 +750,19 @@ class FloatingConfirmService : Service() {
             state.previewRateToAccountMicros = 1_000_000L
             return
         }
-        if (state.preserveInitialRate &&
-            state.initialAccountAmountMicros > 0L &&
-            selectedAcc != null &&
-            state.initialAccountCurrency.equals(selectedAcc.currencyCode, ignoreCase = true)
-        ) {
-            state.previewAccountAmountMicros = state.initialAccountAmountMicros
-            state.previewAccountCurrency = state.initialAccountCurrency
-            return
+        if (state.preserveInitialRate && selectedAcc != null) {
+            if (state.previewAccountAmountMicros > 0L &&
+                state.previewAccountCurrency.equals(selectedAcc.currencyCode, ignoreCase = true)
+            ) {
+                return
+            }
+            if (state.initialAccountAmountMicros > 0L &&
+                state.initialAccountCurrency.equals(selectedAcc.currencyCode, ignoreCase = true)
+            ) {
+                state.previewAccountAmountMicros = state.initialAccountAmountMicros
+                state.previewAccountCurrency = state.initialAccountCurrency
+                return
+            }
         }
 
         previewJob?.cancel()
@@ -1266,6 +1304,109 @@ internal data class FloatingConfirmTimeoutPlan(
     val payloadsToAutoConfirm: List<FloatingConfirmService.OverlayPayload>,
     val payloadsToNotify: List<FloatingConfirmService.OverlayPayload>
 )
+
+internal data class FloatingInPlaceRefreshResult(
+    val type: String,
+    val origAmountMicros: Long,
+    val origCurrency: String,
+    val accountId: Long,
+    val toAccountId: Long?,
+    val categoryId: Long?,
+    val ledgerId: Long,
+    val merchant: String,
+    val note: String,
+    val tags: String,
+    val reimburseStatus: String,
+    val excludeFromStats: Boolean,
+    val excludeFromBudget: Boolean,
+    val preserveInitialRate: Boolean,
+    val accountAmountMicros: Long,
+    val accountCurrency: String,
+    val rateToAccountMicros: Long
+)
+
+/**
+ * 悬浮确认窗同 txId 未编辑态原地刷新解析策略（纯 Kotlin，无 Android 依赖）：
+ * 复用与首次弹窗一致的字段解析规则，优先读取最新落库的 TransactionEntity，
+ * 在 DB 记录不可用时安全回退到 OverlayPayload 的最新值。
+ */
+internal object FloatingConfirmInPlaceRefreshPolicy {
+
+    fun resolveRefreshedFields(
+        payload: FloatingConfirmService.OverlayPayload,
+        latestDbTx: TransactionEntity?,
+        accounts: List<AccountEntity>,
+        categories: List<CategoryEntity>,
+        ledgerId: Long
+    ): FloatingInPlaceRefreshResult {
+        val rawType = latestDbTx?.type ?: payload.type
+        val normalizedType = when (rawType) {
+            TransactionType.INCOME -> TransactionType.INCOME
+            TransactionType.TRANSFER -> TransactionType.TRANSFER
+            else -> TransactionType.EXPENSE
+        }
+        val origAmount = latestDbTx?.origAmountMicros?.takeIf { it > 0L } ?: payload.origAmountMicros
+        val origCur = (latestDbTx?.origCurrency ?: payload.origCurrency)
+            .trim()
+            .uppercase()
+            .ifBlank { CurrencyCatalog.DEFAULT_BASE_CURRENCY }
+        val trimmedAccountName = payload.accountName.trim()
+        val resolvedAccountId = latestDbTx?.accountId?.takeIf { id -> accounts.any { it.id == id } }
+            ?: trimmedAccountName.takeIf { it.isNotEmpty() }?.let { name ->
+                accounts.firstOrNull { it.name == name }?.id
+            }
+            ?: accounts.firstOrNull()?.id
+            ?: latestDbTx?.accountId
+            ?: 0L
+        val resolvedToAccountId = latestDbTx?.toAccountId?.takeIf { id ->
+            accounts.any { it.id == id } && id != resolvedAccountId
+        } ?: accounts.firstOrNull { it.id != resolvedAccountId }?.id
+        val resolvedCategoryId = resolveOverlayCategoryId(
+            normalizedType,
+            latestDbTx?.categoryId,
+            payload.categoryName,
+            categories
+        )
+        val resolvedLedgerId = latestDbTx?.ledgerId?.takeIf { it > 0L } ?: ledgerId
+        val resolvedAccountCurrency = latestDbTx?.accountCurrency?.trim()?.takeIf { it.isNotBlank() }?.uppercase()
+            ?: payload.accountCurrency.trim().uppercase().ifBlank {
+                accounts.firstOrNull { it.id == resolvedAccountId }?.currencyCode?.trim()?.uppercase().orEmpty()
+            }
+        val isSameCurrency = resolvedAccountCurrency.isNotBlank() &&
+            origCur.equals(resolvedAccountCurrency, ignoreCase = true)
+        val resolvedAccountAmount = if (isSameCurrency) {
+            origAmount
+        } else {
+            latestDbTx?.accountAmountMicros?.takeIf { it > 0L } ?: payload.accountAmountMicros
+        }
+        val resolvedRateToAccount = if (isSameCurrency) {
+            1_000_000L
+        } else {
+            latestDbTx?.rateToAccountMicros?.takeIf { it > 0L } ?: 1_000_000L
+        }
+        val preserveInitialRate = resolvedAccountAmount > 0L && resolvedAccountCurrency.isNotBlank()
+
+        return FloatingInPlaceRefreshResult(
+            type = normalizedType,
+            origAmountMicros = origAmount,
+            origCurrency = origCur,
+            accountId = resolvedAccountId,
+            toAccountId = resolvedToAccountId,
+            categoryId = resolvedCategoryId,
+            ledgerId = resolvedLedgerId,
+            merchant = latestDbTx?.merchant?.takeIf { it.isNotBlank() } ?: payload.merchant,
+            note = latestDbTx?.note.orEmpty(),
+            tags = latestDbTx?.tags.orEmpty(),
+            reimburseStatus = latestDbTx?.reimburseStatus ?: ReimburseStatus.NONE,
+            excludeFromStats = latestDbTx?.excludeFromStats ?: false,
+            excludeFromBudget = latestDbTx?.excludeFromBudget ?: false,
+            preserveInitialRate = preserveInitialRate,
+            accountAmountMicros = resolvedAccountAmount,
+            accountCurrency = resolvedAccountCurrency,
+            rateToAccountMicros = resolvedRateToAccount
+        )
+    }
+}
 
 /**
  * 悬浮确认窗编辑态保存合并策略（纯 Kotlin，无 Android 依赖）：

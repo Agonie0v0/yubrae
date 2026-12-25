@@ -45,7 +45,9 @@ class CaptureOrchestratorPaySuccessTest {
     private lateinit var ledgerService: FakeLedgerService
 
     private var promptTriggerCount = 0
+    private var lastPromptTxId: Long? = null
     private var lastPromptDraft: ParsedBillDraft? = null
+    private var lastPromptAccountName: String? = null
     private var currentSettings = AppSettings(floatingConfirmEnabled = true)
 
     @Before
@@ -58,7 +60,9 @@ class CaptureOrchestratorPaySuccessTest {
         rawLogDao = FakeRawCaptureLogDao()
         ledgerService = FakeLedgerService(accountDao, transactionDao, categoryDao)
         promptTriggerCount = 0
+        lastPromptTxId = null
         lastPromptDraft = null
+        lastPromptAccountName = null
         currentSettings = AppSettings(floatingConfirmEnabled = true)
 
         CaptureTestFixtures.seedFixtures(accountDao, aliasDao, categoryDao, ruleDao)
@@ -78,9 +82,11 @@ class CaptureOrchestratorPaySuccessTest {
             llmBillParser = LlmBillParser(OkHttpClient()),
             deduplicator = CaptureDeduplicator(),
             settingsProvider = { currentSettings },
-            floatingPromptLauncher = { _, draft, _, _ ->
+            floatingPromptLauncher = { txId, draft, accountName, _ ->
                 promptTriggerCount++
+                lastPromptTxId = txId
                 lastPromptDraft = draft
+                lastPromptAccountName = accountName
             },
             zoneId = zoneId
         )
@@ -3960,5 +3966,573 @@ class CaptureOrchestratorPaySuccessTest {
         assertEquals(firstTxId, secondRes.transactionId)
         assertEquals(1, transactionDao.getAll().size)
         assertEquals(MoneyAmount.parseToMicros("14.31"), transactionDao.getById(firstTxId)!!.origAmountMicros)
+    }
+
+    @Test
+    fun correctsAlipayNfcPaySuccessOriginalPriceToPaidAmountWithDiscountAndRefreshesFloatingPrompt() = runTest {
+        val mybankAccountId = accountDao.insert(
+            AccountEntity(
+                name = "网商银行储蓄卡(6978)",
+                groupType = AccountGroup.DEBIT,
+                currencyCode = "CNY"
+            )
+        )
+        aliasDao.insertAll(
+            listOf(
+                AccountAliasEntity(
+                    accountId = mybankAccountId,
+                    matchType = AliasMatchType.CARD_LAST4,
+                    pattern = "6978",
+                    priority = 95
+                ),
+                AccountAliasEntity(
+                    accountId = mybankAccountId,
+                    matchType = AliasMatchType.KEYWORD,
+                    pattern = "网商银行",
+                    priority = 110
+                )
+            )
+        )
+
+        val orchestrator = buildOrchestrator()
+        val alipayWallet = accountDao.getByName("支付宝")!!
+        val diningCategory = categoryDao.findByNameAndType("三餐外食", TransactionType.EXPENSE)!!
+        val t0 = 1_798_100_000_000L
+        val originalMicros = MoneyAmount.parseToMicros("19.00")!! // 190_000L
+        val paidMicros = MoneyAmount.parseToMicros("15.24")!!     // 152_400L
+        val discountMicros = MoneyAmount.parseToMicros("3.76")!!  // 37_600L
+
+        // 第 1 帧（t0）：支付宝碰一下过渡帧（原价 ￥19.00，尚无立减与付款方式）
+        val frame1Snap = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.android.msp.ui.views.MspContainerActivity",
+            texts = listOf("支付成功", "钟大强猪脚饭（蔡家店）", "￥19.00", "完成"),
+            capturedAtMillis = t0
+        )
+        val frame1Outcome = ScreenParseOutcome(
+            pageKind = ScreenPageKind.PAY_SUCCESS,
+            draft = ParsedBillDraft(
+                type = TransactionType.EXPENSE,
+                origAmountMicros = originalMicros,
+                origCurrency = "CNY",
+                accountId = alipayWallet.id,
+                accountHint = "",
+                categoryId = diningCategory.id,
+                categoryName = diningCategory.name,
+                merchant = "钟大强猪脚饭（蔡家店）",
+                note = "",
+                timestamp = t0,
+                confidence = 0.92f,
+                parserUsed = "SCREEN_PAY_SUCCESS"
+            ),
+            summaryText = frame1Snap.texts.joinToString("\n"),
+            discountAmountMicros = 0L
+        )
+        val r1 = orchestrator.handleScreenCapture(frame1Snap, frame1Outcome)
+        assertEquals(ParseStatus.MATCHED_LOCAL, r1.status)
+        assertFalse(r1.mergedIntoExisting)
+        val txId = requireNotNull(r1.transactionId)
+        assertEquals(1, transactionDao.getAll().size)
+        assertEquals(-originalMicros, accountDao.getById(alipayWallet.id)!!.balanceMicros)
+        assertEquals(0L, accountDao.getById(mybankAccountId)!!.balanceMicros)
+        assertEquals(1, promptTriggerCount)
+        assertEquals(txId, lastPromptTxId)
+        assertEquals(originalMicros, lastPromptDraft?.origAmountMicros)
+
+        // 第 2 帧（t0 + 2253ms）：实付 ￥15.24 + 碰一下立减 ￥3.76 + 网商银行储蓄卡(6978)
+        val t1 = t0 + 2_253L
+        val frame2Snap = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.android.msp.ui.views.MspContainerActivity",
+            texts = listOf(
+                "支付成功",
+                "￥15.24",
+                "钟大强猪脚饭（蔡家店）",
+                "￥19.00",
+                "碰一下立减",
+                "-￥3.76",
+                "付款方式",
+                "网商银行储蓄卡(6978)"
+            ),
+            capturedAtMillis = t1
+        )
+        val frame2Outcome = ScreenParseOutcome(
+            pageKind = ScreenPageKind.PAY_SUCCESS,
+            draft = ParsedBillDraft(
+                type = TransactionType.EXPENSE,
+                origAmountMicros = paidMicros,
+                origCurrency = "CNY",
+                accountId = mybankAccountId,
+                accountHint = "6978",
+                categoryId = diningCategory.id,
+                categoryName = diningCategory.name,
+                merchant = "钟大强猪脚饭（蔡家店）",
+                note = "网商银行储蓄卡(6978)",
+                timestamp = t1,
+                confidence = 0.95f,
+                parserUsed = "SCREEN_PAY_SUCCESS"
+            ),
+            summaryText = frame2Snap.texts.joinToString("\n"),
+            discountAmountMicros = discountMicros
+        )
+        val r2 = orchestrator.handleScreenCapture(frame2Snap, frame2Outcome)
+        assertEquals(ParseStatus.MERGED_DEDUP, r2.status)
+        assertTrue(r2.mergedIntoExisting)
+        assertEquals(txId, r2.transactionId)
+        assertEquals(1, transactionDao.getAll().size)
+
+        val updatedTx = transactionDao.getById(txId)!!
+        assertEquals(paidMicros, updatedTx.origAmountMicros)
+        assertEquals(paidMicros, updatedTx.accountAmountMicros)
+        assertEquals(discountMicros, updatedTx.discountAmountMicros)
+        assertEquals(mybankAccountId, updatedTx.accountId)
+        assertEquals("钟大强猪脚饭（蔡家店）", updatedTx.merchant)
+        assertTrue("Expected note to include payment card, got: ${updatedTx.note}", updatedTx.note.contains("网商银行储蓄卡(6978)"))
+        assertEquals(TransactionStatus.PENDING, updatedTx.status)
+
+        // 原账户旧额（19.00）完全回滚，仅在新账户扣除实付金额（15.24）
+        assertEquals(0L, accountDao.getById(alipayWallet.id)!!.balanceMicros)
+        assertEquals(-paidMicros, accountDao.getById(mybankAccountId)!!.balanceMicros)
+
+        val log2 = rawLogDao.getById(r2.logId)!!
+        assertEquals(ParseStatus.MERGED_DEDUP, log2.parseStatus)
+        assertEquals(txId, log2.linkedTransactionId)
+        assertEquals("同笔支付成功页优惠实付更新，已更正交易 #$txId 金额并合并", log2.errorMessage)
+
+        // 悬浮窗以同一个 txId 收到更新后的最新实付金额与账户
+        assertEquals(2, promptTriggerCount)
+        assertEquals(txId, lastPromptTxId)
+        assertEquals(paidMicros, lastPromptDraft?.origAmountMicros)
+        assertEquals("网商银行储蓄卡(6978)", lastPromptAccountName)
+    }
+
+    @Test
+    fun silentlyCorrectsConfirmedPaySuccessDiscountWithoutRetriggeringFloatingPrompt() = runTest {
+        val mybankAccountId = accountDao.insert(
+            AccountEntity(
+                name = "网商银行储蓄卡(6978)",
+                groupType = AccountGroup.DEBIT,
+                currencyCode = "CNY"
+            )
+        )
+        val orchestrator = buildOrchestrator()
+        val alipayWallet = accountDao.getByName("支付宝")!!
+        val diningCategory = categoryDao.findByNameAndType("三餐外食", TransactionType.EXPENSE)!!
+        val t0 = 1_798_101_000_000L
+        val originalMicros = MoneyAmount.parseToMicros("19.00")!!
+        val paidMicros = MoneyAmount.parseToMicros("15.24")!!
+        val discountMicros = MoneyAmount.parseToMicros("3.76")!!
+
+        val frame1Snap = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.android.msp.ui.views.MspContainerActivity",
+            texts = listOf("支付成功", "钟大强猪脚饭（蔡家店）", "￥19.00", "完成"),
+            capturedAtMillis = t0
+        )
+        val frame1Outcome = ScreenParseOutcome(
+            pageKind = ScreenPageKind.PAY_SUCCESS,
+            draft = ParsedBillDraft(
+                type = TransactionType.EXPENSE,
+                origAmountMicros = originalMicros,
+                origCurrency = "CNY",
+                accountId = alipayWallet.id,
+                categoryId = diningCategory.id,
+                categoryName = diningCategory.name,
+                merchant = "钟大强猪脚饭（蔡家店）",
+                note = "",
+                timestamp = t0,
+                parserUsed = "SCREEN_PAY_SUCCESS"
+            ),
+            summaryText = frame1Snap.texts.joinToString("\n"),
+            discountAmountMicros = 0L
+        )
+        val r1 = orchestrator.handleScreenCapture(frame1Snap, frame1Outcome)
+        val txId = requireNotNull(r1.transactionId)
+        assertEquals(1, promptTriggerCount)
+
+        // 用户已手动确认该笔交易
+        ledgerService.confirmTransaction(txId)
+        assertEquals(TransactionStatus.CONFIRMED, transactionDao.getById(txId)!!.status)
+
+        // 第 2 帧到达：静默更正金额、优惠与余额，绝不再次唤起悬浮窗
+        val t1 = t0 + 2_253L
+        val frame2Snap = frame1Snap.copy(
+            texts = listOf("支付成功", "￥15.24", "钟大强猪脚饭（蔡家店）", "￥19.00", "碰一下立减", "-￥3.76", "付款方式", "网商银行储蓄卡(6978)"),
+            capturedAtMillis = t1
+        )
+        val frame2Outcome = ScreenParseOutcome(
+            pageKind = ScreenPageKind.PAY_SUCCESS,
+            draft = ParsedBillDraft(
+                type = TransactionType.EXPENSE,
+                origAmountMicros = paidMicros,
+                origCurrency = "CNY",
+                accountId = mybankAccountId,
+                accountHint = "6978",
+                categoryId = diningCategory.id,
+                categoryName = diningCategory.name,
+                merchant = "钟大强猪脚饭（蔡家店）",
+                note = "网商银行储蓄卡(6978)",
+                timestamp = t1,
+                parserUsed = "SCREEN_PAY_SUCCESS"
+            ),
+            summaryText = frame2Snap.texts.joinToString("\n"),
+            discountAmountMicros = discountMicros
+        )
+        val r2 = orchestrator.handleScreenCapture(frame2Snap, frame2Outcome)
+        assertEquals(ParseStatus.MERGED_DEDUP, r2.status)
+        assertTrue(r2.mergedIntoExisting)
+        assertEquals(txId, r2.transactionId)
+        assertEquals(1, transactionDao.getAll().size)
+
+        val updatedTx = transactionDao.getById(txId)!!
+        assertEquals(paidMicros, updatedTx.origAmountMicros)
+        assertEquals(discountMicros, updatedTx.discountAmountMicros)
+        assertEquals(mybankAccountId, updatedTx.accountId)
+        assertEquals(TransactionStatus.CONFIRMED, updatedTx.status)
+        assertEquals(0L, accountDao.getById(alipayWallet.id)!!.balanceMicros)
+        assertEquals(-paidMicros, accountDao.getById(mybankAccountId)!!.balanceMicros)
+        assertEquals(1, promptTriggerCount)
+        assertEquals(originalMicros, lastPromptDraft?.origAmountMicros)
+    }
+
+    @Test
+    fun cleansUpOriginalPriceShadowTransactionWhenBankSmsArrivesBeforeAlipayDiscountFrame() = runTest {
+        val mybankAccountId = accountDao.insert(
+            AccountEntity(
+                name = "网商银行储蓄卡(6978)",
+                groupType = AccountGroup.DEBIT,
+                currencyCode = "CNY"
+            )
+        )
+        aliasDao.insertAll(
+            listOf(
+                AccountAliasEntity(
+                    accountId = mybankAccountId,
+                    matchType = AliasMatchType.CARD_LAST4,
+                    pattern = "6978",
+                    priority = 95
+                ),
+                AccountAliasEntity(
+                    accountId = mybankAccountId,
+                    matchType = AliasMatchType.KEYWORD,
+                    pattern = "网商银行",
+                    priority = 110
+                )
+            )
+        )
+
+        val orchestrator = buildOrchestrator()
+        val alipayWallet = accountDao.getByName("支付宝")!!
+        val diningCategory = categoryDao.findByNameAndType("三餐外食", TransactionType.EXPENSE)!!
+        val t0 = 1_798_102_000_000L
+        val originalMicros = MoneyAmount.parseToMicros("19.00")!!
+        val paidMicros = MoneyAmount.parseToMicros("15.24")!!
+        val discountMicros = MoneyAmount.parseToMicros("3.76")!!
+
+        // 1. t0：第 1 帧支付宝原价过渡页 ￥19.00 -> 先写入待确认影子单
+        val frame1Snap = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.android.msp.ui.views.MspContainerActivity",
+            texts = listOf("支付成功", "钟大强猪脚饭（蔡家店）", "￥19.00", "完成"),
+            capturedAtMillis = t0
+        )
+        val frame1Outcome = ScreenParseOutcome(
+            pageKind = ScreenPageKind.PAY_SUCCESS,
+            draft = ParsedBillDraft(
+                type = TransactionType.EXPENSE,
+                origAmountMicros = originalMicros,
+                origCurrency = "CNY",
+                accountId = alipayWallet.id,
+                categoryId = diningCategory.id,
+                categoryName = diningCategory.name,
+                merchant = "钟大强猪脚饭（蔡家店）",
+                note = "",
+                timestamp = t0,
+                parserUsed = "SCREEN_PAY_SUCCESS"
+            ),
+            summaryText = frame1Snap.texts.joinToString("\n"),
+            discountAmountMicros = 0L
+        )
+        val r1 = orchestrator.handleScreenCapture(frame1Snap, frame1Outcome)
+        assertEquals(ParseStatus.MATCHED_LOCAL, r1.status)
+        val shadowTxId = requireNotNull(r1.transactionId)
+
+        // 2. t0 + 1000ms：并发到达银行实付短信 ￥15.24（尾号 6978）
+        val rSms = orchestrator.handleIncomingCapture(
+            CaptureInput(
+                channel = CaptureChannel.SMS,
+                sourcePackage = "95188",
+                title = "短信 (95188)",
+                content = "【网商银行】您尾号6978储蓄卡快捷支付支出人民币15.24元",
+                timestamp = t0 + 1_000L
+            )
+        )
+        assertEquals(ParseStatus.MATCHED_LOCAL, rSms.status)
+        assertFalse(rSms.mergedIntoExisting)
+        val smsTxId = requireNotNull(rSms.transactionId)
+        assertNotEquals(shadowTxId, smsTxId)
+        assertEquals(2, transactionDao.getAll().size)
+
+        // 3. t0 + 2253ms：支付宝最终优惠帧 ￥15.24 + 优惠 ￥3.76 -> 融合入银行实付主单并删除原价影子单
+        val t2 = t0 + 2_253L
+        val frame2Snap = frame1Snap.copy(
+            texts = listOf("支付成功", "￥15.24", "钟大强猪脚饭（蔡家店）", "￥19.00", "碰一下立减", "-￥3.76", "付款方式", "网商银行储蓄卡(6978)"),
+            capturedAtMillis = t2
+        )
+        val frame2Outcome = ScreenParseOutcome(
+            pageKind = ScreenPageKind.PAY_SUCCESS,
+            draft = ParsedBillDraft(
+                type = TransactionType.EXPENSE,
+                origAmountMicros = paidMicros,
+                origCurrency = "CNY",
+                accountId = mybankAccountId,
+                accountHint = "6978",
+                categoryId = diningCategory.id,
+                categoryName = diningCategory.name,
+                merchant = "钟大强猪脚饭（蔡家店）",
+                note = "网商银行储蓄卡(6978)",
+                timestamp = t2,
+                parserUsed = "SCREEN_PAY_SUCCESS"
+            ),
+            summaryText = frame2Snap.texts.joinToString("\n"),
+            discountAmountMicros = discountMicros
+        )
+        val r2 = orchestrator.handleScreenCapture(frame2Snap, frame2Outcome)
+        assertEquals(ParseStatus.MERGED_DEDUP, r2.status)
+        assertTrue(r2.mergedIntoExisting)
+        assertEquals(smsTxId, r2.transactionId)
+
+        // 最终仅保留 1 笔实付交易，原价影子单已删除，两账户余额均准确
+        assertEquals(1, transactionDao.getAll().size)
+        assertNull(transactionDao.getById(shadowTxId))
+        val finalTx = transactionDao.getById(smsTxId)!!
+        assertEquals(paidMicros, finalTx.origAmountMicros)
+        assertEquals(discountMicros, finalTx.discountAmountMicros)
+        assertEquals("钟大强猪脚饭（蔡家店）", finalTx.merchant)
+        assertEquals(mybankAccountId, finalTx.accountId)
+        assertEquals(0L, accountDao.getById(alipayWallet.id)!!.balanceMicros)
+        assertEquals(-paidMicros, accountDao.getById(mybankAccountId)!!.balanceMicros)
+
+        val shadowLog = rawLogDao.getById(r1.logId)!!
+        assertEquals(ParseStatus.MERGED_DEDUP, shadowLog.parseStatus)
+        assertEquals(smsTxId, shadowLog.linkedTransactionId)
+    }
+
+    @Test
+    fun doesNotFalselyApplyDiscountCorrectionWhenSumMismatchesWindowExceedsMerchantDiffersOrAlreadyDiscounted() = runTest {
+        val orchestrator = buildOrchestrator()
+        val alipayWallet = accountDao.getByName("支付宝")!!
+        val diningCategory = categoryDao.findByNameAndType("三餐外食", TransactionType.EXPENSE)!!
+        val originalMicros = MoneyAmount.parseToMicros("19.00")!!
+        val paidMicros = MoneyAmount.parseToMicros("15.24")!!
+        val discountMicros = MoneyAmount.parseToMicros("3.76")!!
+
+        fun makePaySuccess(
+            merchant: String,
+            amountMicros: Long,
+            timestamp: Long,
+            discount: Long = 0L
+        ): Pair<ScreenSnapshot, ScreenParseOutcome> {
+            val snap = ScreenSnapshot(
+                packageName = "com.eg.android.AlipayGphone",
+                className = "com.alipay.android.msp.ui.views.MspContainerActivity",
+                texts = listOf("支付成功", merchant, "￥${MoneyAmount.microsToBigDecimal(amountMicros)}", "完成"),
+                capturedAtMillis = timestamp
+            )
+            val outcome = ScreenParseOutcome(
+                pageKind = ScreenPageKind.PAY_SUCCESS,
+                draft = ParsedBillDraft(
+                    type = TransactionType.EXPENSE,
+                    origAmountMicros = amountMicros,
+                    origCurrency = "CNY",
+                    accountId = alipayWallet.id,
+                    categoryId = diningCategory.id,
+                    categoryName = diningCategory.name,
+                    merchant = merchant,
+                    note = "",
+                    timestamp = timestamp,
+                    parserUsed = "SCREEN_PAY_SUCCESS"
+                ),
+                summaryText = snap.texts.joinToString("\n"),
+                discountAmountMicros = discount
+            )
+            return snap to outcome
+        }
+
+        // 1. 30s 内同店但不满足 实付+优惠 == 原价（14.00 + 3.76 = 17.76 != 19.00）-> 不误合并
+        val tA = 1_798_103_000_000L
+        val (snapA1, outA1) = makePaySuccess("钟大强猪脚饭（蔡家店）", originalMicros, tA, discount = 0L)
+        val (snapA2, outA2) = makePaySuccess("钟大强猪脚饭（蔡家店）", MoneyAmount.parseToMicros("14.00")!!, tA + 3_000L, discount = discountMicros)
+        val rA1 = orchestrator.handleScreenCapture(snapA1, outA1)
+        val rA2 = orchestrator.handleScreenCapture(snapA2, outA2)
+        assertFalse(rA2.mergedIntoExisting)
+        assertNotEquals(rA1.transactionId, rA2.transactionId)
+
+        // 2. 超 30s 窗口（tB + 31_000L）-> 不误合并
+        val tB = tA + 600_000L
+        val (snapB1, outB1) = makePaySuccess("阿婆面馆（渝北店）", originalMicros, tB, discount = 0L)
+        val (snapB2, outB2) = makePaySuccess("阿婆面馆（渝北店）", paidMicros, tB + 31_000L, discount = discountMicros)
+        val rB1 = orchestrator.handleScreenCapture(snapB1, outB1)
+        val rB2 = orchestrator.handleScreenCapture(snapB2, outB2)
+        assertFalse(rB2.mergedIntoExisting)
+        assertNotEquals(rB1.transactionId, rB2.transactionId)
+
+        // 3. 30s 内不同商户但金额满足 实付+优惠 == 原价 -> 不误合并
+        val tC = tB + 600_000L
+        val (snapC1, outC1) = makePaySuccess("钟大强猪脚饭（蔡家店）", originalMicros, tC, discount = 0L)
+        val (snapC2, outC2) = makePaySuccess("老乡鸡（蔡家店）", paidMicros, tC + 3_000L, discount = discountMicros)
+        val rC1 = orchestrator.handleScreenCapture(snapC1, outC1)
+        val rC2 = orchestrator.handleScreenCapture(snapC2, outC2)
+        assertFalse(rC2.mergedIntoExisting)
+        assertNotEquals(rC1.transactionId, rC2.transactionId)
+
+        // 4. 30s 内同店且满足 实付+优惠 == 原价，但原交易已有优惠（discountAmountMicros > 0）-> 不误合并
+        val tD = tC + 600_000L
+        val (snapD1, outD1) = makePaySuccess("袁记云饺（蔡家店）", originalMicros, tD, discount = MoneyAmount.parseToMicros("1.00")!!)
+        val (snapD2, outD2) = makePaySuccess("袁记云饺（蔡家店）", paidMicros, tD + 3_000L, discount = discountMicros)
+        val rD1 = orchestrator.handleScreenCapture(snapD1, outD1)
+        val rD2 = orchestrator.handleScreenCapture(snapD2, outD2)
+        assertFalse(rD2.mergedIntoExisting)
+        assertNotEquals(rD1.transactionId, rD2.transactionId)
+
+        // 4 组场景各保留 2 笔，共 8 笔独立交易
+        assertEquals(8, transactionDao.getAll().size)
+    }
+
+    @Test
+    fun endToEndRealParserAlipayNfcTwoFramesAndAutoConfirmedShadowCleanup() = runTest {
+        val orchestrator = buildOrchestrator()
+        val parser = ScreenBillParser()
+        val myBankCardId = accountDao.insert(
+            AccountEntity(
+                name = "网商银行储蓄卡(6978)",
+                groupType = AccountGroup.DEBIT,
+                currencyCode = "CNY",
+                balanceMicros = MoneyAmount.parseToMicros("1000.00")!!
+            )
+        )
+        aliasDao.insert(
+            AccountAliasEntity(
+                accountId = myBankCardId,
+                matchType = AliasMatchType.CARD_LAST4,
+                pattern = "6978",
+                priority = 120,
+                enabled = true
+            )
+        )
+        val aliases = aliasDao.getAll()
+        val accounts = accountDao.getAll()
+        val categories = categoryDao.getAll()
+        val alipayWallet = accountDao.getByName("支付宝")!!
+        val initialAlipayBalance = alipayWallet.balanceMicros
+        val initialMyBankBalance = accountDao.getById(myBankCardId)!!.balanceMicros
+
+        // 1. 真实 ScreenBillParser + CaptureOrchestrator 端到端贯通用户两条真实支付宝碰一下报文
+        val t0 = 1_798_193_766_623L
+        val frame1Snap = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.android.msp.ui.views.MspContainerActivity",
+            texts = listOf("支付成功", "钟大强猪脚饭（蔡家店）", "￥19.00", "完成"),
+            capturedAtMillis = t0
+        )
+        val frame1Out = parser.parse(frame1Snap, aliases, accounts, categories)
+        assertEquals(ScreenPageKind.PAY_SUCCESS, frame1Out.pageKind)
+        assertEquals(MoneyAmount.parseToMicros("19.00"), frame1Out.draft!!.origAmountMicros)
+        assertEquals(0L, frame1Out.discountAmountMicros)
+
+        val res1 = orchestrator.handleScreenCapture(frame1Snap, frame1Out)
+        assertEquals(ParseStatus.MATCHED_LOCAL, res1.status)
+        val txId = requireNotNull(res1.transactionId)
+
+        val frame2Snap = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.android.msp.ui.views.MspContainerActivity",
+            texts = listOf(
+                "支付成功",
+                "￥15.24",
+                "钟大强猪脚饭（蔡家店）",
+                "￥19.00",
+                "碰一下立减",
+                "-￥3.76",
+                "付款方式",
+                "网商银行储蓄卡(6978)"
+            ),
+            capturedAtMillis = t0 + 2_253L
+        )
+        val frame2Out = parser.parse(frame2Snap, aliases, accounts, categories)
+        assertEquals(ScreenPageKind.PAY_SUCCESS, frame2Out.pageKind)
+        assertEquals(MoneyAmount.parseToMicros("15.24"), frame2Out.draft!!.origAmountMicros)
+        assertEquals(MoneyAmount.parseToMicros("3.76"), frame2Out.discountAmountMicros)
+
+        val res2 = orchestrator.handleScreenCapture(frame2Snap, frame2Out)
+        assertEquals(ParseStatus.MERGED_DEDUP, res2.status)
+        assertTrue(res2.mergedIntoExisting)
+        assertEquals(txId, res2.transactionId)
+        assertEquals(1, transactionDao.getAll().size)
+
+        val corrected = transactionDao.getById(txId)!!
+        assertEquals(MoneyAmount.parseToMicros("15.24"), corrected.origAmountMicros)
+        assertEquals(MoneyAmount.parseToMicros("3.76"), corrected.discountAmountMicros)
+        assertEquals(myBankCardId, corrected.accountId)
+        assertTrue(corrected.note.contains("网商银行储蓄卡(6978)"))
+        assertEquals(initialAlipayBalance, accountDao.getById(alipayWallet.id)!!.balanceMicros)
+        assertEquals(
+            initialMyBankBalance - MoneyAmount.parseToMicros("15.24")!!,
+            accountDao.getById(myBankCardId)!!.balanceMicros
+        )
+
+        // 2. 并发竞态下原价影子单被悬浮窗连发队列自动确认为 CONFIRMED 时，第 2 帧到来仍能将其清理
+        val t1 = t0 + 600_000L
+        val shadowSnap = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.android.msp.ui.views.MspContainerActivity",
+            texts = listOf("支付成功", "老麻抄手（蔡家店）", "￥19.00", "完成"),
+            capturedAtMillis = t1
+        )
+        val shadowRes = orchestrator.handleScreenCapture(
+            shadowSnap,
+            parser.parse(shadowSnap, aliases, accounts, categories)
+        )
+        val shadowTxId = requireNotNull(shadowRes.transactionId)
+        // 模拟 1 秒后银行实付短信先到并导致悬浮窗队列自动确认了前序影子单
+        val smsRes = orchestrator.handleIncomingCapture(
+            CaptureInput(
+                channel = CaptureChannel.SMS,
+                sourcePackage = "95555",
+                title = "网商银行",
+                content = "【网商银行】您尾号6978储蓄卡消费人民币15.24元",
+                timestamp = t1 + 1_000L
+            )
+        )
+        val smsTxId = requireNotNull(smsRes.transactionId)
+        ledgerService.confirmTransaction(shadowTxId)
+        assertEquals(TransactionStatus.CONFIRMED, transactionDao.getById(shadowTxId)!!.status)
+
+        val finalSnap = ScreenSnapshot(
+            packageName = "com.eg.android.AlipayGphone",
+            className = "com.alipay.android.msp.ui.views.MspContainerActivity",
+            texts = listOf(
+                "支付成功",
+                "￥15.24",
+                "老麻抄手（蔡家店）",
+                "￥19.00",
+                "碰一下立减",
+                "-￥3.76",
+                "付款方式",
+                "网商银行储蓄卡(6978)"
+            ),
+            capturedAtMillis = t1 + 2_200L
+        )
+        val finalRes = orchestrator.handleScreenCapture(
+            finalSnap,
+            parser.parse(finalSnap, aliases, accounts, categories)
+        )
+        assertEquals(ParseStatus.MERGED_DEDUP, finalRes.status)
+        assertEquals(smsTxId, finalRes.transactionId)
+        assertNull(transactionDao.getById(shadowTxId))
+        val smsTx = transactionDao.getById(smsTxId)!!
+        assertEquals(MoneyAmount.parseToMicros("15.24"), smsTx.origAmountMicros)
+        assertEquals(MoneyAmount.parseToMicros("3.76"), smsTx.discountAmountMicros)
+        assertEquals(2, transactionDao.getAll().size)
     }
 }

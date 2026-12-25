@@ -543,7 +543,9 @@ internal class FakeLedgerService(
             reimburseStatus = request.reimburseStatus,
             sourceType = request.sourceType,
             rawEventId = request.rawEventId,
-            status = request.status
+            status = request.status,
+            discountAmountMicros = request.discountAmountMicros,
+            feeAmountMicros = request.feeAmountMicros
         )
         val savedId = if (request.existingId != null) {
             transactionDao.update(entity)

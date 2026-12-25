@@ -99,6 +99,13 @@ class ScreenBillParser(
         val lineIndex: Int
     )
 
+    private data class SelectedDiscountEntry(
+        val lineIndex: Int,
+        val isChannelTagMirror: Boolean,
+        val kind: String,
+        val amountMicros: Long
+    )
+
     fun classifyPage(snapshot: ScreenSnapshot): ScreenPageKind {
         if (!isWatchedPackage(snapshot.packageName)) return ScreenPageKind.UNKNOWN
         if (isBlockedChatOrFeedWindow(snapshot.packageName, snapshot.className)) {
@@ -1351,6 +1358,16 @@ class ScreenBillParser(
             tags = autoTags
         )
 
+        val discountAmountMicros = if (
+            txType == TransactionType.EXPENSE &&
+            resolvedAmount.cnySettlementMicros == null &&
+            manualAccountAmountMicros == null
+        ) {
+            extractDiscountAmountMicros(lines, fields).coerceAtLeast(0L)
+        } else {
+            0L
+        }
+
         return ScreenParseOutcome(
             pageKind = pageKind,
             draft = draft,
@@ -1360,7 +1377,8 @@ class ScreenBillParser(
             shouldFallbackToLlm = false,
             ignoredReason = "",
             hasExplicitTimestamp = hasExplicitTimestamp,
-            isPostFulfillmentReview = isPostFulfillmentReview
+            isPostFulfillmentReview = isPostFulfillmentReview,
+            discountAmountMicros = discountAmountMicros
         )
     }
 
@@ -5333,7 +5351,7 @@ class ScreenBillParser(
         val unselectedLineIndices = buildUnselectedChannelLineIndices(lines)
         val storedGiftCardLineIndices = buildStoredGiftCardLineIndices(lines)
 
-        // 1. 优先匹配汇总型优惠文案（如「已优惠 ¥5.34」「共优惠 3.00元」「已省¥3.00」）
+        // 1. 优先匹配汇总型优惠文案（如「已优惠 ¥5.34」「共优惠 3.00元」「已省¥3.00」「共省13.00元」），命中直接返回，绝不与明细重复叠加
         for ((idx, line) in lines.withIndex()) {
             if (idx in unselectedLineIndices || idx in storedGiftCardLineIndices) continue
             val trimmed = line.trim()
@@ -5358,9 +5376,12 @@ class ScreenBillParser(
             }
         }
 
-        // 2. 优先扫描「已选中,」/「已选中，」优惠/抵扣行（如「已选中,福利金200可抵¥0.02,」）
+        // 2. 优先扫描「已选中,」/「已选中，」优惠/抵扣行（如「已选中,福利金200可抵¥0.02,」），支持多条不同已选中优惠按行号去重累加并返回
+        val selectedEntries = mutableListOf<SelectedDiscountEntry>()
+        val selectedConsumedLineIndices = HashSet<Int>()
         for ((idx, line) in lines.withIndex()) {
             if (idx in unselectedLineIndices || idx in storedGiftCardLineIndices) continue
+            if (idx in selectedConsumedLineIndices) continue
             val trimmed = line.trim()
             if (!trimmed.startsWith("已选中,") && !trimmed.startsWith("已选中，")) continue
             if (DISCOUNT_NON_DISCOUNT_EXCLUSION_REGEX.containsMatchIn(trimmed) ||
@@ -5370,12 +5391,43 @@ class ScreenBillParser(
             }
             if (!EXPLICIT_DISCOUNT_KEYWORD_REGEX.containsMatchIn(trimmed)) continue
             if (FULL_REDUCTION_REGEX.containsMatchIn(trimmed) && !trimmed.contains('-')) continue
-            extractPositiveDiscountValueFromLine(trimmed)?.let { return it }
+            val amountMicros = extractPositiveDiscountValueFromLine(trimmed) ?: continue
+            selectedConsumedLineIndices.add(idx)
+            val isChannelTagMirror = trimmed.contains("支付渠道说明内容") || trimmed.contains("标签信息")
+            selectedEntries.add(
+                SelectedDiscountEntry(
+                    lineIndex = idx,
+                    isChannelTagMirror = isChannelTagMirror,
+                    kind = normalizeSelectedDiscountKind(trimmed),
+                    amountMicros = amountMicros
+                )
+            )
+        }
+        if (selectedEntries.isNotEmpty()) {
+            val standaloneSelectedKeys = selectedEntries
+                .asSequence()
+                .filter { !it.isChannelTagMirror && it.kind.isNotEmpty() }
+                .map { it.kind to it.amountMicros }
+                .toSet()
+            var selectedTotalMicros = 0L
+            for (entry in selectedEntries) {
+                if (entry.isChannelTagMirror &&
+                    entry.kind.isNotEmpty() &&
+                    (entry.kind to entry.amountMicros) in standaloneSelectedKeys
+                ) {
+                    continue
+                }
+                selectedTotalMicros += entry.amountMicros
+            }
+            if (selectedTotalMicros > 0L) return selectedTotalMicros
         }
 
-        // 3. 匹配明确优惠/立减/红包抵扣字段或单行文案（跳过未选中支付渠道区块与储值礼品卡实付行）
+        // 3. 匹配明确优惠/立减/红包抵扣字段（FieldKey.IGNORED_AMOUNT）并按金额所在行号去重累加
+        val consumedValueLineIndices = HashSet<Int>()
+        var totalDiscountMicros = 0L
         for (field in fields) {
             if (field.key != FieldKey.IGNORED_AMOUNT) continue
+            if (field.lineIndex in consumedValueLineIndices) continue
             if (field.lineIndex in unselectedLineIndices ||
                 field.labelLineIndex in unselectedLineIndices ||
                 field.lineIndex in storedGiftCardLineIndices ||
@@ -5401,11 +5453,18 @@ class ScreenBillParser(
             ) {
                 continue
             }
-            extractPositiveDiscountValueFromLine(value, allowStandalone = true)?.let { return it }
+            val amountMicros = extractPositiveDiscountValueFromLine(value, allowStandalone = true) ?: continue
+            consumedValueLineIndices.add(field.lineIndex)
+            if (field.lineIndex == field.labelLineIndex + 2) {
+                consumedValueLineIndices.add(field.labelLineIndex + 1)
+            }
+            totalDiscountMicros += amountMicros
         }
 
+        // 4. 逐行扫描明确优惠关键词并共享 consumedValueLineIndices 去重累加，避免与第 3 步重复计数
         for ((idx, line) in lines.withIndex()) {
             if (idx in unselectedLineIndices || idx in storedGiftCardLineIndices) continue
+            if (idx in consumedValueLineIndices) continue
             val trimmed = line.trim()
             if (trimmed.isEmpty() ||
                 DISCOUNT_NON_DISCOUNT_EXCLUSION_REGEX.containsMatchIn(trimmed) ||
@@ -5415,15 +5474,45 @@ class ScreenBillParser(
             }
             if (!EXPLICIT_DISCOUNT_KEYWORD_REGEX.containsMatchIn(trimmed)) continue
             if (FULL_REDUCTION_REGEX.containsMatchIn(trimmed) && !trimmed.contains('-')) continue
-            extractPositiveDiscountValueFromLine(trimmed)?.let { return it }
-            if ((idx + 1) !in unselectedLineIndices && (idx + 1) !in storedGiftCardLineIndices) {
+            val inlineAmountMicros = extractPositiveDiscountValueFromLine(trimmed)
+            if (inlineAmountMicros != null) {
+                consumedValueLineIndices.add(idx)
+                totalDiscountMicros += inlineAmountMicros
+            } else if ((idx + 1) !in unselectedLineIndices &&
+                (idx + 1) !in storedGiftCardLineIndices &&
+                (idx + 1) !in consumedValueLineIndices
+            ) {
                 val next = lines.getOrNull(idx + 1)?.trim().orEmpty()
                 if (canUseNextLineAsDiscountValue(label = trimmed, next = next)) {
-                    extractPositiveDiscountValueFromLine(next, allowStandalone = true)?.let { return it }
+                    val nextAmountMicros = extractPositiveDiscountValueFromLine(next, allowStandalone = true)
+                    if (nextAmountMicros != null) {
+                        consumedValueLineIndices.add(idx + 1)
+                        totalDiscountMicros += nextAmountMicros
+                    }
                 }
             }
         }
-        return 0L
+        return totalDiscountMicros
+    }
+
+    private fun normalizeSelectedDiscountKind(text: String): String = when {
+        text.contains("福利金") -> "福利金"
+        text.contains("消费金") -> "消费金"
+        text.contains("花呗金") -> "花呗金"
+        text.contains("体验金") -> "体验金"
+        text.contains("鼓励金") -> "鼓励金"
+        text.contains("淘金币") -> "淘金币"
+        text.contains("京豆") -> "京豆"
+        text.contains("红包") -> "红包"
+        text.contains("立减") -> "立减"
+        text.contains("满减") -> "满减"
+        text.contains("消费券") -> "消费券"
+        text.contains("代金券") -> "代金券"
+        text.contains("商家券") -> "商家券"
+        text.contains("神券") -> "神券"
+        text.contains("优惠券") -> "优惠券"
+        text.contains("补贴") -> "补贴"
+        else -> ""
     }
 
     private fun canUseNextLineAsDiscountValue(label: String, next: String): Boolean {
@@ -8913,6 +9002,7 @@ class ScreenBillParser(
             "店铺立减" to FieldKey.IGNORED_AMOUNT,
             "跨店满减" to FieldKey.IGNORED_AMOUNT,
             "百亿补贴" to FieldKey.IGNORED_AMOUNT,
+            "碰一下立减" to FieldKey.IGNORED_AMOUNT,
             "官方立减" to FieldKey.IGNORED_AMOUNT,
             "立减" to FieldKey.IGNORED_AMOUNT,
             "立减金额" to FieldKey.IGNORED_AMOUNT,
@@ -10262,7 +10352,7 @@ class ScreenBillParser(
         private val SUMMARY_DISCOUNT_LABEL_REGEX = Regex("(?:已优惠|共优惠|总优惠|优惠合计|共减|已减|共省|已省|立省)")
 
         private val EXPLICIT_DISCOUNT_KEYWORD_REGEX = Regex(
-            "(?:支付优惠|优惠金额|商家优惠|平台优惠|店铺优惠|优惠|官方立减|店铺立减|立减金|立减|红包抵扣|红包优惠|支付宝红包|美团红包|神券|跨店满减|满减|抵扣|减免|补贴|直降|福利金抵|(?<!不)可抵)"
+            "(?:支付优惠|优惠金额|商家优惠|平台优惠|店铺优惠|优惠|官方立减|店铺立减|立减金|立减|红包抵扣|红包优惠|支付宝红包|美团红包|神券|消费券|代金券|优惠券|商家券|消费金(?!额)|花呗金|体验金|鼓励金|淘金币|京豆|跨店满减|满减|抵扣|减免|补贴|直降|福利金抵|(?<!不)可抵)"
         )
 
         private val DISCOUNT_NON_DISCOUNT_EXCLUSION_REGEX = Regex(
