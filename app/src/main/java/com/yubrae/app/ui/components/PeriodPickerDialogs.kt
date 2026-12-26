@@ -263,7 +263,8 @@ fun YearMonthPickerDialog(
     onSelect: (YearMonth) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val currentYm = remember { YearMonth.now() }
+    val today = LocalTodayDate.current
+    val currentYm = remember(today) { YearMonth.from(today) }
     var displayYear by remember(initialYearMonth) { mutableIntStateOf(initialYearMonth.year) }
     var showYearGrid by remember { mutableStateOf(false) }
     var yearPageAnchor by remember(initialYearMonth) { mutableIntStateOf(initialYearMonth.year) }
@@ -389,7 +390,7 @@ fun YearPickerDialog(
     onSelect: (Int) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val currentYear = remember { YearMonth.now().year }
+    val currentYear = LocalTodayDate.current.year
     var pageAnchorYear by remember(initialYear) { mutableIntStateOf(initialYear) }
     val years = remember(pageAnchorYear) { PeriodPickerHelper.yearGridRange(pageAnchorYear) }
 
@@ -469,7 +470,7 @@ fun WeekPickerDialog(
     onSelectWeekDate: (LocalDate) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val today = remember { LocalDate.now() }
+    val today = LocalTodayDate.current
     var selectedDate by remember(initialDate) { mutableStateOf(initialDate) }
     var displayMonth by remember(initialDate) { mutableStateOf(YearMonth.from(initialDate)) }
     var showJumpMonthDialog by remember { mutableStateOf(false) }
@@ -706,7 +707,7 @@ fun YubraeCalendarDatePickerDialog(
     title: String = "选择日期",
     subtitle: String? = null
 ) {
-    val today = remember { LocalDate.now() }
+    val today = LocalTodayDate.current
     var selectedDate by remember(initialDate) { mutableStateOf(initialDate) }
     var displayMonth by remember(initialDate) { mutableStateOf(YearMonth.from(initialDate)) }
     var showJumpMonthDialog by remember { mutableStateOf(false) }

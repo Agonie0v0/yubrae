@@ -3103,7 +3103,7 @@ private fun DateTimeQuickPanel(
     val currentTime = remember(timestampMillis) {
         Instant.ofEpochMilli(timestampMillis).atZone(zone).toLocalDateTime().toLocalTime()
     }
-    val today = remember { LocalDate.now(zone) }
+    val today = LocalTodayDate.current
 
     Column(
         modifier = modifier.verticalScroll(rememberScrollState()),

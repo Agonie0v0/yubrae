@@ -1,7 +1,11 @@
 package com.yubrae.app.ui.navigation
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.view.inputmethod.InputMethodManager
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -131,9 +135,12 @@ import com.yubrae.app.data.prefs.AppSettings
 import com.yubrae.app.ui.components.AppUpdateDialog
 import com.yubrae.app.ui.components.LedgerManageSheet
 import com.yubrae.app.ui.components.LocalPrivacyMasked
+import com.yubrae.app.ui.components.LocalTodayDate
 import com.yubrae.app.ui.components.QuickRecordSheet
 import com.yubrae.app.ui.components.SmartInputSheet
+import com.yubrae.app.ui.components.millisUntilNextMidnight
 import kotlinx.coroutines.delay
+import java.time.LocalDate
 import com.yubrae.app.ui.screens.assets.AccountDetailScreen
 import com.yubrae.app.ui.screens.assets.AssetsScreen
 import com.yubrae.app.ui.screens.assets.HiddenAssetsScreen
@@ -313,6 +320,45 @@ fun KairoAppRoot(
         }
     }
 
+    // 全局响应式当前日期：覆盖后台回前台、系统时间/日期/时区变更广播与前台跨午夜切换
+    var currentToday by remember { mutableStateOf(LocalDate.now()) }
+    val refreshCurrentToday: () -> Unit = {
+        val latest = LocalDate.now()
+        if (latest != currentToday) {
+            currentToday = latest
+        }
+    }
+
+    LaunchedEffect(currentToday) {
+        while (true) {
+            delay(millisUntilNextMidnight())
+            val latest = LocalDate.now()
+            if (latest != currentToday) {
+                currentToday = latest
+                break
+            }
+        }
+    }
+
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                refreshCurrentToday()
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_DATE_CHANGED)
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        }
+        onDispose {
+            runCatching { context.unregisterReceiver(receiver) }
+        }
+    }
+
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -323,11 +369,15 @@ fun KairoAppRoot(
                     }
                 }
                 Lifecycle.Event.ON_START -> {
+                    refreshCurrentToday()
                     if (wentBackground && latestBiometricEnabled) {
                         isAppLocked = true
                         lockError = null
                     }
                     wentBackground = false
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    refreshCurrentToday()
                 }
                 else -> Unit
             }
@@ -520,7 +570,10 @@ fun KairoAppRoot(
         greenExpenseMode = settings.greenExpenseMode,
         liquidGlassTransparency = (liveGlassTransparencyPreview ?: settings.liquidGlassTransparency).coerceIn(0, 100)
     ) {
-        CompositionLocalProvider(LocalPrivacyMasked provides settings.privacyMaskEnabled) {
+        CompositionLocalProvider(
+            LocalPrivacyMasked provides settings.privacyMaskEnabled,
+            LocalTodayDate provides currentToday
+        ) {
             Box(modifier = Modifier.fillMaxSize()) {
                 LiquidGlassAmbientBackground(modifier = Modifier.fillMaxSize())
                 val reducedMotion = rememberReducedMotion()

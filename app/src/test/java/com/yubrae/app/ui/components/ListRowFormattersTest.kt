@@ -18,6 +18,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
 
 class ListRowFormattersTest {
 
@@ -460,6 +462,50 @@ class ListRowFormattersTest {
         assertEquals(100_000L, result[200L])
         assertEquals(720_000L, result[300L])
         assertTrue(computeRefundedAmountByOrigTxId(listOf(usdExpense), listOf(usdToCnyRate)).isEmpty())
+    }
+
+    @Test
+    fun formatDayHeaderParts_updatesRelativeLabelsAcrossMidnightWithoutStaleToday() {
+        val dec25 = LocalDate.of(2026, 12, 25)
+        val dec26 = LocalDate.of(2026, 12, 26)
+        val dec27 = LocalDate.of(2026, 12, 27)
+
+        // 跨午夜前（12月26日）
+        assertEquals("12月26日" to "今天", KairoFormats.formatDayHeaderParts(dec26, today = dec26))
+        assertEquals("12月25日" to "昨天", KairoFormats.formatDayHeaderParts(dec25, today = dec26))
+
+        // 跨午夜后（12月27日 02:38）：27日为今天，26日变为昨天，25日变为周五
+        assertEquals("12月27日" to "今天", KairoFormats.formatDayHeaderParts(dec27, today = dec27))
+        assertEquals("12月26日" to "昨天", KairoFormats.formatDayHeaderParts(dec26, today = dec27))
+        assertEquals("12月25日" to "周五", KairoFormats.formatDayHeaderParts(dec25, today = dec27))
+
+        // 跨年后（2027年1月1日）：2026年12月31日显示年份与“昨天”
+        val jan01 = LocalDate.of(2027, 1, 1)
+        val dec31 = LocalDate.of(2026, 12, 31)
+        assertEquals("2026年12月31日" to "昨天", KairoFormats.formatDayHeaderParts(dec31, today = jan01))
+    }
+
+    @Test
+    fun millisUntilNextMidnight_computesExactDelayAcrossRegularMidnightAndNewYear() {
+        val shanghai = ZoneId.of("Asia/Shanghai")
+
+        val beforeMidnight = LocalDateTime.of(2026, 12, 26, 23, 59, 55)
+            .atZone(shanghai)
+            .toInstant()
+            .toEpochMilli()
+        assertEquals(5_000L, millisUntilNextMidnight(beforeMidnight, shanghai))
+
+        val exactMidnight = LocalDateTime.of(2026, 12, 27, 0, 0, 0)
+            .atZone(shanghai)
+            .toInstant()
+            .toEpochMilli()
+        assertEquals(86_400_000L, millisUntilNextMidnight(exactMidnight, shanghai))
+
+        val subSecondBeforeNewYear = LocalDateTime.of(2026, 12, 31, 23, 59, 59, 800_000_000)
+            .atZone(shanghai)
+            .toInstant()
+            .toEpochMilli()
+        assertEquals(1_000L, millisUntilNextMidnight(subSecondBeforeNewYear, shanghai))
     }
 
     private fun tx(

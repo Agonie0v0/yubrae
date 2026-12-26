@@ -111,6 +111,7 @@ import com.yubrae.app.ui.components.CategoryIconBadge
 import com.yubrae.app.ui.components.CompactHairlineDivider
 import com.yubrae.app.ui.components.KairoFormats
 import com.yubrae.app.ui.components.KairoIcons
+import com.yubrae.app.ui.components.LocalTodayDate
 import com.yubrae.app.ui.components.YimuCard
 import com.yubrae.app.ui.components.formatPrivacyAmount
 import com.yubrae.app.ui.components.transactionAmountColor
@@ -194,7 +195,8 @@ internal fun TransactionsMinimalHeader(
 ) {
     val semantic = KairoTheme.semantic
     val colorScheme = MaterialTheme.colorScheme
-    val currentMonth = remember { YearMonth.now() }
+    val today = LocalTodayDate.current
+    val currentMonth = remember(today) { YearMonth.from(today) }
     val isCurrentMonth = yearMonth == currentMonth
     val shortMonthLabel = remember(yearMonth, currentMonth.year) {
         if (yearMonth.year == currentMonth.year) {
@@ -1067,7 +1069,8 @@ internal fun DaySectionHeader(
     modifier: Modifier = Modifier
 ) {
     val semantic = KairoTheme.semantic
-    val (dateText, subText) = remember(group.date) { KairoFormats.formatDayHeaderParts(group.date) }
+    val today = LocalTodayDate.current
+    val (dateText, subText) = remember(group.date, today) { KairoFormats.formatDayHeaderParts(group.date, today) }
     val incomeText = remember(group.dayIncomeBaseMicros, baseCurrency, privacyMasked) {
         if (group.dayIncomeBaseMicros > 0L) {
             "收 ${formatPrivacyAmount(privacyMasked, KairoFormats.formatPlainSignedAmount(group.dayIncomeBaseMicros, baseCurrency, baseCurrency, showSign = false))}"

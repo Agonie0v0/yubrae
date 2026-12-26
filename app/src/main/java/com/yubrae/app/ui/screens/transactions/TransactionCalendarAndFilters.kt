@@ -68,6 +68,7 @@ import com.yubrae.app.data.db.TagEntity
 import com.yubrae.app.ui.components.CartoonCategoryIcon
 import com.yubrae.app.ui.components.KairoFormats
 import com.yubrae.app.ui.components.KairoIcons
+import com.yubrae.app.ui.components.LocalTodayDate
 import com.yubrae.app.ui.components.TagBadgeChip
 import com.yubrae.app.ui.components.YimuCard
 import com.yubrae.app.ui.theme.KairoTheme
@@ -389,7 +390,7 @@ internal fun MonthlyCalendarCard(
     val semantic = KairoTheme.semantic
     val glass = semantic.glass
     val isGlass = semantic.isLiquidGlass && glass != null
-    val today = remember { LocalDate.now() }
+    val today = LocalTodayDate.current
     val dayGroupMap = remember(monthDays) { monthDays.associateBy { it.date } }
     val maxDayExpense = remember(monthDays) {
         monthDays.maxOfOrNull { it.dayExpenseBaseMicros } ?: 0L

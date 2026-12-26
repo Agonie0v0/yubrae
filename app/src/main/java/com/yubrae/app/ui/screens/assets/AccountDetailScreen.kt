@@ -138,6 +138,7 @@ import com.yubrae.app.data.db.TransactionType
 import com.yubrae.app.data.prefs.CustomAssetGroup
 import com.yubrae.app.domain.LedgerAnalytics
 import com.yubrae.app.ui.components.AutoResizeAmountText
+import com.yubrae.app.ui.components.LocalTodayDate
 import com.yubrae.app.ui.components.CartoonAccountIcon
 import com.yubrae.app.ui.components.CategoryIconBadge
 import com.yubrae.app.ui.components.ConfirmActionDialog
@@ -2392,8 +2393,9 @@ private fun AccountHistoryWorkbenchCard(
     onResetFilters: () -> Unit
 ) {
     val activeAccent = if (accentColor.alpha > 0.1f) accentColor else MaterialTheme.colorScheme.primary
-    val currentMonth = remember { YearMonth.now() }
-    val currentYear = remember { YearMonth.now().year }
+    val today = LocalTodayDate.current
+    val currentMonth = remember(today) { YearMonth.from(today) }
+    val currentYear = today.year
     val hasActiveFilter = searchQuery.isNotBlank() || selectedType != AccountTxTypeFilter.ALL
     val glass = KairoTheme.semantic.glass
     val isGlass = KairoTheme.semantic.isLiquidGlass && glass != null
@@ -3026,7 +3028,8 @@ private fun AccountDayTransactionGroupCard(
             .filter { it.status == TransactionStatus.CONFIRMED }
             .sumOf { accountDeltaForTransaction(it, account.id) }
     }
-    val (dayDateText, daySubText) = remember(date) { KairoFormats.formatDayHeaderParts(date) }
+    val today = LocalTodayDate.current
+    val (dayDateText, daySubText) = remember(date, today) { KairoFormats.formatDayHeaderParts(date, today) }
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         // 卡片外极简日期分组头

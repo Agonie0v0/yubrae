@@ -1603,6 +1603,25 @@ fun transactionAmountColor(type: String): Color {
 
 val LocalPrivacyMasked = compositionLocalOf { false }
 
+/** 全局响应式当前本地日期（由 KairoAppRoot 在回前台、系统日期/时区变更及跨午夜时自动刷新）。 */
+val LocalTodayDate = compositionLocalOf<LocalDate> { LocalDate.now() }
+
+/**
+ * 计算从指定时间戳到下一本地自然日 00:00:00 的剩余毫秒数（最少 1 秒，避免午夜临界点忙等）。
+ */
+internal fun millisUntilNextMidnight(
+    nowMillis: Long = System.currentTimeMillis(),
+    zoneId: ZoneId = ZoneId.systemDefault()
+): Long {
+    val nowZdt = Instant.ofEpochMilli(nowMillis).atZone(zoneId)
+    val nextMidnightMillis = nowZdt.toLocalDate()
+        .plusDays(1)
+        .atStartOfDay(zoneId)
+        .toInstant()
+        .toEpochMilli()
+    return (nextMidnightMillis - nowMillis).coerceAtLeast(1_000L)
+}
+
 fun formatPrivacyAmount(masked: Boolean, raw: String): String =
     if (masked) "****" else raw
 
