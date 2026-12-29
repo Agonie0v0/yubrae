@@ -308,7 +308,8 @@ fun QuickRecordSheet(
     initialDraft: ParsedBillDraft? = null,
     initialAttachmentPath: String? = null,
     llmEnabled: Boolean = false,
-    onAnalyzeReceiptImage: (suspend (imagePath: String) -> Result<ParsedBillDraft?>)? = null,
+    onAnalyzeReceiptImage: (suspend (imagePath: String) -> Result<List<ParsedBillDraft>>)? = null,
+    onOpenMultiReceiptDrafts: ((imagePath: String, drafts: List<ParsedBillDraft>) -> Unit)? = null,
     onOpenCategoryManager: (() -> Unit)? = null,
     availableTags: List<TagEntity> = emptyList(),
     onQuickCreateTag: ((name: String, colorHex: Long) -> Unit)? = null,
@@ -892,37 +893,51 @@ fun QuickRecordSheet(
             coroutineScope.launch {
                 val res = runCatching { analyzer(targetPath) }.getOrElse { Result.failure(it) }
                 isAnalyzingReceipt = false
-                res.onSuccess { draft ->
-                    if (draft != null) {
-                        if (draft.type == TransactionType.EXPENSE ||
-                            draft.type == TransactionType.INCOME ||
-                            draft.type == TransactionType.TRANSFER
-                        ) {
-                            txType = draft.type
-                            if (draft.type == TransactionType.INCOME) {
-                                discountInput = ""
+                res.onSuccess { drafts ->
+                    when {
+                        !isEditMode && !isRefundMode && drafts.size > 1 && onOpenMultiReceiptDrafts != null -> {
+                            viewModel.showMessage("识别到 ${drafts.size} 笔账单，已切换至多笔核对入账")
+                            onOpenMultiReceiptDrafts(targetPath, drafts)
+                        }
+                        drafts.isNotEmpty() -> {
+                            val draft = drafts.first()
+                            if (draft.type == TransactionType.EXPENSE ||
+                                draft.type == TransactionType.INCOME ||
+                                draft.type == TransactionType.TRANSFER
+                            ) {
+                                txType = draft.type
+                                if (draft.type == TransactionType.INCOME) {
+                                    discountInput = ""
+                                }
+                                if (draft.type != TransactionType.EXPENSE) {
+                                    expenseAmountIsActualPaid = false
+                                }
                             }
-                            if (draft.type != TransactionType.EXPENSE) {
-                                expenseAmountIsActualPaid = false
+                            if (draft.origAmountMicros > 0L) {
+                                val digits = CurrencyCatalog.find(draft.origCurrency).minorDigits
+                                amountExpr = MoneyAmount.formatPlain(draft.origAmountMicros, digits, grouping = false)
                             }
+                            if (draft.origCurrency.isNotBlank()) origCurrency = draft.origCurrency
+                            if (draft.merchant.isNotBlank()) merchant = draft.merchant
+                            if (draft.note.isNotBlank()) note = draft.note
+                            if (draft.tags.isNotBlank()) tags = TagTextCodec.merge(tags, draft.tags)
+                            if (draft.categoryId != null) selectedCategoryId = draft.categoryId
+                            if (draft.accountId != null) selectedAccountId = draft.accountId
+                            if (draft.timestamp > 0L) timestampMillis = draft.timestamp
+                            if (draft.manualAccountAmountMicros != null) {
+                                manualAccountAmountMicros = draft.manualAccountAmountMicros
+                            }
+                            viewModel.showMessage(
+                                if (drafts.size > 1) {
+                                    "识别到 ${drafts.size} 笔账单，已填入第 1 笔"
+                                } else {
+                                    "AI 已识别小票并填入表单"
+                                }
+                            )
                         }
-                        if (draft.origAmountMicros > 0L) {
-                            val digits = CurrencyCatalog.find(draft.origCurrency).minorDigits
-                            amountExpr = MoneyAmount.formatPlain(draft.origAmountMicros, digits, grouping = false)
+                        else -> {
+                            viewModel.showMessage(if (llmEnabled) "未识别出有效账单" else "请先开启 AI 配置")
                         }
-                        if (draft.origCurrency.isNotBlank()) origCurrency = draft.origCurrency
-                        if (draft.merchant.isNotBlank()) merchant = draft.merchant
-                        if (draft.note.isNotBlank()) note = draft.note
-                        if (draft.tags.isNotBlank()) tags = TagTextCodec.merge(tags, draft.tags)
-                        if (draft.categoryId != null) selectedCategoryId = draft.categoryId
-                        if (draft.accountId != null) selectedAccountId = draft.accountId
-                        if (draft.timestamp > 0L) timestampMillis = draft.timestamp
-                        if (draft.manualAccountAmountMicros != null) {
-                            manualAccountAmountMicros = draft.manualAccountAmountMicros
-                        }
-                        viewModel.showMessage("AI 已识别小票并填入表单")
-                    } else {
-                        viewModel.showMessage(if (llmEnabled) "未识别出有效账单" else "请先开启 AI 配置")
                     }
                 }.onFailure { err ->
                     viewModel.showMessage("小票识别失败：${err.message ?: "请检查 AI 配置"}")

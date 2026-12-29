@@ -29,6 +29,9 @@ import org.junit.Before
 import org.junit.Test
 import java.net.InetSocketAddress
 import java.nio.charset.StandardCharsets
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneId
 import java.util.Base64
 
 class LlmBillParserTest {
@@ -614,5 +617,178 @@ class LlmBillParserTest {
         val sysPrompt = Json.parseToJsonElement(lastRequestBody).jsonObject["messages"]!!
             .jsonArray[0].jsonObject["content"]!!.jsonPrimitive.content
         assertTrue(sysPrompt.contains("严禁填写发卡银行"))
+    }
+
+    @Test
+    fun parseReceiptImageBatch_parsesMultiBillWalletScreenshotWithThinkBlockSignedAmountsUsdtAndTimes() = runTest {
+        val zone = ZoneId.systemDefault()
+        val refMillis = LocalDateTime.of(2026, 12, 29, 16, 40).atZone(zone).toInstant().toEpochMilli()
+        nextStatusCode = 200
+        nextResponseBody = wrapAssistantReply(
+            """
+            <think>
+            图片顶部是日期分组与净汇总 [29 December -$40.83]，下方有 7 笔独立交易：
+            [1] @zest +$10.00 2:37 PM
+            [2] 0x857...62A -$22.00 2:23 PM
+            </think>
+            ```json
+            [
+              {"isTransaction": false, "merchant": "29 December", "amount": "-40.83"},
+              {"merchant": "日汇总", "amount": "0"},
+              {"type": "INCOME", "amount": "+$10.00", "currency": "USD", "merchant": "@zest", "date": "29 December 2:37 PM"},
+              {"type": "EXPENSE", "amount": "-$22.00", "currency": "USDT", "merchant": "0x857...62A", "date": "2026-12-29 2:23 PM"},
+              {"type": "EXPENSE", "amount": "-13.22", "currency": "USDC", "merchant": "0xDAC...968", "date": "2026-12-29T12:55:00"},
+              {"type": "EXPENSE", "amount": "-6.60", "currency": "USD", "merchant": "0x7C2...e66", "date": "29 December", "time": "11:29 AM"},
+              {"amount": "-$2.21", "currency": "", "merchant": "0x7Ce...aF1", "date": "12-29 11:13"},
+              {"type": "EXPENSE", "amount": "4.30", "currency": "USD", "merchant": "0xa8A...F43", "date": "2026/12/29 10:02"},
+              {"type": "EXPENSE", "amount": "-2.50", "currency": "USDT", "merchant": "0xaD6...4Cc", "date": "9:13AM"}
+            ]
+            ```
+            """.trimIndent()
+        )
+
+        val settings = AppSettings(
+            llmEnabled = true,
+            llmBaseUrl = baseUrl(trailingSlash = false),
+            llmApiKey = "sk-vision-multi",
+            llmModel = "deepseek-4.1-flash"
+        )
+        val result = parser.parseReceiptImageBatch(
+            imageBase64 = Base64.getEncoder().encodeToString(byteArrayOf(1, 2, 3, 4)),
+            mimeType = "image/jpeg",
+            settings = settings,
+            accounts = accounts,
+            categories = categories,
+            nowMillis = refMillis
+        )
+
+        assertTrue("Expected success, got ${result.exceptionOrNull()}", result.isSuccess)
+        val drafts = result.getOrThrow()
+        assertEquals(7, drafts.size)
+
+        val reqJson = Json.parseToJsonElement(lastRequestBody).jsonObject
+        val sysPrompt = reqJson["messages"]!!.jsonArray[0].jsonObject["content"]!!.jsonPrimitive.content
+        assertTrue(sysPrompt.contains("2026-12-29"))
+        assertTrue(sysPrompt.contains("多笔账单列表"))
+        assertTrue(sysPrompt.contains("严禁把日期分组标题"))
+
+        assertEquals(
+            listOf(
+                TransactionType.INCOME,
+                TransactionType.EXPENSE,
+                TransactionType.EXPENSE,
+                TransactionType.EXPENSE,
+                TransactionType.EXPENSE,
+                TransactionType.EXPENSE,
+                TransactionType.EXPENSE
+            ),
+            drafts.map { it.type }
+        )
+        assertEquals(
+            listOf("10.00", "22.00", "13.22", "6.60", "2.21", "4.30", "2.50").map { MoneyAmount.parseToMicros(it)!! },
+            drafts.map { it.origAmountMicros }
+        )
+        assertEquals(List(7) { "USD" }, drafts.map { it.origCurrency })
+        assertEquals(List(7) { 2L }, drafts.map { it.accountId })
+        assertEquals(List(7) { "LLM_VISION" }, drafts.map { it.parserUsed })
+        assertEquals(
+            listOf("@zest", "0x857...62A", "0xDAC...968", "0x7C2...e66", "0x7Ce...aF1", "0xa8A...F43", "0xaD6...4Cc"),
+            drafts.map { it.merchant }
+        )
+
+        val expectedTimes = listOf(14 to 37, 14 to 23, 12 to 55, 11 to 29, 11 to 13, 10 to 2, 9 to 13)
+        drafts.forEachIndexed { idx, draft ->
+            val dt = Instant.ofEpochMilli(draft.timestamp).atZone(zone).toLocalDateTime()
+            assertEquals("Row $idx year", 2026, dt.year)
+            assertEquals("Row $idx month", 12, dt.monthValue)
+            assertEquals("Row $idx day", 29, dt.dayOfMonth)
+            assertEquals("Row $idx hour", expectedTimes[idx].first, dt.hour)
+            assertEquals("Row $idx minute", expectedTimes[idx].second, dt.minute)
+        }
+    }
+
+    @Test
+    fun extractBatchDrafts_handlesStrayThinkCloseWrapperDataJsonlAndTruncatedArray() {
+        val refMillis = LocalDateTime.of(2026, 12, 29, 16, 40)
+            .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+
+        // 1. 网关省略起始 <think> 仅留 </think> + {"data": [...]} 包装
+        val fromStrayThink = parser.extractBatchDraftsFromContent(
+            rawContent = """
+                分析：图片包含 2 笔支出 [1] 咖啡 [2] 打车
+                </think>
+                {"data": [
+                  {"type": "EXPENSE", "amount": "22.00", "currency": "USD", "merchant": "A"},
+                  {"type": "EXPENSE", "amount": "13.22", "currency": "USD", "merchant": "B"}
+                ]}
+            """.trimIndent(),
+            nowMillis = refMillis,
+            accounts = accounts,
+            categories = categories,
+            parserUsed = "LLM_VISION"
+        )
+        assertEquals(listOf("A", "B"), fromStrayThink.map { it.merchant })
+
+        // 2. 连续多对象（JSONL / NDJSON）
+        val fromJsonl = parser.extractBatchDraftsFromContent(
+            rawContent = """
+                {"type": "INCOME", "amount": "10.00", "currency": "USD", "merchant": "@zest"}
+                {"type": "EXPENSE", "amount": "-22.00", "currency": "USD", "merchant": "0x857...62A"}
+                {"type": "EXPENSE", "amount": "-13.22", "currency": "USD", "merchant": "0xDAC...968"}
+            """.trimIndent(),
+            nowMillis = refMillis,
+            accounts = accounts,
+            categories = categories,
+            parserUsed = "LLM_VISION"
+        )
+        assertEquals(3, fromJsonl.size)
+        assertEquals(TransactionType.INCOME, fromJsonl[0].type)
+        assertEquals(MoneyAmount.parseToMicros("22.00"), fromJsonl[1].origAmountMicros)
+
+        // 3. 截断数组（缺少末尾 ] 与最后半截对象）仍抢救前 2 条完整交易
+        val fromTruncated = parser.extractBatchDraftsFromContent(
+            rawContent = """
+                [
+                  {"type": "EXPENSE", "amount": "6.60", "currency": "USD", "merchant": "M1"},
+                  {"type": "EXPENSE", "amount": "2.21", "currency": "USD", "merchant": "M2"},
+                  {"type": "EXPENSE", "amount": "4.
+            """.trimIndent(),
+            nowMillis = refMillis,
+            accounts = accounts,
+            categories = categories,
+            parserUsed = "LLM_VISION"
+        )
+        assertEquals(listOf("M1", "M2"), fromTruncated.map { it.merchant })
+
+        // 4. 非账单返回 [] 或 {"isTransaction": false}
+        assertTrue(
+            parser.extractBatchDraftsFromContent("[]", refMillis, accounts, categories, parserUsed = "LLM_VISION").isEmpty()
+        )
+        assertTrue(
+            parser.extractBatchDraftsFromContent("""{"isTransaction": false}""", refMillis, accounts, categories, parserUsed = "LLM_VISION").isEmpty()
+        )
+    }
+
+    @Test
+    fun parseReceiptImageBatch_returnsFriendlyChineseMessageWhenModelDoesNotSupportVision() = runTest {
+        nextStatusCode = 400
+        nextResponseBody = """{"error":{"message":"unknown variant `image_url`, expected `text`"}}"""
+        val settings = AppSettings(
+            llmEnabled = true,
+            llmBaseUrl = baseUrl(trailingSlash = false),
+            llmApiKey = "sk-no-vision",
+            llmModel = "deepseek-4.1-flash"
+        )
+        val res = parser.parseReceiptImageBatch(
+            imageBase64 = Base64.getEncoder().encodeToString(byteArrayOf(9, 8, 7)),
+            mimeType = "image/jpeg",
+            settings = settings,
+            accounts = accounts,
+            categories = categories
+        )
+        assertTrue(res.isFailure)
+        val msg = res.exceptionOrNull()!!.message.orEmpty()
+        assertTrue("Expected model name in error: $msg", msg.contains("deepseek-4.1-flash"))
+        assertTrue("Expected vision unsupported hint in error: $msg", msg.contains("不支持图片识别"))
     }
 }

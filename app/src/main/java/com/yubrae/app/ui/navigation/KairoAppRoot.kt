@@ -126,6 +126,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.yubrae.app.AppContainer
+import com.yubrae.app.core.contract.ParsedBillDraft
 import com.yubrae.app.data.db.AccountEntity
 import com.yubrae.app.data.db.AccountGroup
 import com.yubrae.app.data.db.TagEntity
@@ -294,6 +295,7 @@ fun KairoAppRoot(
     var showLedgerSheet by remember { mutableStateOf(false) }
     var showSmartInput by remember { mutableStateOf(false) }
     var smartInputImagePath by remember { mutableStateOf<String?>(null) }
+    var smartInputInitialImageDrafts by remember { mutableStateOf<List<ParsedBillDraft>>(emptyList()) }
 
     // 应用锁（冷启动与前后台切换触发；设置页初次开启时不会立即锁死当前操作）
     var initialLockEvaluated by rememberSaveable { mutableStateOf(false) }
@@ -492,10 +494,12 @@ fun KairoAppRoot(
             consumed = true
         } else if (!initialReceiptImagePath.isNullOrBlank()) {
             smartInputImagePath = initialReceiptImagePath
+            smartInputInitialImageDrafts = emptyList()
             showSmartInput = true
             consumed = true
         } else if (initialOpenSmartInput) {
             smartInputImagePath = null
+            smartInputInitialImageDrafts = emptyList()
             showSmartInput = true
             consumed = true
         } else if (initialOpenQuickRecord) {
@@ -833,6 +837,7 @@ fun KairoAppRoot(
                                         HomeAiRecordFab(
                                             onSmartInput = {
                                                 smartInputImagePath = null
+                                                smartInputInitialImageDrafts = emptyList()
                                                 showSmartInput = true
                                             }
                                         )
@@ -909,6 +914,7 @@ fun KairoAppRoot(
                                         },
                                         onSmartInput = {
                                             smartInputImagePath = null
+                                            smartInputInitialImageDrafts = emptyList()
                                             showSmartInput = true
                                         }
                                     )
@@ -1124,7 +1130,13 @@ fun KairoAppRoot(
                         initialLedgerId = resolvedLedgerId,
                         refundOfTransaction = refundOriginTransaction,
                         llmEnabled = settings.llmEnabled,
-                        onAnalyzeReceiptImage = { path -> viewModel.parseReceiptImage(path) },
+                        onAnalyzeReceiptImage = { path -> viewModel.parseReceiptImageBatch(path) },
+                        onOpenMultiReceiptDrafts = { path, drafts ->
+                            dismissQuickRecord()
+                            smartInputImagePath = path
+                            smartInputInitialImageDrafts = drafts
+                            showSmartInput = true
+                        },
                         onOpenCategoryManager = {
                             dismissQuickRecord()
                             overlayKind = OverlayRouteKinds.CATEGORIES
@@ -1211,20 +1223,23 @@ fun KairoAppRoot(
                     baseCurrency = settings.baseCurrency,
                     llmEnabled = settings.llmEnabled,
                     initialImagePath = smartInputImagePath,
+                    initialImageDrafts = smartInputInitialImageDrafts,
                     onParseText = { text -> viewModel.parseSmartInputText(text) },
-                    onParseImage = { path -> viewModel.parseReceiptImage(path) },
+                    onParseImage = { path -> viewModel.parseReceiptImageBatch(path) },
                     onSaveDrafts = { drafts, ledgerId, attachmentPath ->
                         viewModel.saveSmartDrafts(drafts, ledgerId, attachmentPath) {
                             // 只关闭发起本次保存的面板，保留用户随后新开的草稿。
                             sheetScope.launch {
                                 showSmartInput = false
                                 smartInputImagePath = null
+                                smartInputInitialImageDrafts = emptyList()
                             }
                         }
                     },
                     onDismiss = {
                         showSmartInput = false
                         smartInputImagePath = null
+                        smartInputInitialImageDrafts = emptyList()
                     },
                     isVoiceAiFallbackReady = viewModel.isVoiceAiFallbackReady(),
                     onTranscribeVoiceAudio = { wavBytes -> viewModel.transcribeVoiceAudio(wavBytes) }

@@ -175,8 +175,9 @@ fun SmartInputSheet(
     baseCurrency: String,
     llmEnabled: Boolean,
     initialImagePath: String? = null,
+    initialImageDrafts: List<ParsedBillDraft> = emptyList(),
     onParseText: suspend (String) -> List<ParsedBillDraft>,
-    onParseImage: suspend (String) -> Result<ParsedBillDraft?>,
+    onParseImage: suspend (String) -> Result<List<ParsedBillDraft>>,
     onSaveDrafts: (List<ParsedBillDraft>, ledgerId: Long, attachmentPath: String?) -> Unit,
     onDismiss: () -> Unit,
     isVoiceAiFallbackReady: Boolean = false,
@@ -189,8 +190,8 @@ fun SmartInputSheet(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
 
-    val hasInitialImage = !initialImagePath.isNullOrBlank()
-    var selectedTab by remember(initialImagePath) {
+    val hasInitialImage = !initialImagePath.isNullOrBlank() || initialImageDrafts.isNotEmpty()
+    var selectedTab by remember(initialImagePath, initialImageDrafts) {
         mutableIntStateOf(if (hasInitialImage) 1 else 0)
     }
 
@@ -265,18 +266,21 @@ fun SmartInputSheet(
     var showKeyboardVoiceHint by remember { mutableStateOf(false) }
     var pendingKeyboardFocusSeq by remember { mutableIntStateOf(0) }
 
-    // Tab 1 状态：小票拍照 / 选图识别
+    // Tab 1 状态：小票拍照 / 选图识别（支持单笔小票与多笔账单流水截图）
     var currentImagePath by remember(initialImagePath) { mutableStateOf(initialImagePath) }
     var isParsingImage by remember { mutableStateOf(false) }
     var imageParseError by remember { mutableStateOf<String?>(null) }
     var imageParseGen by remember { mutableIntStateOf(0) }
-    var imageDraft by remember { mutableStateOf<ParsedBillDraft?>(null) }
+    var imageDrafts by remember { mutableStateOf<List<IndexedDraft>>(emptyList()) }
     var zoomImagePath by remember { mutableStateOf<String?>(null) }
 
-    var currencyPickerTargetUid by remember { mutableStateOf<Long?>(null) } // -1L 表示小票草稿，>0L 表示文本草稿 uid
+    var currencyPickerTargetUid by remember { mutableStateOf<Long?>(null) }
 
     val runImageAnalysis: (String) -> Unit = { path ->
         val reqGen = ++imageParseGen
+        if (currentImagePath != path) {
+            imageDrafts = emptyList()
+        }
         currentImagePath = path
         isParsingImage = true
         imageParseError = null
@@ -284,11 +288,14 @@ fun SmartInputSheet(
             val res = runCatching { onParseImage(path) }.getOrElse { Result.failure(it) }
             if (reqGen != imageParseGen) return@launch
             isParsingImage = false
-            res.onSuccess { draft ->
-                if (draft != null) {
+            res.onSuccess { drafts ->
+                if (drafts.isNotEmpty()) {
                     imageParseGen++
-                    imageDraft = draft
+                    imageDrafts = drafts.map { draft ->
+                        IndexedDraft(uid = nextDraftUid++, draft = draft)
+                    }
                 } else {
+                    imageDrafts = emptyList()
                     imageParseError = if (llmEnabled) {
                         "未识别出有效账单，可重试或手动建单"
                     } else {
@@ -301,8 +308,17 @@ fun SmartInputSheet(
         }
     }
 
-    LaunchedEffect(initialImagePath) {
-        if (!initialImagePath.isNullOrBlank()) {
+    LaunchedEffect(initialImagePath, initialImageDrafts) {
+        if (initialImageDrafts.isNotEmpty()) {
+            selectedTab = 1
+            imageParseGen++
+            currentImagePath = initialImagePath
+            isParsingImage = false
+            imageParseError = null
+            imageDrafts = initialImageDrafts.map { draft ->
+                IndexedDraft(uid = nextDraftUid++, draft = draft)
+            }
+        } else if (!initialImagePath.isNullOrBlank()) {
             selectedTab = 1
             runImageAnalysis(initialImagePath)
         }
@@ -1392,7 +1408,7 @@ fun SmartInputSheet(
                                         onClick = {
                                             imageParseGen++
                                             currentImagePath = null
-                                            imageDraft = null
+                                            imageDrafts = emptyList()
                                             imageParseError = null
                                             isParsingImage = false
                                         },
@@ -1407,7 +1423,7 @@ fun SmartInputSheet(
                                             softWrap = false
                                         )
                                     }
-                                    if (imageDraft == null && !isParsingImage) {
+                                    if (imageDrafts.isEmpty() && !isParsingImage) {
                                         TextButton(
                                             onClick = {
                                                 val defaultAcc = accounts.firstOrNull()
@@ -1415,14 +1431,19 @@ fun SmartInputSheet(
                                                     it.type == TransactionType.EXPENSE && it.name == "其他支出"
                                                 }
                                                 imageParseGen++
-                                                imageDraft = ParsedBillDraft(
-                                                    type = TransactionType.EXPENSE,
-                                                    origAmountMicros = 0L,
-                                                    origCurrency = defaultAcc?.currencyCode ?: baseCurrency,
-                                                    accountId = defaultAcc?.id,
-                                                    categoryId = defaultCat?.id,
-                                                    categoryName = defaultCat?.name ?: "",
-                                                    parserUsed = "RECEIPT_MANUAL"
+                                                imageDrafts = listOf(
+                                                    IndexedDraft(
+                                                        uid = nextDraftUid++,
+                                                        draft = ParsedBillDraft(
+                                                            type = TransactionType.EXPENSE,
+                                                            origAmountMicros = 0L,
+                                                            origCurrency = defaultAcc?.currencyCode ?: baseCurrency,
+                                                            accountId = defaultAcc?.id,
+                                                            categoryId = defaultCat?.id,
+                                                            categoryName = defaultCat?.name ?: "",
+                                                            parserUsed = "RECEIPT_MANUAL"
+                                                        )
+                                                    )
                                                 )
                                                 imageParseError = null
                                             },
@@ -1458,26 +1479,74 @@ fun SmartInputSheet(
                         }
                     }
 
-                    imageDraft?.let { draft ->
-                        key(imageParseGen) {
-                            DraftEditorCard(
-                                draftKey = "img_$imageParseGen",
-                                indexLabel = "识图结果",
-                                draft = draft,
-                                accounts = accounts,
-                                categories = categories,
-                                baseCurrency = baseCurrency,
-                                onUpdate = { imageDraft = it },
-                                onPickCurrency = { currencyPickerTargetUid = -1L },
-                                onRemove = null
+                    if (imageDrafts.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "识别出 ${imageDrafts.size} 笔账单（可逐笔编辑）",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
                             )
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                TextButton(
+                                    onClick = {
+                                        val defaultAcc = accounts.firstOrNull()
+                                        val defaultCat = categories.firstOrNull {
+                                            it.type == TransactionType.EXPENSE && it.name == "其他支出"
+                                        }
+                                        imageDrafts = imageDrafts + IndexedDraft(
+                                            uid = nextDraftUid++,
+                                            draft = ParsedBillDraft(
+                                                type = TransactionType.EXPENSE,
+                                                origAmountMicros = 0L,
+                                                origCurrency = defaultAcc?.currencyCode ?: baseCurrency,
+                                                accountId = defaultAcc?.id,
+                                                categoryId = defaultCat?.id,
+                                                categoryName = defaultCat?.name ?: "",
+                                                parserUsed = "RECEIPT_MANUAL"
+                                            )
+                                        )
+                                        imageParseError = null
+                                    }
+                                ) {
+                                    Text("加一笔")
+                                }
+                                TextButton(onClick = { imageDrafts = emptyList() }) {
+                                    Text("清空草稿")
+                                }
+                            }
+                        }
+
+                        imageDrafts.forEachIndexed { idx, item ->
+                            key(item.uid) {
+                                DraftEditorCard(
+                                    draftKey = item.uid,
+                                    indexLabel = if (imageDrafts.size > 1) "#${idx + 1}" else "识图结果",
+                                    draft = item.draft,
+                                    accounts = accounts,
+                                    categories = categories,
+                                    baseCurrency = baseCurrency,
+                                    onUpdate = { updated ->
+                                        imageDrafts = imageDrafts.map { existing ->
+                                            if (existing.uid == item.uid) existing.copy(draft = updated) else existing
+                                        }
+                                    },
+                                    onPickCurrency = { currencyPickerTargetUid = item.uid },
+                                    onRemove = {
+                                        imageDrafts = imageDrafts.filterNot { it.uid == item.uid }
+                                    }
+                                )
+                            }
                         }
                     }
                 }
             }
 
             // 底部确认入账按钮
-            val submitDrafts = if (selectedTab == 0) textDrafts.map { it.draft } else listOfNotNull(imageDraft)
+            val submitDrafts = if (selectedTab == 0) textDrafts.map { it.draft } else imageDrafts.map { it.draft }
             val invalidIndex = submitDrafts.indexOfFirst { it.smartInputError(accounts) != null }
             val isParsing = if (selectedTab == 0) isParsingText else isParsingImage
 
@@ -1516,6 +1585,7 @@ fun SmartInputSheet(
                         Text(
                             text = when {
                                 invalidIndex >= 0 && submitDrafts.size > 1 -> "请完善第 ${invalidIndex + 1} 笔"
+                                submitDrafts.size > 1 -> "全部入账 (${submitDrafts.size} 笔)"
                                 selectedTab == 0 -> "全部入账 (${submitDrafts.size} 笔)"
                                 else -> "确认保存入账"
                             },
@@ -1622,23 +1692,24 @@ fun SmartInputSheet(
     }
 
     currencyPickerTargetUid?.let { targetUid ->
-        val selectedCode = if (targetUid == -1L) {
-            imageDraft?.origCurrency ?: baseCurrency
-        } else {
-            textDrafts.firstOrNull { it.uid == targetUid }?.draft?.origCurrency ?: baseCurrency
-        }
+        val selectedCode = textDrafts.firstOrNull { it.uid == targetUid }?.draft?.origCurrency
+            ?: imageDrafts.firstOrNull { it.uid == targetUid }?.draft?.origCurrency
+            ?: baseCurrency
         CurrencyPickerDialog(
             selectedCode = selectedCode,
             onSelect = { code ->
-                if (targetUid == -1L) {
-                    imageDraft = imageDraft?.copy(origCurrency = code)
-                } else {
-                    textDrafts = textDrafts.map { item ->
-                        if (item.uid == targetUid) {
-                            item.copy(draft = item.draft.copy(origCurrency = code))
-                        } else {
-                            item
-                        }
+                textDrafts = textDrafts.map { item ->
+                    if (item.uid == targetUid) {
+                        item.copy(draft = item.draft.copy(origCurrency = code))
+                    } else {
+                        item
+                    }
+                }
+                imageDrafts = imageDrafts.map { item ->
+                    if (item.uid == targetUid) {
+                        item.copy(draft = item.draft.copy(origCurrency = code))
+                    } else {
+                        item
                     }
                 }
             },

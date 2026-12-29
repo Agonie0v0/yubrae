@@ -2023,7 +2023,7 @@ class KairoMainViewModel(
         )
     }
 
-    suspend fun parseReceiptImage(imagePath: String): Result<ParsedBillDraft?> = withContext(Dispatchers.IO) {
+    suspend fun parseReceiptImageBatch(imagePath: String): Result<List<ParsedBillDraft>> = withContext(Dispatchers.IO) {
         runCatching {
             val file = File(imagePath)
             require(file.exists() && file.length() > 0L) { "小票图片文件不存在" }
@@ -2037,7 +2037,7 @@ class KairoMainViewModel(
             val curSettings = settingsStore.getSnapshot()
             val accounts = container.database.accountDao().getAll().filter { !it.archived }
             val categories = container.database.categoryDao().getAll()
-            llmBillParser.parseReceiptImage(
+            llmBillParser.parseReceiptImageBatch(
                 imageBase64 = base64,
                 mimeType = mimeType,
                 settings = curSettings,
@@ -2046,6 +2046,9 @@ class KairoMainViewModel(
             ).getOrThrow()
         }
     }
+
+    suspend fun parseReceiptImage(imagePath: String): Result<ParsedBillDraft?> =
+        parseReceiptImageBatch(imagePath).map { it.firstOrNull() }
 
     fun isVoiceAiFallbackReady(): Boolean {
         val cur = settings.value
